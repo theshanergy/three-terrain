@@ -32,7 +32,7 @@ const useWaterMaterial = () => {
 	const maxVisibleDepth = useTerrainStore((state) => state.waterMaxVisibleDepth)
 	const edgeFadeDistance = useTerrainStore((state) => state.waterEdgeFadeDistance)
 	const waterColor = useTerrainStore(selectWaterColor, waterColorEqual)
-	const waterLevel = useTerrainStore((state) => state.waterLevel)
+	const waterLevel = useTerrainStore((state) => state.waterHeight * state.terrainHeightScale)
 	// Note: sunDirection, sunColor, skyColors are now updated in useFrame to avoid rerenders
 
 	// Load water normal texture

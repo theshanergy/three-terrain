@@ -5,344 +5,149 @@ import useTerrainStore from '../store/terrainStore'
 import { useTerrainContext } from '../context/TerrainContext'
 
 /**
- * Create geometry for a quadtree terrain tile.
- * Handles edge stitching to prevent cracks between LOD levels.
- * Also generates water geometry if terrain is below water level.
- *
- * @param {Object} node - Quadtree node with size, centerX, centerZ
- * @param {Object} edgeStitchInfo - Edge stitching configuration per direction
- * @returns {Object} Object containing { terrainGeometry, waterGeometry } (waterGeometry may be null)
+ * Creates a single terrain grid mesh and optional water geometry.
+ * Heights are sampled from the GPU erosion heightmap (CPU readback).
  */
-const useTerrainGeometry = (node, edgeStitchInfo) => {
-	const tileResolution = useTerrainStore((state) => state.tileResolution)
-	const waterLevel = useTerrainStore((state) => state.waterLevel)
+const useTerrainGeometry = () => {
+	const terrainSize = useTerrainStore((state) => state.terrainSize)
+	const terrainHeightScale = useTerrainStore((state) => state.terrainHeightScale)
+	const meshResolution = useTerrainStore((state) => state.meshResolution)
+	const waterHeight = useTerrainStore((state) => state.waterHeight)
 	const terrain = useTerrainContext()
 
 	return useMemo(() => {
-		const { sampleHeight, baseHeightScale } = terrain
-		const { size, centerX, centerZ } = node
-		const resolution = tileResolution
-		const segments = resolution
+		const { sampleHeight } = terrain
+		const segments = meshResolution
 		const sampleCount = segments + 1
 		const totalSamples = sampleCount * sampleCount
-		const step = size / segments
-		const halfSize = size / 2
-		const originX = centerX - halfSize
-		const originZ = centerZ - halfSize
+		const step = terrainSize / segments
+		const halfSize = terrainSize / 2
+		const worldWaterLevel = waterHeight * terrainHeightScale
 
 		const positions = new Float32Array(totalSamples * 3)
 		const normals = new Float32Array(totalSamples * 3)
 		const uvs = new Float32Array(totalSamples * 2)
-
-		// Track water depth for each vertex
-		const depths = new Float32Array(totalSamples)
+		const heightCache = new Float32Array(totalSamples)
 		let hasWater = false
 
-		// Cache for height samples - avoids recomputing for normal calculation
-		// Layout: heightCache[j * sampleCount + i] = normalized height at grid position (i, j)
-		const heightCache = new Float32Array(totalSamples)
-
-		// Track interpolated world coordinates for UVs
-		// At LOD boundaries, these are snapped to match coarse neighbor
-		const worldXForUV = new Float32Array(totalSamples)
-		const worldZForUV = new Float32Array(totalSamples)
-
-		// Pre-check edge stitch conditions to avoid repeated property access
-		const westNeedsStitch = edgeStitchInfo.west.needsStitch
-		const eastNeedsStitch = edgeStitchInfo.east.needsStitch
-		const southNeedsStitch = edgeStitchInfo.south.needsStitch
-		const northNeedsStitch = edgeStitchInfo.north.needsStitch
-		const westStep = edgeStitchInfo.west.neighborStep
-		const eastStep = edgeStitchInfo.east.neighborStep
-		const southStep = edgeStitchInfo.south.neighborStep
-		const northStep = edgeStitchInfo.north.neighborStep
-
-		/**
-		 * Get interpolated height for stitched edges.
-		 * Snaps height samples to the coarser neighbor's grid.
-		 */
-		const getStitchedHeight = (worldX, worldZ, neighborStep, axis) => {
-			if (axis === 'x') {
-				const gridX = worldX / neighborStep
-				const x0 = Math.floor(gridX) * neighborStep
-				const x1 = x0 + neighborStep
-				const t = (worldX - x0) / neighborStep
-
-				const h0 = sampleHeight(x0, worldZ)
-				const h1 = sampleHeight(x1, worldZ)
-				return (h0 * (1 - t) + h1 * t) * baseHeightScale
-			} else {
-				const gridZ = worldZ / neighborStep
-				const z0 = Math.floor(gridZ) * neighborStep
-				const z1 = z0 + neighborStep
-				const t = (worldZ - z0) / neighborStep
-
-				const h0 = sampleHeight(worldX, z0)
-				const h1 = sampleHeight(worldX, z1)
-				return (h0 * (1 - t) + h1 * t) * baseHeightScale
-			}
-		}
-
-		// Pre-compute stitch decisions for all edge vertices to avoid redundant checks
-		// This caches which vertices need stitching and what parameters to use
-		const stitchCache = new Map()
+		// First pass: sample heights
+		let idx = 0
 		for (let j = 0; j < sampleCount; j++) {
-			const onSouthEdge = j === 0
-			const onNorthEdge = j === segments
+			const worldZ = j * step - halfSize
 			for (let i = 0; i < sampleCount; i++) {
-				const onWestEdge = i === 0
-				const onEastEdge = i === segments
+				const worldX = i * step - halfSize
+				const normalizedHeight = sampleHeight(worldX, worldZ)
+				const worldHeight = normalizedHeight * terrainHeightScale
 
-				// Only cache edge vertices that need stitching
-				if (onWestEdge && westNeedsStitch) {
-					stitchCache.set(j * sampleCount + i, { step: westStep, axis: 'z' })
-				} else if (onEastEdge && eastNeedsStitch) {
-					stitchCache.set(j * sampleCount + i, { step: eastStep, axis: 'z' })
-				} else if (onSouthEdge && southNeedsStitch) {
-					stitchCache.set(j * sampleCount + i, { step: southStep, axis: 'x' })
-				} else if (onNorthEdge && northNeedsStitch) {
-					stitchCache.set(j * sampleCount + i, { step: northStep, axis: 'x' })
-				}
+				heightCache[idx] = worldHeight
+				positions[idx * 3] = worldX
+				positions[idx * 3 + 1] = worldHeight
+				positions[idx * 3 + 2] = worldZ
+				uvs[idx * 2] = i / segments
+				uvs[idx * 2 + 1] = j / segments
+
+				if (worldHeight < worldWaterLevel) hasWater = true
+				idx++
 			}
 		}
 
-		// First pass: sample heights and cache them
-		let vertIndex = 0
+		// Second pass: normals via finite differences
+		idx = 0
 		for (let j = 0; j < sampleCount; j++) {
-			const localZ = j * step
-			const worldZ = originZ + localZ
-
 			for (let i = 0; i < sampleCount; i++) {
-				const localX = i * step
-				const worldX = originX + localX
+				const iL = Math.max(0, i - 1)
+				const iR = Math.min(segments, i + 1)
+				const jD = Math.max(0, j - 1)
+				const jU = Math.min(segments, j + 1)
+				const dx = (iR - iL) * step
+				const dz = (jU - jD) * step
 
-				let height
-				let uvWorldX = worldX
-				let uvWorldZ = worldZ
+				const hL = heightCache[j * sampleCount + iL]
+				const hR = heightCache[j * sampleCount + iR]
+				const hD = heightCache[jD * sampleCount + i]
+				const hU = heightCache[jU * sampleCount + i]
 
-				// Check stitch cache for this vertex
-				const stitchInfo = stitchCache.get(vertIndex)
-				if (stitchInfo) {
-					// Apply cached stitch parameters
-					height = getStitchedHeight(worldX, worldZ, stitchInfo.step, stitchInfo.axis)
-					heightCache[vertIndex] = height / baseHeightScale
+				const nx = -(hR - hL) / dx
+				const nz = -(hU - hD) / dz
+				const len = Math.sqrt(nx * nx + 1 + nz * nz)
 
-					// Snap UVs to coarse neighbor's grid points
-					// Water shader uses UVs for wave calculations
-					if (stitchInfo.axis === 'z') {
-						uvWorldZ = Math.round(worldZ / stitchInfo.step) * stitchInfo.step
-					} else {
-						uvWorldX = Math.round(worldX / stitchInfo.step) * stitchInfo.step
-					}
-				} else {
-					// No stitching needed - sample directly
-					const normalizedHeight = sampleHeight(worldX, worldZ)
-					heightCache[vertIndex] = normalizedHeight
-					height = normalizedHeight * baseHeightScale
-				}
-				const posIndex = vertIndex * 3
-				const uvIndex = vertIndex * 2
-
-				// Position - use original local coordinates
-				// Height interpolation at LOD boundaries handles seamless stitching
-				positions[posIndex] = localX - halfSize
-				positions[posIndex + 1] = height
-				positions[posIndex + 2] = localZ - halfSize
-
-				// UVs - use snapped world coordinates at LOD boundaries
-				// Terrain shader uses vWorldPos.xz (not UVs) for texturing
-				// Water shader uses UVs for wave calculations - snapping ensures seamless waves
-				uvs[uvIndex] = uvWorldX
-				uvs[uvIndex + 1] = uvWorldZ
-
-				// Store for water geometry construction
-				worldXForUV[vertIndex] = uvWorldX
-				worldZForUV[vertIndex] = uvWorldZ
-
-				// Calculate water depth
-				if (height < waterLevel) {
-					depths[vertIndex] = waterLevel - height
-					hasWater = true
-				} else {
-					depths[vertIndex] = 0
-				}
-				vertIndex++
+				normals[idx * 3] = nx / len
+				normals[idx * 3 + 1] = 1 / len
+				normals[idx * 3 + 2] = nz / len
+				idx++
 			}
 		}
 
-		// Second pass: compute normals using cached heights (finite differences)
-		// For interior vertices, use cached heights. For edge vertices, sample across
-		// tile boundaries to ensure consistent normals between adjacent tiles.
-		vertIndex = 0
-		for (let j = 0; j < sampleCount; j++) {
-			const localZ = j * step
-			const worldZ = originZ + localZ
-			const onSouthEdge = j === 0
-			const onNorthEdge = j === segments
-			const rowOffset = j * sampleCount
-
-			for (let i = 0; i < sampleCount; i++) {
-				const localX = i * step
-				const worldX = originX + localX
-				const onWestEdge = i === 0
-				const onEastEdge = i === segments
-				const posIndex = vertIndex * 3
-
-				let hL, hR, hD, hU
-				let dx, dz
-
-				// For edge vertices, sample heights across tile boundaries to ensure
-				// normals match between adjacent tiles. Interior uses cached heights.
-				if (onWestEdge) {
-					// Sample one step outside tile boundary to the west
-					hL = sampleHeight(worldX - step, worldZ) * baseHeightScale
-					hR = heightCache[rowOffset + 1] * baseHeightScale
-					dx = 2 * step
-				} else if (onEastEdge) {
-					// Sample one step outside tile boundary to the east
-					hL = heightCache[rowOffset + segments - 1] * baseHeightScale
-					hR = sampleHeight(worldX + step, worldZ) * baseHeightScale
-					dx = 2 * step
-				} else {
-					// Interior vertex - use cached heights
-					hL = heightCache[rowOffset + i - 1] * baseHeightScale
-					hR = heightCache[rowOffset + i + 1] * baseHeightScale
-					dx = 2 * step
-				}
-
-				if (onSouthEdge) {
-					// Sample one step outside tile boundary to the south
-					hD = sampleHeight(worldX, worldZ - step) * baseHeightScale
-					hU = heightCache[sampleCount + i] * baseHeightScale
-					dz = 2 * step
-				} else if (onNorthEdge) {
-					// Sample one step outside tile boundary to the north
-					hD = heightCache[(segments - 1) * sampleCount + i] * baseHeightScale
-					hU = sampleHeight(worldX, worldZ + step) * baseHeightScale
-					dz = 2 * step
-				} else {
-					// Interior vertex - use cached heights
-					hD = heightCache[(j - 1) * sampleCount + i] * baseHeightScale
-					hU = heightCache[(j + 1) * sampleCount + i] * baseHeightScale
-					dz = 2 * step
-				}
-
-				// Calculate partial derivatives
-				const dhdx = (hR - hL) / dx
-				const dhdz = (hU - hD) / dz
-
-				// Normal is perpendicular to the tangent plane: (-dhdx, 1, -dhdz) normalized
-				const nx = -dhdx
-				const ny = 1
-				const nz = -dhdz
-				const invLen = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz)
-
-				normals[posIndex] = nx * invLen
-				normals[posIndex + 1] = ny * invLen
-				normals[posIndex + 2] = nz * invLen
-
-				vertIndex++
-			}
-		}
-
-		// Build indices for the grid - pre-allocate for performance
+		// Indices
 		const numTriangles = segments * segments * 2
 		const indices = new Uint32Array(numTriangles * 3)
-		let idx = 0
-
+		let ii = 0
 		for (let j = 0; j < segments; j++) {
-			const rowOffset = sampleCount * j
 			for (let i = 0; i < segments; i++) {
-				const a = i + rowOffset
+				const a = j * sampleCount + i
 				const b = a + 1
 				const c = a + sampleCount
 				const d = c + 1
-
-				// Two triangles per quad
-				indices[idx++] = a
-				indices[idx++] = c
-				indices[idx++] = b
-				indices[idx++] = b
-				indices[idx++] = c
-				indices[idx++] = d
+				indices[ii++] = a
+				indices[ii++] = c
+				indices[ii++] = b
+				indices[ii++] = b
+				indices[ii++] = c
+				indices[ii++] = d
 			}
 		}
 
 		// Build terrain geometry
-		const terrainGeom = new BufferGeometry()
-		terrainGeom.setAttribute('position', new BufferAttribute(positions, 3))
-		terrainGeom.setAttribute('normal', new BufferAttribute(normals, 3))
-		terrainGeom.setAttribute('uv', new BufferAttribute(uvs, 2))
-		terrainGeom.setIndex(new BufferAttribute(indices, 1))
+		const terrainGeometry = new BufferGeometry()
+		terrainGeometry.setAttribute('position', new BufferAttribute(positions, 3))
+		terrainGeometry.setAttribute('normal', new BufferAttribute(normals, 3))
+		terrainGeometry.setAttribute('uv', new BufferAttribute(uvs, 2))
+		terrainGeometry.setIndex(new BufferAttribute(indices, 1))
 
-		// Build water geometry if there's water in this tile
-		let waterGeom = null
-		if (hasWater) {
-			// Create water positions and normals (reuse terrain UVs)
+		// Build water geometry if needed
+		let waterGeometry = null
+		if (hasWater && waterHeight > 0) {
 			const waterPositions = new Float32Array(totalSamples * 3)
 			const waterNormals = new Float32Array(totalSamples * 3)
+			const waterUvs = new Float32Array(totalSamples * 2)
+			const depths = new Float32Array(totalSamples)
 
-			// Build water geometry with snapped positions at LOD boundaries
-			// Both positions AND UVs need to match for seamless rendering
 			for (let i = 0; i < totalSamples; i++) {
-				const posIndex = i * 3
-
-				// Water position - use snapped UV coords (world space) converted to local
-				// This ensures edge vertices have identical positions as coarse neighbor
-				const localX = worldXForUV[i] - originX - halfSize
-				const localZ = worldZForUV[i] - originZ - halfSize
-
-				waterPositions[posIndex] = localX
-				waterPositions[posIndex + 1] = waterLevel
-				waterPositions[posIndex + 2] = localZ
-
-				// Normal pointing up (waves added in shader)
-				waterNormals[posIndex] = 0
-				waterNormals[posIndex + 1] = 1
-				waterNormals[posIndex + 2] = 0
+				waterPositions[i * 3] = positions[i * 3]
+				waterPositions[i * 3 + 1] = worldWaterLevel
+				waterPositions[i * 3 + 2] = positions[i * 3 + 2]
+				waterNormals[i * 3 + 1] = 1
+				waterUvs[i * 2] = positions[i * 3]
+				waterUvs[i * 2 + 1] = positions[i * 3 + 2]
+				depths[i] = Math.max(0, worldWaterLevel - heightCache[i])
 			}
 
-			// Build water indices - only create triangles where at least one vertex is underwater
-			// Pre-allocate maximum possible size (all quads underwater)
-			const maxWaterIndices = numTriangles * 3
-			const waterIndicesArray = new Uint32Array(maxWaterIndices)
-			let waterIdx = 0
-
+			// Only include triangles where terrain is below water
+			const waterIndicesArr = []
 			for (let j = 0; j < segments; j++) {
-				const rowOffset = sampleCount * j
 				for (let i = 0; i < segments; i++) {
-					const a = i + rowOffset
+					const a = j * sampleCount + i
 					const b = a + 1
 					const c = a + sampleCount
 					const d = c + 1
-
-					// Check if any vertex in this quad is underwater
 					if (depths[a] > 0 || depths[b] > 0 || depths[c] > 0 || depths[d] > 0) {
-						// Two triangles per quad
-						waterIndicesArray[waterIdx++] = a
-						waterIndicesArray[waterIdx++] = c
-						waterIndicesArray[waterIdx++] = b
-						waterIndicesArray[waterIdx++] = b
-						waterIndicesArray[waterIdx++] = c
-						waterIndicesArray[waterIdx++] = d
+						waterIndicesArr.push(a, c, b, b, c, d)
 					}
 				}
 			}
 
-			// Only create water geometry if we have triangles
-			if (waterIdx > 0) {
-				waterGeom = new BufferGeometry()
-				waterGeom.setAttribute('position', new BufferAttribute(waterPositions, 3))
-				waterGeom.setAttribute('normal', new BufferAttribute(waterNormals, 3))
-				waterGeom.setAttribute('uv', new BufferAttribute(uvs, 2)) // Reuse terrain UVs
-				waterGeom.setAttribute('depth', new BufferAttribute(depths, 1))
-				// Use slice to trim to actual size used
-				waterGeom.setIndex(new BufferAttribute(waterIndicesArray.slice(0, waterIdx), 1))
+			if (waterIndicesArr.length > 0) {
+				waterGeometry = new BufferGeometry()
+				waterGeometry.setAttribute('position', new BufferAttribute(waterPositions, 3))
+				waterGeometry.setAttribute('normal', new BufferAttribute(waterNormals, 3))
+				waterGeometry.setAttribute('uv', new BufferAttribute(waterUvs, 2))
+				waterGeometry.setAttribute('depth', new BufferAttribute(depths, 1))
+				waterGeometry.setIndex(new BufferAttribute(new Uint32Array(waterIndicesArr), 1))
 			}
 		}
 
-		return { terrainGeometry: terrainGeom, waterGeometry: waterGeom }
-	}, [node, edgeStitchInfo, tileResolution, terrain, waterLevel])
+		return { terrainGeometry, waterGeometry }
+	}, [terrain, terrainSize, terrainHeightScale, meshResolution, waterHeight])
 }
 
 export default useTerrainGeometry

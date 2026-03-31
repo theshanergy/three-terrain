@@ -3,48 +3,78 @@ import useTerrainStore from '../store/terrainStore'
 import { getBiomePresetList } from '../store/terrainStore'
 import { normalizeDirection } from '../utils/vectorHelpers'
 
-/**
- * Configuration defining all terrain controls
- * Each entry specifies: stateKey, setter, min, max, step, and optional type/subcontrols
- */
 const CONTROLS_CONFIG = {
-	Terrain: {
-		generation: {
+	Erosion: {
+		scale: { stateKey: 'erosionScale', setter: 'setErosionScale', min: 0.01, max: 0.5, step: 0.01 },
+		strength: { stateKey: 'erosionStrength', setter: 'setErosionStrength', min: 0.0, max: 0.5, step: 0.01 },
+		gullyWeight: { stateKey: 'erosionGullyWeight', setter: 'setErosionGullyWeight', min: 0.0, max: 1.0, step: 0.01 },
+		detail: { stateKey: 'erosionDetail', setter: 'setErosionDetail', min: 0.5, max: 4.0, step: 0.1 },
+		octaves: { stateKey: 'erosionOctaves', setter: 'setErosionOctaves', min: 1, max: 8, step: 1 },
+		lacunarity: { stateKey: 'erosionLacunarity', setter: 'setErosionLacunarity', min: 1.0, max: 4.0, step: 0.1 },
+		gain: { stateKey: 'erosionGain', setter: 'setErosionGain', min: 0.1, max: 1.0, step: 0.01 },
+		rounding: {
 			type: 'folder',
 			collapsed: true,
 			controls: {
-				seed: { stateKey: 'seed', setter: 'setSeed', min: 0, max: 10000, step: 1 },
-				baseHeightScale: { stateKey: 'baseHeightScale', setter: 'setBaseHeightScale', min: 0, max: 20, step: 0.1 },
-				maxMountainHeight: { stateKey: 'maxMountainHeight', setter: 'setMaxMountainHeight', min: 0, max: 1000, step: 10 },
+				ridge: { stateKey: 'ridgeRounding', setter: 'setRidgeRounding', min: 0.0, max: 1.0, step: 0.01 },
+				crease: { stateKey: 'creaseRounding', setter: 'setCreaseRounding', min: 0.0, max: 1.0, step: 0.01 },
+				initMult: { stateKey: 'roundingInitMult', setter: 'setRoundingInitMult', min: 0.0, max: 1.0, step: 0.01 },
+				octaveMult: { stateKey: 'roundingOctaveMult', setter: 'setRoundingOctaveMult', min: 0.5, max: 4.0, step: 0.1 },
 			},
 		},
-		noiseScales: {
+		onset: {
 			type: 'folder',
 			collapsed: true,
 			controls: {
-				continent: { stateKey: 'continentScale', setter: 'setContinentScale', min: 0.00001, max: 0.001, step: 0.00001 },
-				detail: { stateKey: 'noiseScale', setter: 'setNoiseScale', min: 0.001, max: 0.2, step: 0.001 },
-				mountain: { stateKey: 'mountainScale', setter: 'setMountainScale', min: 0.0001, max: 0.01, step: 0.0001 },
+				initial: { stateKey: 'onsetInitial', setter: 'setOnsetInitial', min: 0.0, max: 5.0, step: 0.05 },
+				octave: { stateKey: 'onsetOctave', setter: 'setOnsetOctave', min: 0.0, max: 5.0, step: 0.05 },
+				ridgeInitial: { stateKey: 'onsetRidgeInitial', setter: 'setOnsetRidgeInitial', min: 0.0, max: 5.0, step: 0.05 },
+				ridgeOctave: { stateKey: 'onsetRidgeOctave', setter: 'setOnsetRidgeOctave', min: 0.0, max: 5.0, step: 0.05 },
 			},
 		},
-		spawnArea: {
+		slope: {
 			type: 'folder',
 			collapsed: true,
 			controls: {
-				radius: { stateKey: 'spawnRadius', setter: 'setSpawnRadius', min: 0, max: 1000, step: 10 },
-				transitionRadius: { stateKey: 'spawnTransitionRadius', setter: 'setSpawnTransitionRadius', min: 0, max: 5000, step: 50 },
+				value: { stateKey: 'assumedSlopeValue', setter: 'setAssumedSlopeValue', min: 0.0, max: 2.0, step: 0.01 },
+				amount: { stateKey: 'assumedSlopeAmount', setter: 'setAssumedSlopeAmount', min: 0.0, max: 1.0, step: 0.01 },
 			},
 		},
-		lod: {
+		cell: {
 			type: 'folder',
 			collapsed: true,
 			controls: {
-				splitFactor: { stateKey: 'lodSplitFactor', setter: 'setLodSplitFactor', min: 1, max: 4, step: 0.1 },
-				hysteresis: { stateKey: 'lodHysteresis', setter: 'setLodHysteresis', min: 1, max: 2, step: 0.05 },
-				minTileSize: { stateKey: 'minTileSize', setter: 'setMinTileSize', min: 8, max: 128, step: 8 },
-				rootSize: { stateKey: 'rootSize', setter: 'setRootSize', min: 1024, max: 8192, step: 256 },
-				tileResolution: { stateKey: 'tileResolution', setter: 'setTileResolution', min: 8, max: 64, step: 1 },
-				viewRange: { stateKey: 'viewRange', setter: 'setViewRange', min: 1, max: 20, step: 1 },
+				cellScale: { stateKey: 'cellScale', setter: 'setCellScale', min: 0.3, max: 2.0, step: 0.01 },
+				normalization: { stateKey: 'normalization', setter: 'setNormalization', min: 0.0, max: 1.0, step: 0.01 },
+			},
+		},
+	},
+	'Base Height': {
+		frequency: { stateKey: 'heightFrequency', setter: 'setHeightFrequency', min: 0.5, max: 10.0, step: 0.1 },
+		amplitude: { stateKey: 'heightAmp', setter: 'setHeightAmp', min: 0.01, max: 0.5, step: 0.005 },
+		octaves: { stateKey: 'heightOctaves', setter: 'setHeightOctaves', min: 1, max: 8, step: 1 },
+		lacunarity: { stateKey: 'heightLacunarity', setter: 'setHeightLacunarity', min: 1.0, max: 4.0, step: 0.1 },
+		gain: { stateKey: 'heightGain', setter: 'setHeightGain', min: 0.01, max: 0.5, step: 0.01 },
+		offset: {
+			type: 'folder',
+			collapsed: true,
+			controls: {
+				offset: { stateKey: 'heightOffset', setter: 'setHeightOffset', min: -1.0, max: 1.0, step: 0.01 },
+				preserve: { stateKey: 'heightOffsetPreserve', setter: 'setHeightOffsetPreserve', min: 0.0, max: 1.0, step: 0.01 },
+			},
+		},
+	},
+	Rendering: {
+		waterHeight: { stateKey: 'waterHeight', setter: 'setWaterHeight', min: 0.0, max: 0.6, step: 0.005 },
+		grassHeight: { stateKey: 'grassHeight', setter: 'setGrassHeight', min: 0.0, max: 0.6, step: 0.005 },
+		snowHeight: { stateKey: 'snowHeight', setter: 'setSnowHeight', min: 0.0, max: 0.8, step: 0.005 },
+		terrainScale: {
+			type: 'folder',
+			collapsed: true,
+			controls: {
+				terrainSize: { stateKey: 'terrainSize', setter: 'setTerrainSize', min: 1024, max: 8192, step: 256 },
+				heightScale: { stateKey: 'terrainHeightScale', setter: 'setTerrainHeightScale', min: 100, max: 2000, step: 50 },
+				meshResolution: { stateKey: 'meshResolution', setter: 'setMeshResolution', min: 128, max: 1024, step: 64 },
 			},
 		},
 	},
@@ -61,7 +91,6 @@ const CONTROLS_CONFIG = {
 		density: { stateKey: 'vegetationDensity', setter: 'setVegetationDensity', min: 0, max: 2, step: 0.1 },
 	},
 	Water: {
-		level: { stateKey: 'waterLevel', setter: 'setWaterLevel', min: -50, max: 50, step: 1 },
 		color: { type: 'color', stateKey: 'waterColor', setter: 'setWaterColor' },
 		depth: {
 			type: 'folder',
@@ -83,13 +112,9 @@ const CONTROLS_CONFIG = {
 	},
 }
 
-/**
- * Create a control based on its configuration
- */
 const createControl = (config, initialState) => {
 	const store = useTerrainStore.getState()
 
-	// Handle special control types
 	if (config.type === 'boolean') {
 		return {
 			value: initialState[config.stateKey],
@@ -101,21 +126,15 @@ const createControl = (config, initialState) => {
 		const vec = initialState[config.stateKey]
 		return {
 			value: { x: vec[0], y: vec[1], z: vec[2] },
-			onChange: (value) => {
-				store[config.setter](normalizeDirection([value.x, value.y, value.z]))
-			},
+			onChange: (value) => store[config.setter](normalizeDirection([value.x, value.y, value.z])),
 		}
 	}
 
 	if (config.type === 'color') {
 		const rgb = initialState[config.stateKey]
-		// Convert RGB array [r, g, b] to RGB object { r: 0-255, g: 0-255, b: 0-255 }
 		return {
 			value: { r: Math.round(rgb[0] * 255), g: Math.round(rgb[1] * 255), b: Math.round(rgb[2] * 255) },
-			onChange: (value) => {
-				// Convert back to normalized RGB array [0-1, 0-1, 0-1]
-				store[config.setter]([value.r / 255, value.g / 255, value.b / 255])
-			},
+			onChange: (value) => store[config.setter]([value.r / 255, value.g / 255, value.b / 255]),
 		}
 	}
 
@@ -127,7 +146,6 @@ const createControl = (config, initialState) => {
 		return folder(controls, { collapsed: config.collapsed })
 	}
 
-	// Default number control
 	return {
 		value: initialState[config.stateKey],
 		min: config.min,
@@ -137,9 +155,6 @@ const createControl = (config, initialState) => {
 	}
 }
 
-/**
- * Build controls object from configuration
- */
 const buildControls = (config, initialState) => {
 	const controls = {}
 	Object.entries(config).forEach(([key, controlConfig]) => {
@@ -148,14 +163,9 @@ const buildControls = (config, initialState) => {
 	return controls
 }
 
-/**
- * GUI - Leva UI panel for runtime terrain configuration
- * Exposes biome presets and all terrain generation parameters for real-time tweaking
- */
 const GUI = () => {
 	const initialState = useTerrainStore.getState()
 
-	// Biome presets
 	const biomePresetList = getBiomePresetList()
 	const biomePresetOptions = biomePresetList.reduce((acc, preset) => {
 		acc[preset.name] = preset.id
@@ -164,13 +174,12 @@ const GUI = () => {
 
 	useControls('Biome Presets', {
 		preset: {
-			value: 'desert',
+			value: 'mountain',
 			options: biomePresetOptions,
 			onChange: (value) => useTerrainStore.getState().applyPresetById(value),
 		},
 	})
 
-	// Generate all controls from config
 	Object.entries(CONTROLS_CONFIG).forEach(([panelName, panelConfig]) => {
 		useControls(panelName, buildControls(panelConfig, initialState))
 	})

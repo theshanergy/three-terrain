@@ -19,8 +19,7 @@ const AtmosphericSky = () => {
 	const sunColor = useTerrainStore((state) => state.sunColor)
 	const skyColorZenith = useTerrainStore((state) => state.skyColorZenith)
 	const skyColorHorizon = useTerrainStore((state) => state.skyColorHorizon)
-	const viewRange = useTerrainStore((state) => state.viewRange)
-	const rootSize = useTerrainStore((state) => state.rootSize)
+	const terrainSize = useTerrainStore((state) => state.terrainSize)
 
 	// Create stable uniforms object once - values updated in useFrame
 	const uniforms = useMemo(
@@ -44,11 +43,11 @@ const AtmosphericSky = () => {
 	// Update fog parameters when dependencies change
 	useEffect(() => {
 		if (!fogRef.current) return
-		const fogDistance = viewRange * rootSize
+		const fogDistance = terrainSize
 		fogRef.current.color.setRGB(skyColorHorizon[0], skyColorHorizon[1], skyColorHorizon[2])
 		fogRef.current.near = fogDistance * 0.5
 		fogRef.current.far = fogDistance
-	}, [skyColorHorizon, viewRange, rootSize])
+	}, [skyColorHorizon, terrainSize])
 
 	useFrame((state) => {
 		const mesh = meshRef.current

@@ -1,14 +1,14 @@
 /**
  * Mountain Biome Preset
- *
- * A cold, rugged environment with high elevations and sparse vegetation.
+ * Strong erosion with deep gullies, prominent ridges, and alpine vegetation.
+ * This is the default preset - matches the reference erosion shader defaults.
  */
 
 import { createGrassMesh } from '../utils/vegetation/grassMesh'
 
 export const mountainPreset = {
 	name: 'Mountain',
-	description: 'A cold, rugged environment with high elevations and sparse vegetation.',
+	description: 'Rugged alpine terrain with deep erosion gullies and snow-capped peaks.',
 
 	// Environment
 	sunDirection: [0.545, 0.365, 0.4],
@@ -16,248 +16,124 @@ export const mountainPreset = {
 	skyColorZenith: [0.3563, 0.5993, 0.8237],
 	skyColorHorizon: [0.7495, 0.854, 0.9505],
 
-	// Terrain
-	seed: 5678,
-	baseHeightScale: 6,
-	continentScale: 0.00007,
-	noiseScale: 0.06,
-	mountainScale: 0.001,
-	maxMountainHeight: 600,
-	spawnRadius: 200,
-	spawnTransitionRadius: 2500,
+	// Erosion
+	erosionScale: 0.15,
+	erosionStrength: 0.22,
+	erosionGullyWeight: 0.5,
+	erosionDetail: 1.5,
+	ridgeRounding: 0.1,
+	creaseRounding: 0.0,
+	roundingInitMult: 0.1,
+	roundingOctaveMult: 2.0,
+	onsetInitial: 1.25,
+	onsetOctave: 1.25,
+	onsetRidgeInitial: 2.8,
+	onsetRidgeOctave: 1.5,
+	assumedSlopeValue: 0.7,
+	assumedSlopeAmount: 1.0,
+	cellScale: 0.7,
+	normalization: 0.5,
+	erosionOctaves: 5,
+	erosionLacunarity: 2.0,
+	erosionGain: 0.5,
 
-	layers: [
-				{
-					name: 'rock',
-					textures: {
-						albedo: '/assets/images/ground/dark_rough_rock_albedo.jpg',
-						normal: '/assets/images/ground/dark_rough_rock_normal.jpg',
-					},
-					textureScale: 0.02,
-					lod: {
-						distance: 400,
-						levels: 3,
-					},
-				},
-				{
-					name: 'grass',
-					textures: {
-						albedo: '/assets/images/ground/wispy-grass-meadow_albedo.jpg',
-						normal: '/assets/images/ground/wispy-grass-meadow_normal.jpg',
-					},
-					textureScale: 0.2,
-					normalScale: 1.0,
-					height: {
-						min: -1,
-						transitionMin: 1.0,
-						influence: 1.0,
-					},
-					slope: {
-						max: 0.03,
-						influence: 0.6,
-						transition: 0.02,
-					},
-					lod: {
-						distance: 100,
-						levels: 3,
-						scaleFactor: 3,
-					},
-				},
-				{
-					name: 'snow',
-					textures: {
-						albedo: '/assets/images/ground/snow.jpg',
-						normal: '/assets/images/ground/snow_normal.jpg',
-					},
-					textureScale: 0.025,
-					normalScale: 0.5,
-					height: {
-						min: 300,
-						transitionMin: 80.0,
-						influence: 1.0,
-					},
-					lod: {
-						distance: 300,
-						levels: 3,
-					},
-				},
-			],
+	// Base height noise
+	heightOffset: -0.65,
+	heightOffsetPreserve: 0.0,
+	heightFrequency: 3.0,
+	heightAmp: 0.125,
+	heightOctaves: 3,
+	heightLacunarity: 2.0,
+	heightGain: 0.1,
+
+	// Terrain scale
+	terrainSize: 4096,
+	terrainHeightScale: 600,
+	meshResolution: 512,
+
+	// Material thresholds (normalized heights)
+	waterHeight: 0.36,
+	grassHeight: 0.465,
+	snowHeight: 0.53,
+
+	// Material colors
+	cliffColor: [0.22, 0.2, 0.2],
+	dirtColor: [0.6, 0.5, 0.4],
+	grassColor1: [0.15, 0.3, 0.1],
+	grassColor2: [0.4, 0.5, 0.2],
+	sandColor: [0.8, 0.7, 0.6],
+	snowColor: [1.0, 1.0, 1.0],
 
 	// Vegetation
 	vegetation: [
-			{
-				name: 'grass',
-				meshFactory: () => createGrassMesh({ colorHex: '#3f4722' }),
-				distance: {
-					min: 1,
-					max: 100,
-				},
-				scale: {
-					min: 1.0,
-					max: 1.2,
-				},
-				slope: {
-					min: 0.0,
-					max: 0.5,
-				},
-				height: {
-					min: -1,
-					max: 100,
-				},
-				density: 100000,
-				maxLod: 1,
-				collider: null,
-			},
-			{
-				name: 'pine_large',
-				model: '/assets/models/environment/pine_trees.glb',
-				meshes: {
-					lod0: 'SM_Pine01',
-					lod1: 'SM_Pine01_lod1',
-					lod2: 'SM_Pine01_lod2',
-					lod3: 'SM_Pine01_lod3',
-				},
-				collider: {
-					width: 0.4,
-					height: 10.0,
-					type: 'cylinder',
-				},
-				sphericalNormals: {
-					lod3: true,
-				},
-				maxLod: 3,
-				distance: {
-					min: 0,
-					max: 600,
-				},
-				scale: {
-					min: 1.2,
-					max: 2.2,
-				},
-				slope: {
-					min: 0,
-					max: 0.003,
-				},
-				height: {
-					min: 15,
-					max: 180,
-				},
-				density: 150,
-			},
-			{
-				name: 'pine_large_02',
-				model: '/assets/models/environment/pine_trees.glb',
-				meshes: {
-					lod0: 'SM_Pine02',
-					lod1: 'SM_Pine02_lod1',
-					lod2: 'SM_Pine02_lod2',
-					lod3: 'SM_Pine02_lod3',
-				},
-				collider: {
-					width: 0.4,
-					height: 10.0,
-					type: 'cylinder',
-				},
-				sphericalNormals: {
-					lod3: true,
-				},
-				maxLod: 3,
-				distance: {
-					min: 0,
-					max: 600,
-				},
-				scale: {
-					min: 1.2,
-					max: 2.2,
-				},
-				slope: {
-					min: 0,
-					max: 0.003,
-				},
-				height: {
-					min: 15,
-					max: 150,
-				},
-				density: 150,
-			},
-			{
-				name: 'pine_dead',
-				model: '/assets/models/environment/pine_trees.glb',
-				meshes: {
-					lod0: 'SM_PineDead01',
-					lod1: 'SM_PineDead01_lod1',
-					lod2: 'SM_PineDead01_lod2',
-					lod3: 'SM_PineDead01_lod3',
-				},
-				collider: {
-					width: 0.3,
-					height: 8.0,
-					type: 'cylinder',
-				},
-				sphericalNormals: {
-					lod3: true,
-				},
-				maxLod: 3,
-				distance: {
-					min: 0,
-					max: 500,
-				},
-				scale: {
-					min: 1.0,
-					max: 1.8,
-				},
-				slope: {
-					min: 0,
-					max: 0.003,
-				},
-				height: {
-					min: 25,
-					max: 170,
-				},
-				density: 60,
-			},
-			{
-				name: 'pine_medium',
-				model: '/assets/models/environment/pine_trees.glb',
-				meshes: {
-					lod0: 'SM_PineMedium01',
-					lod1: 'SM_PineMedium01_lod1',
-					lod2: 'SM_PineMedium01_lod2',
-					lod3: 'SM_PineMedium01_lod3',
-				},
-				collider: {
-					width: 0.4,
-					height: 9.0,
-					type: 'cylinder',
-				},
-				sphericalNormals: {
-					lod3: true,
-				},
-				maxLod: 3,
-				distance: {
-					min: 0,
-					max: 550,
-				},
-				scale: {
-					min: 1.0,
-					max: 1.5,
-				},
-				slope: {
-					min: 0,
-					max: 0.004,
-				},
-				height: {
-					min: 10,
-					max: 180,
-				},
-				density: 80,
-			},
-		],
+		{
+			name: 'grass',
+			meshFactory: () => createGrassMesh({ colorHex: '#3f4722' }),
+			distance: { min: 1, max: 100 },
+			scale: { min: 1.0, max: 1.2 },
+			slope: { min: 0.0, max: 0.3 },
+			height: { min: 220, max: 280 },
+			density: 100000,
+			maxLod: 1,
+			collider: null,
+		},
+		{
+			name: 'pine_large',
+			model: '/assets/models/environment/pine_trees.glb',
+			meshes: { lod0: 'SM_Pine01', lod1: 'SM_Pine01_lod1', lod2: 'SM_Pine01_lod2', lod3: 'SM_Pine01_lod3' },
+			collider: { width: 0.4, height: 10.0, type: 'cylinder' },
+			sphericalNormals: { lod3: true },
+			maxLod: 3,
+			distance: { min: 0, max: 600 },
+			scale: { min: 1.2, max: 2.2 },
+			slope: { min: 0, max: 0.15 },
+			height: { min: 220, max: 310 },
+			density: 150,
+		},
+		{
+			name: 'pine_large_02',
+			model: '/assets/models/environment/pine_trees.glb',
+			meshes: { lod0: 'SM_Pine02', lod1: 'SM_Pine02_lod1', lod2: 'SM_Pine02_lod2', lod3: 'SM_Pine02_lod3' },
+			collider: { width: 0.4, height: 10.0, type: 'cylinder' },
+			sphericalNormals: { lod3: true },
+			maxLod: 3,
+			distance: { min: 0, max: 600 },
+			scale: { min: 1.2, max: 2.2 },
+			slope: { min: 0, max: 0.15 },
+			height: { min: 220, max: 300 },
+			density: 150,
+		},
+		{
+			name: 'pine_dead',
+			model: '/assets/models/environment/pine_trees.glb',
+			meshes: { lod0: 'SM_PineDead01', lod1: 'SM_PineDead01_lod1', lod2: 'SM_PineDead01_lod2', lod3: 'SM_PineDead01_lod3' },
+			collider: { width: 0.3, height: 8.0, type: 'cylinder' },
+			sphericalNormals: { lod3: true },
+			maxLod: 3,
+			distance: { min: 0, max: 500 },
+			scale: { min: 1.0, max: 1.8 },
+			slope: { min: 0, max: 0.15 },
+			height: { min: 225, max: 305 },
+			density: 60,
+		},
+		{
+			name: 'pine_medium',
+			model: '/assets/models/environment/pine_trees.glb',
+			meshes: { lod0: 'SM_PineMedium01', lod1: 'SM_PineMedium01_lod1', lod2: 'SM_PineMedium01_lod2', lod3: 'SM_PineMedium01_lod3' },
+			collider: { width: 0.4, height: 9.0, type: 'cylinder' },
+			sphericalNormals: { lod3: true },
+			maxLod: 3,
+			distance: { min: 0, max: 550 },
+			scale: { min: 1.0, max: 1.5 },
+			slope: { min: 0, max: 0.15 },
+			height: { min: 218, max: 310 },
+			density: 80,
+		},
+	],
 	vegetationEnabled: true,
 	vegetationDensity: 1.0,
 
 	// Water
-	waterLevel: 0,
 	waterMaxDepth: 50,
 	waterShorelineDepthThreshold: 2.5,
 	waterShallowDepthThreshold: 20.0,

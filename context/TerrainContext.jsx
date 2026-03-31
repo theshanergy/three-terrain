@@ -1,57 +1,60 @@
-// Terrain Context
-// Provides reactive terrain data to the component tree
+// Terrain Context - provides terrain data via GPU erosion compute
+// All terrain queries (height, normal, water) flow through this context
 
 import { createContext, useContext, useMemo, useRef } from 'react'
-import { useShallow } from 'zustand/react/shallow'
+import { Vector3 } from 'three'
 
 import useTerrainStore from '../store/terrainStore'
-import { createHeightSampler } from '../utils/terrain/heightmap'
-import { createTerrainQueries } from '../utils/terrain/terrainQueries'
+import useErosionCompute from '../hooks/useErosionCompute'
 
 const TerrainContext = createContext(null)
 
-/**
- * Select only the store values that affect terrain generation.
- * When any of these change, the heightmap needs to be recreated.
- */
-const selectTerrainConfig = (state) => ({
-	seed: state.seed,
-	baseHeightScale: state.baseHeightScale,
-	continentScale: state.continentScale,
-	noiseScale: state.noiseScale,
-	mountainScale: state.mountainScale,
-	maxMountainHeight: state.maxMountainHeight,
-	spawnRadius: state.spawnRadius,
-	spawnTransitionRadius: state.spawnTransitionRadius,
-	waterLevel: state.waterLevel,
-	waterMaxDepth: state.waterMaxDepth,
-})
+const _normalScratch = new Vector3()
 
-/**
- * Terrain provider component.
- *
- * Subscribes to terrain-affecting store values and recreates the
- * heightmap sampler when they change. All children receive reactive
- * access to terrain data via useTerrainContext().
- *
- * @param {Object} props
- * @param {React.ReactNode} props.children
- */
 export function TerrainProvider({ children }) {
-	const config = useTerrainStore(useShallow(selectTerrainConfig))
+	const terrainSize = useTerrainStore((state) => state.terrainSize)
+	const terrainHeightScale = useTerrainStore((state) => state.terrainHeightScale)
+	const waterHeight = useTerrainStore((state) => state.waterHeight)
 
-	// Create terrain API when config changes
+	// GPU erosion compute - produces heightmap texture + CPU readback data
+	const { sampleHeight, heightmapTexture, detailTexture, computeVersion, bufferSize } = useErosionCompute()
+
+	// Create terrain API when compute data changes
 	const terrain = useMemo(() => {
-		const sampleHeight = createHeightSampler(config)
-		return createTerrainQueries(sampleHeight, config)
-	}, [config])
+		const getHeight = (x, z) => sampleHeight(x, z) * terrainHeightScale
 
-	// Stable ref for imperative code (useFrame, physics, etc.)
-	// This always points to the current terrain API
+		const getNormal = (x, z, target) => {
+			const result = target || _normalScratch
+			const eps = terrainSize / 512
+			const hL = sampleHeight(x - eps, z) * terrainHeightScale
+			const hR = sampleHeight(x + eps, z) * terrainHeightScale
+			const hD = sampleHeight(x, z - eps) * terrainHeightScale
+			const hU = sampleHeight(x, z + eps) * terrainHeightScale
+			const nx = -(hR - hL) / (2 * eps)
+			const nz = -(hU - hD) / (2 * eps)
+			result.set(nx, 1, nz).normalize()
+			return result
+		}
+
+		const isWater = (x, z) => sampleHeight(x, z) < waterHeight
+
+		return {
+			sampleHeight,
+			getHeight,
+			getNormal,
+			isWater,
+			terrainSize,
+			terrainHeightScale,
+			heightmapTexture,
+			detailTexture,
+			bufferSize,
+		}
+	}, [computeVersion, sampleHeight, terrainSize, terrainHeightScale, waterHeight, heightmapTexture, detailTexture, bufferSize])
+
+	// Stable ref for imperative access (useFrame, physics)
 	const terrainRef = useRef(terrain)
 	terrainRef.current = terrain
 
-	// Provide both the reactive API and a stable ref
 	const value = useMemo(
 		() => ({
 			...terrain,
@@ -63,15 +66,6 @@ export function TerrainProvider({ children }) {
 	return <TerrainContext.Provider value={value}>{children}</TerrainContext.Provider>
 }
 
-/**
- * Hook to access terrain data from context.
- *
- * Returns terrain query functions that update reactively when
- * terrain configuration changes.
- *
- * @returns {Object} Terrain API with sampleHeight, getHeight, getNormal, isWater, baseHeightScale, ref
- * @throws {Error} If used outside of TerrainProvider
- */
 export function useTerrainContext() {
 	const context = useContext(TerrainContext)
 	if (!context) {
