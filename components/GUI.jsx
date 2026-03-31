@@ -73,7 +73,7 @@ const CONTROLS_CONFIG = {
 			collapsed: true,
 			controls: {
 				terrainSize: { stateKey: 'terrainSize', setter: 'setTerrainSize', min: 1024, max: 8192, step: 256 },
-				heightScale: { stateKey: 'terrainHeightScale', setter: 'setTerrainHeightScale', min: 100, max: 2000, step: 50 },
+				heightScale: { stateKey: 'terrainHeightScale', setter: 'setTerrainHeightScale', min: 100, max: 8192, step: 50 },
 				meshResolution: { stateKey: 'meshResolution', setter: 'setMeshResolution', min: 128, max: 1024, step: 64 },
 			},
 		},

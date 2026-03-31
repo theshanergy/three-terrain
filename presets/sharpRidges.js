@@ -49,7 +49,7 @@ export const sharpRidgesPreset = {
 
 	// Terrain scale
 	terrainSize: 4096,
-	terrainHeightScale: 600,
+	terrainHeightScale: 4096,
 	meshResolution: 512,
 
 	// Material thresholds

@@ -47,7 +47,7 @@ export const desertPreset = {
 
 	// Terrain scale
 	terrainSize: 4096,
-	terrainHeightScale: 400,
+	terrainHeightScale: 4096,
 	meshResolution: 512,
 
 	// Material thresholds

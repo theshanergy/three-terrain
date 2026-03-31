@@ -47,8 +47,10 @@ export const mountainPreset = {
 	heightGain: 0.1,
 
 	// Terrain scale
+	// Height scale must equal terrain size to match the Shadertoy's 1:1 XZ-to-Y ratio.
+	// The heightmap outputs [0,1] heights; both axes must use the same world-unit mapping.
 	terrainSize: 4096,
-	terrainHeightScale: 600,
+	terrainHeightScale: 4096,
 	meshResolution: 512,
 
 	// Material thresholds (normalized heights)
@@ -72,7 +74,7 @@ export const mountainPreset = {
 			distance: { min: 1, max: 100 },
 			scale: { min: 1.0, max: 1.2 },
 			slope: { min: 0.0, max: 0.3 },
-			height: { min: 220, max: 280 },
+			height: { min: 1500, max: 1910 },
 			density: 100000,
 			maxLod: 1,
 			collider: null,
@@ -87,7 +89,7 @@ export const mountainPreset = {
 			distance: { min: 0, max: 600 },
 			scale: { min: 1.2, max: 2.2 },
 			slope: { min: 0, max: 0.15 },
-			height: { min: 220, max: 310 },
+			height: { min: 1500, max: 2120 },
 			density: 150,
 		},
 		{
@@ -100,7 +102,7 @@ export const mountainPreset = {
 			distance: { min: 0, max: 600 },
 			scale: { min: 1.2, max: 2.2 },
 			slope: { min: 0, max: 0.15 },
-			height: { min: 220, max: 300 },
+			height: { min: 1500, max: 2050 },
 			density: 150,
 		},
 		{
@@ -113,7 +115,7 @@ export const mountainPreset = {
 			distance: { min: 0, max: 500 },
 			scale: { min: 1.0, max: 1.8 },
 			slope: { min: 0, max: 0.15 },
-			height: { min: 225, max: 305 },
+			height: { min: 1536, max: 2080 },
 			density: 60,
 		},
 		{
@@ -126,7 +128,7 @@ export const mountainPreset = {
 			distance: { min: 0, max: 550 },
 			scale: { min: 1.0, max: 1.5 },
 			slope: { min: 0, max: 0.15 },
-			height: { min: 218, max: 310 },
+			height: { min: 1490, max: 2120 },
 			density: 80,
 		},
 	],
@@ -134,10 +136,10 @@ export const mountainPreset = {
 	vegetationDensity: 1.0,
 
 	// Water
-	waterMaxDepth: 50,
-	waterShorelineDepthThreshold: 2.5,
-	waterShallowDepthThreshold: 20.0,
-	waterMaxVisibleDepth: 8.0,
+	waterMaxDepth: 340,
+	waterShorelineDepthThreshold: 17,
+	waterShallowDepthThreshold: 137,
+	waterMaxVisibleDepth: 55,
 	waterEdgeFadeDistance: 0.25,
 	waterColor: [0.0, 0.12, 0.06],
 }
