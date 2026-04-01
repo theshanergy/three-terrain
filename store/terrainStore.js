@@ -201,63 +201,10 @@ const useTerrainStore = create((set, get) => ({
 	// PRESET APPLICATION
 	// ========================================
 	applyPreset: (preset) => {
-		const updates = {}
-
-		// Environment
-		if (preset.sunDirection !== undefined) updates.sunDirection = normalizeDirection(preset.sunDirection)
-		if (preset.sunColor !== undefined) updates.sunColor = preset.sunColor
-		if (preset.skyColorZenith !== undefined) updates.skyColorZenith = preset.skyColorZenith
-		if (preset.skyColorHorizon !== undefined) updates.skyColorHorizon = preset.skyColorHorizon
-
-		// Erosion
-		const erosionKeys = [
-			'erosionScale', 'erosionStrength', 'erosionGullyWeight', 'erosionDetail',
-			'ridgeRounding', 'creaseRounding', 'roundingInitMult', 'roundingOctaveMult',
-			'onsetInitial', 'onsetOctave', 'onsetRidgeInitial', 'onsetRidgeOctave',
-			'assumedSlopeValue', 'assumedSlopeAmount', 'cellScale', 'normalization',
-			'erosionOctaves', 'erosionLacunarity', 'erosionGain',
-		]
-		erosionKeys.forEach((key) => {
-			if (preset[key] !== undefined) updates[key] = preset[key]
-		})
-
-		// Height noise
-		const heightKeys = [
-			'heightOffset', 'heightOffsetPreserve', 'heightFrequency', 'heightAmp',
-			'heightOctaves', 'heightLacunarity', 'heightGain',
-		]
-		heightKeys.forEach((key) => {
-			if (preset[key] !== undefined) updates[key] = preset[key]
-		})
-
-		// Scale
-		if (preset.terrainSize !== undefined) updates.terrainSize = preset.terrainSize
-		if (preset.terrainHeightScale !== undefined) updates.terrainHeightScale = preset.terrainHeightScale
-		if (preset.meshResolution !== undefined) updates.meshResolution = preset.meshResolution
-
-		// Material
-		const materialKeys = [
-			'waterHeight', 'grassHeight', 'snowHeight',
-			'cliffColor', 'dirtColor', 'grassColor1', 'grassColor2', 'sandColor', 'snowColor',
-		]
-		materialKeys.forEach((key) => {
-			if (preset[key] !== undefined) updates[key] = preset[key]
-		})
-
-		// Vegetation
-		if (preset.vegetation !== undefined) updates.vegetation = preset.vegetation
-		if (preset.vegetationEnabled !== undefined) updates.vegetationEnabled = preset.vegetationEnabled
-		if (preset.vegetationDensity !== undefined) updates.vegetationDensity = preset.vegetationDensity
-
-		// Water
-		const waterKeys = [
-			'waterMaxDepth', 'waterShorelineDepthThreshold', 'waterShallowDepthThreshold',
-			'waterMaxVisibleDepth', 'waterEdgeFadeDistance', 'waterColor',
-		]
-		waterKeys.forEach((key) => {
-			if (preset[key] !== undefined) updates[key] = preset[key]
-		})
-
+		// Exclude display-only fields; sunDirection needs normalization before storing
+		const { name, description, sunDirection, ...rest } = preset
+		const updates = { ...rest }
+		if (sunDirection !== undefined) updates.sunDirection = normalizeDirection(sunDirection)
 		set(updates)
 	},
 

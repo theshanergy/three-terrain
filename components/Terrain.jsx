@@ -3,7 +3,7 @@ import { useFrame } from '@react-three/fiber'
 
 import useTerrainStore from '../store/terrainStore'
 import { useTerrainContext } from '../context/TerrainContext'
-import { QuadtreeNode, getEdgeStitchInfo } from '../utils/terrain/quadtree'
+import { QuadtreeNode, getEdgeStitchInfo, edgeStitchEqual } from '../utils/terrain/quadtree'
 import useTerrainMaterial from '../hooks/useTerrainMaterial'
 import useWaterMaterial from '../hooks/useWaterMaterial'
 import TerrainTile from './TerrainTile'
@@ -107,18 +107,7 @@ const Terrain = () => {
 				for (const newTile of nextTiles) {
 					const old = prevMap.get(newTile.node.key)
 					if (!old) return nextTiles
-					const o = old.edgeStitchInfo
-					const n = newTile.edgeStitchInfo
-					if (
-						o.north.needsStitch !== n.north.needsStitch ||
-						o.south.needsStitch !== n.south.needsStitch ||
-						o.east.needsStitch !== n.east.needsStitch ||
-						o.west.needsStitch !== n.west.needsStitch ||
-						o.north.neighborStep !== n.north.neighborStep ||
-						o.south.neighborStep !== n.south.neighborStep ||
-						o.east.neighborStep !== n.east.neighborStep ||
-						o.west.neighborStep !== n.west.neighborStep
-					) return nextTiles
+					if (!edgeStitchEqual(old.edgeStitchInfo, newTile.edgeStitchInfo)) return nextTiles
 				}
 
 				return prevTiles

@@ -2,6 +2,7 @@ import { useMemo, useEffect, useRef, memo } from 'react'
 
 import useTerrainStore from '../store/terrainStore'
 import useTerrainGeometry from '../hooks/useTerrainGeometry'
+import { edgeStitchEqual } from '../utils/terrain/quadtree'
 import Vegetation from './Vegetation'
 
 const getDefaultEdgeStitchInfo = (tileResolution) => ({
@@ -32,40 +33,11 @@ const useGeometryDisposal = (geometryRef, geometry) => {
  * Custom comparison for TerrainTile props.
  * Prevents unnecessary re-renders when props haven't meaningfully changed.
  */
-const arePropsEqual = (prevProps, nextProps) => {
-	// Check properties that affect rendering
-	if (
-		prevProps.node.key !== nextProps.node.key ||
-		prevProps.node.size !== nextProps.node.size ||
-		prevProps.node.centerX !== nextProps.node.centerX ||
-		prevProps.node.centerZ !== nextProps.node.centerZ ||
-		prevProps.terrainMaterial !== nextProps.terrainMaterial ||
-		prevProps.waterMaterial !== nextProps.waterMaterial
-	) {
-		return false
-	}
-
-	// Edge stitch info deep comparison
-	const prevEdge = prevProps.edgeStitchInfo
-	const nextEdge = nextProps.edgeStitchInfo
-	if (prevEdge !== nextEdge) {
-		if (!prevEdge || !nextEdge) return false
-		if (
-			prevEdge.north.needsStitch !== nextEdge.north.needsStitch ||
-			prevEdge.south.needsStitch !== nextEdge.south.needsStitch ||
-			prevEdge.east.needsStitch !== nextEdge.east.needsStitch ||
-			prevEdge.west.needsStitch !== nextEdge.west.needsStitch ||
-			prevEdge.north.neighborStep !== nextEdge.north.neighborStep ||
-			prevEdge.south.neighborStep !== nextEdge.south.neighborStep ||
-			prevEdge.east.neighborStep !== nextEdge.east.neighborStep ||
-			prevEdge.west.neighborStep !== nextEdge.west.neighborStep
-		) {
-			return false
-		}
-	}
-
-	return true
-}
+const arePropsEqual = (prevProps, nextProps) =>
+	prevProps.node.key === nextProps.node.key &&
+	prevProps.terrainMaterial === nextProps.terrainMaterial &&
+	prevProps.waterMaterial === nextProps.waterMaterial &&
+	edgeStitchEqual(prevProps.edgeStitchInfo, nextProps.edgeStitchInfo)
 
 /**
  * TerrainTile - Renders a single quadtree leaf node as terrain geometry with vegetation.

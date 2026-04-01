@@ -145,6 +145,29 @@ export class QuadtreeNode {
 }
 
 /**
+ * Deep equality check for two edgeStitchInfo objects.
+ * Returns true if both objects have identical needsStitch and neighborStep for all four edges.
+ *
+ * @param {Object|null} a
+ * @param {Object|null} b
+ * @returns {boolean}
+ */
+export const edgeStitchEqual = (a, b) => {
+	if (a === b) return true
+	if (!a || !b) return false
+	return (
+		a.north.needsStitch === b.north.needsStitch &&
+		a.south.needsStitch === b.south.needsStitch &&
+		a.east.needsStitch === b.east.needsStitch &&
+		a.west.needsStitch === b.west.needsStitch &&
+		a.north.neighborStep === b.north.neighborStep &&
+		a.south.neighborStep === b.south.neighborStep &&
+		a.east.neighborStep === b.east.neighborStep &&
+		a.west.neighborStep === b.west.neighborStep
+	)
+}
+
+/**
  * Get edge stitching info for a quadtree node.
  * Checks if neighboring nodes are at a coarser LOD level.
  *
