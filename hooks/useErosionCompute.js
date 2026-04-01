@@ -10,7 +10,7 @@ import {
 	Mesh,
 	FloatType,
 	LinearFilter,
-	ClampToEdgeWrapping,
+	RepeatWrapping,
 	RGBAFormat,
 	Vector3,
 } from 'three'
@@ -81,8 +81,8 @@ const useErosionCompute = () => {
 		const rtOptions = {
 			minFilter: LinearFilter,
 			magFilter: LinearFilter,
-			wrapS: ClampToEdgeWrapping,
-			wrapT: ClampToEdgeWrapping,
+			wrapS: RepeatWrapping,
+			wrapT: RepeatWrapping,
 			format: RGBAFormat,
 			type: FloatType,
 		}
@@ -210,9 +210,9 @@ const useErosionCompute = () => {
 			const data = cpuDataHolder.data
 			if (!data) return 0
 
-			// Map world coords to UV [0, 1]
-			const u = Math.max(0, Math.min(1, worldX / terrainSize + 0.5))
-			const v = Math.max(0, Math.min(1, worldZ / terrainSize + 0.5))
+			// Map world coords to tiling UV [0, 1] using modulo so terrain repeats
+			const u = (((worldX / terrainSize + 0.5) % 1) + 1) % 1
+			const v = (((worldZ / terrainSize + 0.5) % 1) + 1) % 1
 
 			// Map to pixel coordinates
 			const px = u * (BUFFER_SIZE - 1)

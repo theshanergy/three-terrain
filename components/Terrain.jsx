@@ -1,78 +1,146 @@
-import { useMemo, useEffect, useRef } from 'react'
+import { useState, useRef, startTransition } from 'react'
+import { useFrame } from '@react-three/fiber'
 
 import useTerrainStore from '../store/terrainStore'
 import { useTerrainContext } from '../context/TerrainContext'
-import useTerrainGeometry from '../hooks/useTerrainGeometry'
+import { QuadtreeNode, getEdgeStitchInfo } from '../utils/terrain/quadtree'
 import useTerrainMaterial from '../hooks/useTerrainMaterial'
 import useWaterMaterial from '../hooks/useWaterMaterial'
-import Vegetation from './Vegetation'
+import TerrainTile from './TerrainTile'
 
-const VEGETATION_ZONE_SIZE = 512
-
+/**
+ * Terrain - Camera-driven infinite LOD terrain using a grid of quadtree roots.
+ * As the camera moves, root chunks are created/removed around it (viewRange).
+ * Each root is a QuadtreeNode that subdivides based on camera distance (lodSplitFactor).
+ * Materials are created once and shared across all TerrainTile instances.
+ * Heights tile seamlessly by using modulo UV sampling (see useErosionCompute).
+ */
 const Terrain = () => {
 	const terrain = useTerrainContext()
-	const { heightmapTexture, detailTexture, terrainSize } = terrain
+	const { heightmapTexture, detailTexture } = terrain
 
-	// Create terrain material with erosion textures
 	const terrainMaterial = useTerrainMaterial(heightmapTexture, detailTexture)
 	const waterMaterial = useWaterMaterial()
 
-	// Create terrain + water geometry
-	const { terrainGeometry, waterGeometry } = useTerrainGeometry()
+	const [leafTiles, setLeafTiles] = useState([])
+	const quadtreeRoots = useRef(new Map())
+	const lastUpdatePos = useRef({ x: null, z: null })
+	const lastUpdateTime = useRef(0)
+	const lastConfigKey = useRef(null)
 
-	// Track geometry for disposal
-	const terrainGeomRef = useRef(null)
-	const waterGeomRef = useRef(null)
+	useFrame(({ camera, clock }) => {
+		const { rootSize, minTileSize, tileResolution, lodSplitFactor, lodHysteresis, viewRange } = useTerrainStore.getState()
+		const currentTime = clock.getElapsedTime()
 
-	useEffect(() => {
-		if (terrainGeomRef.current && terrainGeomRef.current !== terrainGeometry) {
-			terrainGeomRef.current.dispose()
+		// Reset all roots when key config changes (preset switch, etc.)
+		const configKey = `${rootSize},${minTileSize}`
+		if (lastConfigKey.current !== configKey) {
+			quadtreeRoots.current.clear()
+			lastUpdatePos.current = { x: null, z: null }
+			lastConfigKey.current = configKey
 		}
-		terrainGeomRef.current = terrainGeometry
-		return () => {
-			if (terrainGeomRef.current) terrainGeomRef.current.dispose()
-		}
-	}, [terrainGeometry])
 
-	useEffect(() => {
-		if (waterGeomRef.current && waterGeomRef.current !== waterGeometry) {
-			waterGeomRef.current.dispose()
-		}
-		waterGeomRef.current = waterGeometry
-		return () => {
-			if (waterGeomRef.current) waterGeomRef.current.dispose()
-		}
-	}, [waterGeometry])
+		// Throttle to ~10 updates/sec
+		if (currentTime - lastUpdateTime.current < 0.1) return
 
-	// Create vegetation zones covering the terrain area
-	const vegetationZones = useMemo(() => {
-		if (!terrainSize) return []
-		const count = Math.ceil(terrainSize / VEGETATION_ZONE_SIZE)
-		const halfTerrain = terrainSize / 2
-		const zones = []
-		for (let x = 0; x < count; x++) {
-			for (let z = 0; z < count; z++) {
-				zones.push({
-					key: `zone-${x}-${z}`,
-					centerX: (x + 0.5) * VEGETATION_ZONE_SIZE - halfTerrain,
-					centerZ: (z + 0.5) * VEGETATION_ZONE_SIZE - halfTerrain,
-					size: VEGETATION_ZONE_SIZE,
-					lod: 0,
-				})
+		// Skip if camera hasn't moved more than one minTileSize
+		const { x, z } = camera.position
+		const isFirst = lastUpdatePos.current.x === null
+		if (!isFirst) {
+			const dx = x - lastUpdatePos.current.x
+			const dz = z - lastUpdatePos.current.z
+			if (Math.sqrt(dx * dx + dz * dz) < minTileSize) return
+		}
+		lastUpdatePos.current = { x, z }
+		lastUpdateTime.current = currentTime
+
+		// Determine which root chunks are needed around the camera
+		const rootsNeeded = new Set()
+		const centerRootX = Math.floor(camera.position.x / rootSize)
+		const centerRootZ = Math.floor(camera.position.z / rootSize)
+		const maxDepth = Math.round(Math.log2(rootSize / minTileSize))
+
+		for (let rx = -viewRange; rx <= viewRange; rx++) {
+			for (let rz = -viewRange; rz <= viewRange; rz++) {
+				const rootTileX = centerRootX + rx
+				const rootTileZ = centerRootZ + rz
+				const rootX = rootTileX * rootSize + rootSize / 2
+				const rootZ = rootTileZ * rootSize + rootSize / 2
+				const rootKey = `${rootX},${rootZ}`
+				rootsNeeded.add(rootKey)
+
+				if (!quadtreeRoots.current.has(rootKey)) {
+					quadtreeRoots.current.set(rootKey, new QuadtreeNode(rootX, rootZ, rootSize, maxDepth))
+				}
 			}
 		}
-		return zones
-	}, [terrainSize])
+
+		// Remove roots that are out of range
+		for (const [key] of quadtreeRoots.current) {
+			if (!rootsNeeded.has(key)) quadtreeRoots.current.delete(key)
+		}
+
+		// Update (subdivide/merge) all active roots based on camera position
+		for (const [, root] of quadtreeRoots.current) {
+			root.update(camera.position, lodSplitFactor, lodHysteresis, minTileSize)
+		}
+
+		// Collect all leaves from all roots into a shared node map for cross-root stitching
+		const allLeaves = []
+		const allNodes = new Map()
+		for (const [, root] of quadtreeRoots.current) {
+			root.collectLeaves(allLeaves, allNodes)
+		}
+
+		const nextTiles = allLeaves.map((node) => ({
+			node,
+			edgeStitchInfo: getEdgeStitchInfo(node, allNodes, minTileSize, tileResolution),
+		}))
+
+		startTransition(() => {
+			setLeafTiles((prevTiles) => {
+				if (prevTiles.length !== nextTiles.length) return nextTiles
+
+				const prevMap = new Map()
+				for (const tile of prevTiles) prevMap.set(tile.node.key, tile)
+
+				for (const newTile of nextTiles) {
+					const old = prevMap.get(newTile.node.key)
+					if (!old) return nextTiles
+					const o = old.edgeStitchInfo
+					const n = newTile.edgeStitchInfo
+					if (
+						o.north.needsStitch !== n.north.needsStitch ||
+						o.south.needsStitch !== n.south.needsStitch ||
+						o.east.needsStitch !== n.east.needsStitch ||
+						o.west.needsStitch !== n.west.needsStitch ||
+						o.north.neighborStep !== n.north.neighborStep ||
+						o.south.neighborStep !== n.south.neighborStep ||
+						o.east.neighborStep !== n.east.neighborStep ||
+						o.west.neighborStep !== n.west.neighborStep
+					) return nextTiles
+				}
+
+				return prevTiles
+			})
+		})
+	})
 
 	return (
 		<group name='Terrain'>
-			{terrainMaterial && terrainGeometry && <mesh geometry={terrainGeometry} material={terrainMaterial} receiveShadow castShadow />}
-			{waterMaterial && waterGeometry && <mesh geometry={waterGeometry} material={waterMaterial} />}
-			{vegetationZones.map((zone) => (
-				<Vegetation key={zone.key} node={zone} />
+			{leafTiles.map(({ node, edgeStitchInfo }) => (
+				<TerrainTile
+					key={node.key}
+					node={node}
+					edgeStitchInfo={edgeStitchInfo}
+					terrainMaterial={terrainMaterial}
+					waterMaterial={waterMaterial}
+				/>
 			))}
 		</group>
 	)
 }
 
 export default Terrain
+
+

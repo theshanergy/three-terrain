@@ -89,9 +89,8 @@ const useTerrainMaterial = (heightmapTexture, detailTexture) => {
 				'#include <map_fragment>',
 				`#include <map_fragment>
 				{
-					// Compute terrain UV from world position
-					vec2 terrainUV = vWorldPos.xz / uTerrainSize + 0.5;
-					terrainUV = clamp(terrainUV, vec2(0.001), vec2(0.999));
+					// Compute terrain UV from world position (fract to tile across roots)
+					vec2 terrainUV = fract(vWorldPos.xz / uTerrainSize + 0.5);
 
 					// Sample erosion data from heightmap texture
 					// R = height, G = erosion occlusion, B = ridgemap, A = trees

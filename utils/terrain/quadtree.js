@@ -182,9 +182,9 @@ export const getEdgeStitchInfo = (node, allNodes, minSize, tileResolution) => {
 	for (const { edge, x, z } of probes) {
 		// Look for nodes at coarser levels (larger sizes) that contain this point
 		let checkSize = node.size * 2
-		const { rootSize, minTileSize } = useTerrainStore.getState()
+		const { terrainSize, minTileSize } = useTerrainStore.getState()
 
-		while (checkSize <= rootSize) {
+		while (checkSize <= terrainSize) {
 			// Calculate which node at this size would contain the probe point
 			const nodeX = Math.floor(x / checkSize) * checkSize + checkSize / 2
 			const nodeZ = Math.floor(z / checkSize) * checkSize + checkSize / 2

@@ -33,3 +33,26 @@ vec3 noised(in vec2 p) {
         du * (u.yx * (va - vb - vc + vd) + vec2(vb, vc) - va)
     );
 }
+
+// Tiled gradient noise: periodic at the given integer period in noise-cell space.
+// When the noise coordinate p maps UV [0,1] to [0, period], hash grid points are
+// wrapped with mod so that the last cell connects seamlessly back to the first.
+vec3 noised_tiled(in vec2 p, float period) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    vec2 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+    vec2 ga = hash(mod(i + vec2(0.0, 0.0), period));
+    vec2 gb = hash(mod(i + vec2(1.0, 0.0), period));
+    vec2 gc = hash(mod(i + vec2(0.0, 1.0), period));
+    vec2 gd = hash(mod(i + vec2(1.0, 1.0), period));
+    float va = dot(ga, f - vec2(0.0, 0.0));
+    float vb = dot(gb, f - vec2(1.0, 0.0));
+    float vc = dot(gc, f - vec2(0.0, 1.0));
+    float vd = dot(gd, f - vec2(1.0, 1.0));
+    return vec3(
+        va + u.x * (vb - va) + u.y * (vc - va) + u.x * u.y * (va - vb - vc + vd),
+        ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd) +
+        du * (u.yx * (va - vb - vc + vd) + vec2(vb, vc) - va)
+    );
+}

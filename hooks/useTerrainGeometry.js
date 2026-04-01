@@ -5,23 +5,29 @@ import useTerrainStore from '../store/terrainStore'
 import { useTerrainContext } from '../context/TerrainContext'
 
 /**
- * Creates a single terrain grid mesh and optional water geometry.
+ * Creates terrain tile geometry for a quadtree leaf node.
  * Heights are sampled from the GPU erosion heightmap (CPU readback).
+ * Applies edge stitching on LOD seam edges to eliminate cracks.
+ *
+ * @param {Object} node - Quadtree leaf node { centerX, centerZ, size, key }
+ * @param {Object} edgeStitchInfo - Per-edge stitching config from getEdgeStitchInfo
  */
-const useTerrainGeometry = () => {
-	const terrainSize = useTerrainStore((state) => state.terrainSize)
+const useTerrainGeometry = (node, edgeStitchInfo) => {
+	const tileResolution = useTerrainStore((state) => state.tileResolution)
 	const terrainHeightScale = useTerrainStore((state) => state.terrainHeightScale)
-	const meshResolution = useTerrainStore((state) => state.meshResolution)
 	const waterHeight = useTerrainStore((state) => state.waterHeight)
 	const terrain = useTerrainContext()
 
 	return useMemo(() => {
+		if (!node) return { terrainGeometry: null, waterGeometry: null }
+
 		const { sampleHeight } = terrain
-		const segments = meshResolution
+		const { centerX, centerZ, size } = node
+		const segments = tileResolution
 		const sampleCount = segments + 1
 		const totalSamples = sampleCount * sampleCount
-		const step = terrainSize / segments
-		const halfSize = terrainSize / 2
+		const step = size / segments
+		const halfSize = size / 2
 		const worldWaterLevel = waterHeight * terrainHeightScale
 
 		const positions = new Float32Array(totalSamples * 3)
@@ -30,19 +36,21 @@ const useTerrainGeometry = () => {
 		const heightCache = new Float32Array(totalSamples)
 		let hasWater = false
 
-		// First pass: sample heights
+		// First pass: sample heights for every vertex in local tile space
 		let idx = 0
 		for (let j = 0; j < sampleCount; j++) {
-			const worldZ = j * step - halfSize
+			const localZ = j * step - halfSize
+			const worldZ = centerZ + localZ
 			for (let i = 0; i < sampleCount; i++) {
-				const worldX = i * step - halfSize
+				const localX = i * step - halfSize
+				const worldX = centerX + localX
 				const normalizedHeight = sampleHeight(worldX, worldZ)
 				const worldHeight = normalizedHeight * terrainHeightScale
 
 				heightCache[idx] = worldHeight
-				positions[idx * 3] = worldX
+				positions[idx * 3] = localX
 				positions[idx * 3 + 1] = worldHeight
-				positions[idx * 3 + 2] = worldZ
+				positions[idx * 3 + 2] = localZ
 				uvs[idx * 2] = i / segments
 				uvs[idx * 2 + 1] = j / segments
 
@@ -51,7 +59,46 @@ const useTerrainGeometry = () => {
 			}
 		}
 
-		// Second pass: normals via finite differences
+		// Edge stitching: snap intermediate edge vertices onto the coarser neighbor's grid.
+		// This eliminates cracks where a fine tile meets a coarse tile.
+		// isHorizontalEdge = true  → north/south seam (j is fixed, i varies)
+		// isHorizontalEdge = false → east/west seam  (i is fixed, j varies)
+		const snapEdge = (edgeInfo, isHorizontalEdge, fixedCoord) => {
+			if (!edgeInfo?.needsStitch) return
+			const ratio = Math.round(edgeInfo.neighborStep / step)
+			if (ratio <= 1) return
+			for (let v = 0; v <= segments; v++) {
+				if (v % ratio !== 0) {
+					const prevValid = Math.floor(v / ratio) * ratio
+					const nextValid = Math.min(prevValid + ratio, segments)
+					const t = (v - prevValid) / ratio
+					let idxCurr, idxPrev, idxNext
+					if (isHorizontalEdge) {
+						// j is fixed (north / south)
+						idxCurr = fixedCoord * sampleCount + v
+						idxPrev = fixedCoord * sampleCount + prevValid
+						idxNext = fixedCoord * sampleCount + nextValid
+					} else {
+						// i is fixed (east / west)
+						idxCurr = v * sampleCount + fixedCoord
+						idxPrev = prevValid * sampleCount + fixedCoord
+						idxNext = nextValid * sampleCount + fixedCoord
+					}
+					const snappedY = heightCache[idxPrev] + t * (heightCache[idxNext] - heightCache[idxPrev])
+					positions[idxCurr * 3 + 1] = snappedY
+					heightCache[idxCurr] = snappedY
+				}
+			}
+		}
+
+		if (edgeStitchInfo) {
+			snapEdge(edgeStitchInfo.north, true, segments)  // j = segments (+Z)
+			snapEdge(edgeStitchInfo.south, true, 0)         // j = 0       (-Z)
+			snapEdge(edgeStitchInfo.east, false, segments)  // i = segments (+X)
+			snapEdge(edgeStitchInfo.west, false, 0)         // i = 0       (-X)
+		}
+
+		// Second pass: normals via central finite differences (uses snapped heights)
 		idx = 0
 		for (let j = 0; j < sampleCount; j++) {
 			for (let i = 0; i < sampleCount; i++) {
@@ -104,7 +151,7 @@ const useTerrainGeometry = () => {
 		terrainGeometry.setAttribute('uv', new BufferAttribute(uvs, 2))
 		terrainGeometry.setIndex(new BufferAttribute(indices, 1))
 
-		// Build water geometry if needed
+		// Build water geometry (flat plane at water level, only where terrain is submerged)
 		let waterGeometry = null
 		if (hasWater && waterHeight > 0) {
 			const waterPositions = new Float32Array(totalSamples * 3)
@@ -122,7 +169,6 @@ const useTerrainGeometry = () => {
 				depths[i] = Math.max(0, worldWaterLevel - heightCache[i])
 			}
 
-			// Only include triangles where terrain is below water
 			const waterIndicesArr = []
 			for (let j = 0; j < segments; j++) {
 				for (let i = 0; i < segments; i++) {
@@ -147,7 +193,21 @@ const useTerrainGeometry = () => {
 		}
 
 		return { terrainGeometry, waterGeometry }
-	}, [terrain, terrainSize, terrainHeightScale, meshResolution, waterHeight])
+	}, [
+		terrain,
+		node?.key,
+		edgeStitchInfo?.north.needsStitch,
+		edgeStitchInfo?.south.needsStitch,
+		edgeStitchInfo?.east.needsStitch,
+		edgeStitchInfo?.west.needsStitch,
+		edgeStitchInfo?.north.neighborStep,
+		edgeStitchInfo?.south.neighborStep,
+		edgeStitchInfo?.east.neighborStep,
+		edgeStitchInfo?.west.neighborStep,
+		tileResolution,
+		terrainHeightScale,
+		waterHeight,
+	])
 }
 
 export default useTerrainGeometry

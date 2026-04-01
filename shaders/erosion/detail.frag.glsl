@@ -17,7 +17,8 @@ void main() {
     float a = 0.5;
     float f = 2.0;
     for (int i = 0; i < 8; i++) {
-        color += noised(uv * f) * a;
+        // f is always a power of 2 (2,4,8,...,256) — integer — so noised_tiled tiles exactly at period f
+        color += noised_tiled(uv * f, f) * a;
         a *= 0.95;
         f *= 2.0;
     }
