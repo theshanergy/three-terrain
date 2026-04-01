@@ -1,6 +1,5 @@
 import { useControls, folder } from 'leva'
-import useTerrainStore from '../store/terrainStore'
-import { getBiomePresetList } from '../store/terrainStore'
+import useTerrainStore, { getBiomePresetList } from '../store/terrainStore'
 import { normalizeDirection } from '../utils/vectorHelpers'
 
 const CONTROLS_CONFIG = {
@@ -74,7 +73,6 @@ const CONTROLS_CONFIG = {
 			controls: {
 				terrainSize: { stateKey: 'terrainSize', setter: 'setTerrainSize', min: 1024, max: 8192, step: 256 },
 				heightScale: { stateKey: 'terrainHeightScale', setter: 'setTerrainHeightScale', min: 100, max: 8192, step: 50 },
-				meshResolution: { stateKey: 'meshResolution', setter: 'setMeshResolution', min: 128, max: 1024, step: 64 },
 			},
 		},
 	},
@@ -96,7 +94,6 @@ const CONTROLS_CONFIG = {
 			type: 'folder',
 			collapsed: true,
 			controls: {
-				maxDepth: { stateKey: 'waterMaxDepth', setter: 'setWaterMaxDepth', min: 10, max: 100, step: 1 },
 				maxVisibleDepth: { stateKey: 'waterMaxVisibleDepth', setter: 'setWaterMaxVisibleDepth', min: 1, max: 20, step: 0.5 },
 				shorelineThreshold: { stateKey: 'waterShorelineDepthThreshold', setter: 'setWaterShorelineDepthThreshold', min: 0, max: 10, step: 0.1 },
 				shallowThreshold: { stateKey: 'waterShallowDepthThreshold', setter: 'setWaterShallowDepthThreshold', min: 0, max: 50, step: 0.5 },
@@ -180,9 +177,13 @@ const GUI = () => {
 		},
 	})
 
-	Object.entries(CONTROLS_CONFIG).forEach(([panelName, panelConfig]) => {
-		useControls(panelName, buildControls(panelConfig, initialState))
-	})
+	useControls('Erosion', buildControls(CONTROLS_CONFIG.Erosion, initialState))
+	useControls('Base Height', buildControls(CONTROLS_CONFIG['Base Height'], initialState))
+	useControls('Rendering', buildControls(CONTROLS_CONFIG.Rendering, initialState))
+	useControls('Sun', buildControls(CONTROLS_CONFIG.Sun, initialState))
+	useControls('Sky', buildControls(CONTROLS_CONFIG.Sky, initialState))
+	useControls('Vegetation', buildControls(CONTROLS_CONFIG.Vegetation, initialState))
+	useControls('Water', buildControls(CONTROLS_CONFIG.Water, initialState))
 
 	return null
 }

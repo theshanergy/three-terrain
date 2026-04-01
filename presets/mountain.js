@@ -10,63 +10,7 @@ export const mountainPreset = {
 	name: 'Mountain',
 	description: 'Rugged alpine terrain with deep erosion gullies and snow-capped peaks.',
 
-	// Environment
-	sunDirection: [0.545, 0.365, 0.4],
-	sunColor: [1.0, 0.944, 0.86],
-	skyColorZenith: [0.3563, 0.5993, 0.8237],
-	skyColorHorizon: [0.7495, 0.854, 0.9505],
-
-	// Erosion
-	erosionScale: 0.15,
-	erosionStrength: 0.22,
-	erosionGullyWeight: 0.5,
-	erosionDetail: 1.5,
-	ridgeRounding: 0.1,
-	creaseRounding: 0.0,
-	roundingInitMult: 0.1,
-	roundingOctaveMult: 2.0,
-	onsetInitial: 1.25,
-	onsetOctave: 1.25,
-	onsetRidgeInitial: 2.8,
-	onsetRidgeOctave: 1.5,
-	assumedSlopeValue: 0.7,
-	assumedSlopeAmount: 1.0,
-	cellScale: 0.7,
-	normalization: 0.5,
-	erosionOctaves: 5,
-	erosionLacunarity: 2.0,
-	erosionGain: 0.5,
-
-	// Base height noise
-	heightOffset: -0.65,
-	heightOffsetPreserve: 0.0,
-	heightFrequency: 3.0,
-	heightAmp: 0.125,
-	heightOctaves: 3,
-	heightLacunarity: 2.0,
-	heightGain: 0.1,
-
-	// Terrain scale
-	// Height scale must equal terrain size to match the Shadertoy's 1:1 XZ-to-Y ratio.
-	// The heightmap outputs [0,1] heights; both axes must use the same world-unit mapping.
-	terrainSize: 4096,
-	terrainHeightScale: 4096,
-	meshResolution: 512,
-
-	// Material thresholds (normalized heights)
-	waterHeight: 0.36,
-	grassHeight: 0.465,
-	snowHeight: 0.53,
-
-	// Material colors
-	cliffColor: [0.22, 0.2, 0.2],
-	dirtColor: [0.6, 0.5, 0.4],
-	grassColor1: [0.15, 0.3, 0.1],
-	grassColor2: [0.4, 0.5, 0.2],
-	sandColor: [0.8, 0.7, 0.6],
-	snowColor: [1.0, 1.0, 1.0],
-
-	// Vegetation
+	// Vegetation (overrides EROSION_BASE — different height range and full pine tree set)
 	vegetation: [
 		{
 			name: 'grass',
@@ -132,16 +76,11 @@ export const mountainPreset = {
 			density: 80,
 		},
 	],
-	vegetationEnabled: true,
-	vegetationDensity: 1.0,
 
-	// Water
-	waterMaxDepth: 340,
+	// Water (overrides EROSION_BASE — deeper, more visible for mountain lakes)
 	waterShorelineDepthThreshold: 17,
 	waterShallowDepthThreshold: 137,
 	waterMaxVisibleDepth: 55,
-	waterEdgeFadeDistance: 0.25,
-	waterColor: [0.0, 0.12, 0.06],
 }
 
 export default mountainPreset

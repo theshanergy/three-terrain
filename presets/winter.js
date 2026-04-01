@@ -3,11 +3,12 @@
  * Snow-covered terrain with rounded features and cold atmosphere.
  */
 
+
 export const winterPreset = {
 	name: 'Winter',
 	description: 'Snow-covered terrain with cold, crisp atmosphere and rounded peaks.',
 
-	// Environment
+	// Environment - cold, overcast sky
 	sunDirection: [0.3, 0.25, 0.5],
 	sunColor: [0.935, 0.956, 0.965],
 	skyColorZenith: [0.3, 0.508, 0.7],
@@ -21,32 +22,18 @@ export const winterPreset = {
 	ridgeRounding: 0.5,
 	creaseRounding: 0.4,
 	roundingInitMult: 0.3,
-	roundingOctaveMult: 2.0,
 	onsetInitial: 1.1,
 	onsetOctave: 1.1,
 	onsetRidgeInitial: 2.5,
 	onsetRidgeOctave: 1.3,
 	assumedSlopeValue: 0.6,
 	assumedSlopeAmount: 0.9,
-	cellScale: 0.7,
-	normalization: 0.5,
 	erosionOctaves: 4,
-	erosionLacunarity: 2.0,
-	erosionGain: 0.5,
 
 	// Base height noise
 	heightOffset: -0.6,
-	heightOffsetPreserve: 0.0,
 	heightFrequency: 2.8,
 	heightAmp: 0.11,
-	heightOctaves: 3,
-	heightLacunarity: 2.0,
-	heightGain: 0.1,
-
-	// Terrain scale
-	terrainSize: 4096,
-	terrainHeightScale: 4096,
-	meshResolution: 512,
 
 	// Material thresholds - snow covers almost everything
 	waterHeight: 0.34,
@@ -67,11 +54,7 @@ export const winterPreset = {
 	vegetationDensity: 0.0,
 
 	// Water - cold blue
-	waterMaxDepth: 50,
-	waterShorelineDepthThreshold: 2.5,
-	waterShallowDepthThreshold: 20.0,
 	waterMaxVisibleDepth: 12.0,
-	waterEdgeFadeDistance: 0.25,
 	waterColor: [0.0, 0.05, 0.15],
 }
 

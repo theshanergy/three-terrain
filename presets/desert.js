@@ -23,7 +23,6 @@ export const desertPreset = {
 	ridgeRounding: 0.3,
 	creaseRounding: 0.2,
 	roundingInitMult: 0.15,
-	roundingOctaveMult: 2.0,
 	onsetInitial: 1.0,
 	onsetOctave: 1.0,
 	onsetRidgeInitial: 2.0,
@@ -31,24 +30,15 @@ export const desertPreset = {
 	assumedSlopeValue: 0.5,
 	assumedSlopeAmount: 0.8,
 	cellScale: 0.8,
-	normalization: 0.5,
 	erosionOctaves: 4,
-	erosionLacunarity: 2.0,
 	erosionGain: 0.45,
 
 	// Base height noise - lower, broader
 	heightOffset: -0.5,
-	heightOffsetPreserve: 0.0,
 	heightFrequency: 2.0,
 	heightAmp: 0.08,
 	heightOctaves: 2,
-	heightLacunarity: 2.0,
 	heightGain: 0.15,
-
-	// Terrain scale
-	terrainSize: 4096,
-	terrainHeightScale: 4096,
-	meshResolution: 512,
 
 	// Material thresholds
 	waterHeight: 0.0,
@@ -77,16 +67,6 @@ export const desertPreset = {
 			collider: null,
 		},
 	],
-	vegetationEnabled: true,
-	vegetationDensity: 1.0,
-
-	// Water - disabled
-	waterMaxDepth: 50,
-	waterShorelineDepthThreshold: 2.5,
-	waterShallowDepthThreshold: 20.0,
-	waterMaxVisibleDepth: 8.0,
-	waterEdgeFadeDistance: 0.25,
-	waterColor: [0.0, 0.12, 0.06],
 }
 
 export default desertPreset

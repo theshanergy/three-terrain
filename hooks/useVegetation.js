@@ -39,12 +39,8 @@ const useVegetation = () => {
 		return Array.from(models)
 	}, [VEGETATION_TYPES])
 
-	// Load all unique GLTF models using multiple hook calls (required by React hooks rules)
-	// useGLTF returns cached results after preload, so this is efficient
-	const gltfResults = UNIQUE_MODELS.map((modelPath) => useGLTF(modelPath))
-
-	// Memoize the array itself to prevent re-renders
-	const gltfs = useMemo(() => gltfResults, [gltfResults.map((g) => g.scene).join(',')])
+	// Load all unique GLTF models in a single call — drei's array form is natively supported
+	const gltfs = useGLTF(UNIQUE_MODELS)
 
 	return useMemo(() => {
 		// Check if all GLTF models are loaded

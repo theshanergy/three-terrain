@@ -1,4 +1,4 @@
-import { useMemo, useEffect } from 'react'
+import { useMemo, useEffect, useRef } from 'react'
 import { MeshStandardMaterial } from 'three'
 import { useShallow } from 'zustand/react/shallow'
 import useTerrainStore from '../store/terrainStore'
@@ -27,25 +27,34 @@ const selectMaterialParams = (state) => ({
  */
 const useTerrainMaterial = (heightmapTexture, detailTexture) => {
 	const matParams = useTerrainStore(useShallow(selectMaterialParams))
+	const shaderRef = useRef(null)
+	const matParamsRef = useRef(matParams)
+	matParamsRef.current = matParams
 
-	const onBeforeCompile = useMemo(() => {
-		if (!heightmapTexture || !detailTexture) return () => {}
+	const material = useMemo(() => {
+		if (!heightmapTexture || !detailTexture) return null
+		shaderRef.current = null
 
-		return (shader) => {
+		const mat = new MeshStandardMaterial({
+			// Need normalMap reference to trigger USE_NORMALMAP define
+			normalMap: detailTexture,
+		})
+		mat.onBeforeCompile = (shader) => {
 			// Add custom uniforms
+			const p = matParamsRef.current
 			shader.uniforms.uHeightmap = { value: heightmapTexture }
 			shader.uniforms.uDetailNoise = { value: detailTexture }
-			shader.uniforms.uTerrainSize = { value: matParams.terrainSize }
-			shader.uniforms.uTerrainHeightScale = { value: matParams.terrainHeightScale }
-			shader.uniforms.uWaterHeight = { value: matParams.waterHeight }
-			shader.uniforms.uGrassHeight = { value: matParams.grassHeight }
-			shader.uniforms.uSnowHeight = { value: matParams.snowHeight }
-			shader.uniforms.uCliffColor = { value: matParams.cliffColor }
-			shader.uniforms.uDirtColor = { value: matParams.dirtColor }
-			shader.uniforms.uGrassColor1 = { value: matParams.grassColor1 }
-			shader.uniforms.uGrassColor2 = { value: matParams.grassColor2 }
-			shader.uniforms.uSandColor = { value: matParams.sandColor }
-			shader.uniforms.uSnowColor = { value: matParams.snowColor }
+			shader.uniforms.uTerrainSize = { value: p.terrainSize }
+			shader.uniforms.uTerrainHeightScale = { value: p.terrainHeightScale }
+			shader.uniforms.uWaterHeight = { value: p.waterHeight }
+			shader.uniforms.uGrassHeight = { value: p.grassHeight }
+			shader.uniforms.uSnowHeight = { value: p.snowHeight }
+			shader.uniforms.uCliffColor = { value: p.cliffColor }
+			shader.uniforms.uDirtColor = { value: p.dirtColor }
+			shader.uniforms.uGrassColor1 = { value: p.grassColor1 }
+			shader.uniforms.uGrassColor2 = { value: p.grassColor2 }
+			shader.uniforms.uSandColor = { value: p.sandColor }
+			shader.uniforms.uSnowColor = { value: p.snowColor }
 
 			// Vertex shader: pass world position
 			shader.vertexShader = shader.vertexShader.replace(
@@ -175,19 +184,29 @@ const useTerrainMaterial = (heightmapTexture, detailTexture) => {
 					normal = normalize((viewMatrix * vec4(getTerrainNormal(hmUV), 0.0)).xyz);
 				}`
 			)
+			shaderRef.current = shader
 		}
-	}, [heightmapTexture, detailTexture, matParams])
 
-	const material = useMemo(() => {
-		if (!heightmapTexture || !detailTexture) return null
-		const mat = new MeshStandardMaterial({
-			// Need normalMap reference to trigger USE_NORMALMAP define
-			normalMap: detailTexture,
-		})
-		mat.onBeforeCompile = onBeforeCompile
 		mat.needsUpdate = true
 		return mat
-	}, [heightmapTexture, detailTexture, onBeforeCompile])
+	}, [heightmapTexture, detailTexture])
+
+	// Update only uniform values when material params change — no shader recompilation needed
+	useEffect(() => {
+		const shader = shaderRef.current
+		if (!shader) return
+		shader.uniforms.uTerrainSize.value = matParams.terrainSize
+		shader.uniforms.uTerrainHeightScale.value = matParams.terrainHeightScale
+		shader.uniforms.uWaterHeight.value = matParams.waterHeight
+		shader.uniforms.uGrassHeight.value = matParams.grassHeight
+		shader.uniforms.uSnowHeight.value = matParams.snowHeight
+		shader.uniforms.uCliffColor.value = matParams.cliffColor
+		shader.uniforms.uDirtColor.value = matParams.dirtColor
+		shader.uniforms.uGrassColor1.value = matParams.grassColor1
+		shader.uniforms.uGrassColor2.value = matParams.grassColor2
+		shader.uniforms.uSandColor.value = matParams.sandColor
+		shader.uniforms.uSnowColor.value = matParams.snowColor
+	}, [matParams])
 
 	useEffect(() => {
 		const currentMaterial = material
