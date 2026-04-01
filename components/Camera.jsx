@@ -64,9 +64,31 @@ const Camera = ({ speed = 150, sprintMultiplier = 2, enabled = true }) => {
 
 	// Handle movement
 	useFrame((state, delta) => {
-		if (!enabled || !controlsRef.current?.isLocked) return
+		if (!enabled) return
 
 		const { camera } = state
+
+		// Apply elevation bounds unconditionally to prevent clipping under terrain or flying too high
+		// Use ref.current to get latest terrain without causing re-renders
+		const terrain = terrainRef.current
+		if (terrain) {
+			const terrainHeight = terrain.getHeight(camera.position.x, camera.position.z)
+
+			// Keep camera at least 2 units above terrain
+			const minHeight = terrainHeight + 2.0
+			if (camera.position.y < minHeight) {
+				camera.position.y = minHeight
+			}
+
+			// Prevent flying higher than 500 units above terrain
+			const maxHeight = terrainHeight + 500
+			if (camera.position.y > maxHeight) {
+				camera.position.y = maxHeight
+			}
+		}
+
+		if (!controlsRef.current?.isLocked) return
+
 		const actualSpeed = speed * (moveState.current.sprint ? sprintMultiplier : 1)
 
 		// Get camera direction
@@ -106,31 +128,6 @@ const Camera = ({ speed = 150, sprintMultiplier = 2, enabled = true }) => {
 		if (velocity.current.length() > 0) {
 			velocity.current.normalize().multiplyScalar(actualSpeed * delta)
 			camera.position.add(velocity.current)
-		}
-
-		// Apply elevation bounds to prevent clipping under terrain or flying too high
-		// Use ref.current to get latest terrain without causing re-renders
-		const terrain = terrainRef.current
-		if (terrain) {
-			const terrainHeight = terrain.getHeight(camera.position.x, camera.position.z)
-
-			// Keep camera at least 2 units above terrain
-			const minHeight = terrainHeight + 2.0
-			if (camera.position.y < minHeight) {
-				camera.position.y = minHeight
-			}
-
-			// Prevent flying higher than 500 units above terrain
-			const maxHeight = terrainHeight + 500
-			if (camera.position.y > maxHeight) {
-				camera.position.y = maxHeight
-			}
-		} else {
-			// Fallback: ensure camera stays above minimum absolute height if terrain not ready
-			const minAbsoluteHeight = 1.0
-			if (camera.position.y < minAbsoluteHeight) {
-				camera.position.y = minAbsoluteHeight
-			}
 		}
 	})
 
