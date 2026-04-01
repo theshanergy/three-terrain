@@ -136,32 +136,38 @@ const useTerrainGeometry = (node, edgeStitchInfo) => {
 				waterPositions[i * 3 + 1] = worldWaterLevel
 				waterPositions[i * 3 + 2] = positions[i * 3 + 2]
 				waterNormals[i * 3 + 1] = 1
-				waterUvs[i * 2] = positions[i * 3]
-				waterUvs[i * 2 + 1] = positions[i * 3 + 2]
+				// World-space UVs so Gerstner wave phase is continuous across tile and LOD boundaries
+				waterUvs[i * 2] = centerX + positions[i * 3]
+				waterUvs[i * 2 + 1] = centerZ + positions[i * 3 + 2]
 				depths[i] = Math.max(0, worldWaterLevel - heightCache[i])
 			}
 
-			const waterIndicesArr = []
+			// Cover the full tile grid — no per-quad depth culling.
+			// The shader fades alpha to 0 where depth == 0, so dry quads are invisible.
+			// Culling individual quads caused gaps at tile/LOD seam edges.
+			const waterIndices = new Uint32Array(segments * segments * 6)
+			let wi = 0
 			for (let j = 0; j < segments; j++) {
 				for (let i = 0; i < segments; i++) {
 					const a = j * sampleCount + i
 					const b = a + 1
 					const c = a + sampleCount
 					const d = c + 1
-					if (depths[a] > 0 || depths[b] > 0 || depths[c] > 0 || depths[d] > 0) {
-						waterIndicesArr.push(a, c, b, b, c, d)
-					}
+					waterIndices[wi++] = a
+					waterIndices[wi++] = c
+					waterIndices[wi++] = b
+					waterIndices[wi++] = b
+					waterIndices[wi++] = c
+					waterIndices[wi++] = d
 				}
 			}
 
-			if (waterIndicesArr.length > 0) {
-				waterGeometry = new BufferGeometry()
-				waterGeometry.setAttribute('position', new BufferAttribute(waterPositions, 3))
-				waterGeometry.setAttribute('normal', new BufferAttribute(waterNormals, 3))
-				waterGeometry.setAttribute('uv', new BufferAttribute(waterUvs, 2))
-				waterGeometry.setAttribute('depth', new BufferAttribute(depths, 1))
-				waterGeometry.setIndex(new BufferAttribute(new Uint32Array(waterIndicesArr), 1))
-			}
+			waterGeometry = new BufferGeometry()
+			waterGeometry.setAttribute('position', new BufferAttribute(waterPositions, 3))
+			waterGeometry.setAttribute('normal', new BufferAttribute(waterNormals, 3))
+			waterGeometry.setAttribute('uv', new BufferAttribute(waterUvs, 2))
+			waterGeometry.setAttribute('depth', new BufferAttribute(depths, 1))
+			waterGeometry.setIndex(new BufferAttribute(waterIndices, 1))
 		}
 
 		return { terrainGeometry, waterGeometry }
