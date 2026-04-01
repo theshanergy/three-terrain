@@ -1,7 +1,6 @@
 import { useMemo, useEffect, memo } from 'react'
 import { InstancedMesh, Matrix4 } from 'three'
 
-import useTerrainStore from '../store/terrainStore'
 import useVegetation from '../hooks/useVegetation'
 import { useTerrainContext } from '../context/TerrainContext'
 import { generateVegetationForType } from '../utils/terrain/vegetationGeneration'
@@ -32,14 +31,12 @@ const arePropsEqual = (prevProps, nextProps) => {
  */
 const Vegetation = memo(({ node }) => {
 	// Get data from store and hooks
-	const performanceDegraded = useTerrainStore((state) => state.performanceDegraded)
 	const vegetationModels = useVegetation()
 	const terrain = useTerrainContext()
-	const showVegetation = !performanceDegraded
 
 	// Generate vegetation instances for this tile
 	const vegetationInstances = useMemo(() => {
-		if (!vegetationModels || !showVegetation) return null
+		if (!vegetationModels) return null
 
 		const allInstances = []
 
@@ -103,7 +100,7 @@ const Vegetation = memo(({ node }) => {
 		})
 
 		return allInstances.length > 0 ? allInstances : null
-	}, [node.key, node.size, node.lod, vegetationModels, showVegetation, terrain])
+	}, [node.key, node.size, node.lod, vegetationModels, terrain])
 
 	// Cleanup vegetation instances
 	useEffect(() => {
