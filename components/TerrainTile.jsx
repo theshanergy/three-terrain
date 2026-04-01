@@ -4,7 +4,6 @@ import useTerrainStore from '../store/terrainStore'
 import useTerrainGeometry from '../hooks/useTerrainGeometry'
 import Vegetation from './Vegetation'
 
-// Get default edge stitch info (will be computed based on tileResolution from store)
 const getDefaultEdgeStitchInfo = (tileResolution) => ({
 	north: { needsStitch: false, neighborStep: 32 / tileResolution },
 	south: { needsStitch: false, neighborStep: 32 / tileResolution },
@@ -12,8 +11,25 @@ const getDefaultEdgeStitchInfo = (tileResolution) => ({
 	west: { needsStitch: false, neighborStep: 32 / tileResolution },
 })
 
+// Handles disposal of a BufferGeometry when it changes or on unmount.
+const useGeometryDisposal = (geometryRef, geometry) => {
+	useEffect(() => {
+		if (geometryRef.current && geometryRef.current !== geometry) {
+			geometryRef.current.dispose()
+		}
+		geometryRef.current = geometry
+
+		return () => {
+			if (geometryRef.current) {
+				geometryRef.current.dispose()
+				geometryRef.current = null
+			}
+		}
+	}, [geometry]) // eslint-disable-line react-hooks/exhaustive-deps
+}
+
 /**
- * Custom comparison for QuadtreeTerrainTile props.
+ * Custom comparison for TerrainTile props.
  * Prevents unnecessary re-renders when props haven't meaningfully changed.
  */
 const arePropsEqual = (prevProps, nextProps) => {
@@ -76,24 +92,6 @@ const TerrainTile = memo(({ node, edgeStitchInfo, terrainMaterial, waterMaterial
 
 	// Create geometries (materials are passed as props and shared across all tiles)
 	const { terrainGeometry, waterGeometry } = useTerrainGeometry(node, effectiveEdgeStitchInfo)
-
-	// Helper to manage geometry lifecycle (disposal on change and unmount)
-	const useGeometryDisposal = (geometryRef, geometry) => {
-		useEffect(() => {
-			// Dispose previous geometry if it exists and is different
-			if (geometryRef.current && geometryRef.current !== geometry) {
-				geometryRef.current.dispose()
-			}
-			geometryRef.current = geometry
-
-			return () => {
-				if (geometryRef.current) {
-					geometryRef.current.dispose()
-					geometryRef.current = null
-				}
-			}
-		}, [geometry])
-	}
 
 	// Dispose old geometries when they change and on unmount
 	useGeometryDisposal(terrainGeometryRef, terrainGeometry)

@@ -31,7 +31,6 @@ const useTerrainGeometry = (node, edgeStitchInfo) => {
 		const worldWaterLevel = waterHeight * terrainHeightScale
 
 		const positions = new Float32Array(totalSamples * 3)
-		const normals = new Float32Array(totalSamples * 3)
 		const uvs = new Float32Array(totalSamples * 2)
 		const heightCache = new Float32Array(totalSamples)
 		let hasWater = false
@@ -98,33 +97,6 @@ const useTerrainGeometry = (node, edgeStitchInfo) => {
 			snapEdge(edgeStitchInfo.west, false, 0)         // i = 0       (-X)
 		}
 
-		// Second pass: normals via central finite differences (uses snapped heights)
-		idx = 0
-		for (let j = 0; j < sampleCount; j++) {
-			for (let i = 0; i < sampleCount; i++) {
-				const iL = Math.max(0, i - 1)
-				const iR = Math.min(segments, i + 1)
-				const jD = Math.max(0, j - 1)
-				const jU = Math.min(segments, j + 1)
-				const dx = (iR - iL) * step
-				const dz = (jU - jD) * step
-
-				const hL = heightCache[j * sampleCount + iL]
-				const hR = heightCache[j * sampleCount + iR]
-				const hD = heightCache[jD * sampleCount + i]
-				const hU = heightCache[jU * sampleCount + i]
-
-				const nx = -(hR - hL) / dx
-				const nz = -(hU - hD) / dz
-				const len = Math.sqrt(nx * nx + 1 + nz * nz)
-
-				normals[idx * 3] = nx / len
-				normals[idx * 3 + 1] = 1 / len
-				normals[idx * 3 + 2] = nz / len
-				idx++
-			}
-		}
-
 		// Indices
 		const numTriangles = segments * segments * 2
 		const indices = new Uint32Array(numTriangles * 3)
@@ -147,9 +119,9 @@ const useTerrainGeometry = (node, edgeStitchInfo) => {
 		// Build terrain geometry
 		const terrainGeometry = new BufferGeometry()
 		terrainGeometry.setAttribute('position', new BufferAttribute(positions, 3))
-		terrainGeometry.setAttribute('normal', new BufferAttribute(normals, 3))
 		terrainGeometry.setAttribute('uv', new BufferAttribute(uvs, 2))
 		terrainGeometry.setIndex(new BufferAttribute(indices, 1))
+		terrainGeometry.computeVertexNormals()
 
 		// Build water geometry (flat plane at water level, only where terrain is submerged)
 		let waterGeometry = null

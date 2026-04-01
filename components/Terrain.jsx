@@ -43,13 +43,13 @@ const Terrain = () => {
 		// Throttle to ~10 updates/sec
 		if (currentTime - lastUpdateTime.current < 0.1) return
 
-		// Skip if camera hasn't moved more than one minTileSize
+		// Skip if camera hasn't moved more than one minTileSize in XZ
 		const { x, z } = camera.position
 		const isFirst = lastUpdatePos.current.x === null
 		if (!isFirst) {
 			const dx = x - lastUpdatePos.current.x
 			const dz = z - lastUpdatePos.current.z
-			if (Math.sqrt(dx * dx + dz * dz) < minTileSize) return
+			if (dx * dx + dz * dz < minTileSize * minTileSize) return
 		}
 		lastUpdatePos.current = { x, z }
 		lastUpdateTime.current = currentTime

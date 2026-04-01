@@ -21,6 +21,7 @@ const Camera = ({ speed = 150, sprintMultiplier = 2, enabled = true }) => {
 	const controlsRef = useRef()
 	const velocity = useRef(new Vector3())
 	const direction = useRef(new Vector3())
+	const right = useRef(new Vector3())
 	const moveState = useRef({
 		forward: false,
 		backward: false,
@@ -72,8 +73,7 @@ const Camera = ({ speed = 150, sprintMultiplier = 2, enabled = true }) => {
 		camera.getWorldDirection(direction.current)
 
 		// Calculate right vector
-		const right = new Vector3()
-		right.crossVectors(camera.up, direction.current).normalize()
+		right.current.crossVectors(camera.up, direction.current).normalize()
 
 		// Reset velocity
 		velocity.current.set(0, 0, 0)
@@ -88,10 +88,10 @@ const Camera = ({ speed = 150, sprintMultiplier = 2, enabled = true }) => {
 
 		// Left/Right
 		if (moveState.current.left) {
-			velocity.current.add(right)
+			velocity.current.add(right.current)
 		}
 		if (moveState.current.right) {
-			velocity.current.sub(right)
+			velocity.current.sub(right.current)
 		}
 
 		// Up/Down
@@ -134,29 +134,6 @@ const Camera = ({ speed = 150, sprintMultiplier = 2, enabled = true }) => {
 		}
 	})
 
-	// Show instructions when controls are locked
-	useEffect(() => {
-		if (!enabled) return
-
-		const handleLock = () => {
-			console.log('Camera controls locked. WASD to move, E/Q for up/down, Shift to sprint, ESC to unlock')
-		}
-
-		const handleUnlock = () => {
-			console.log('Camera controls unlocked. Click to re-enable')
-		}
-
-		const controls = controlsRef.current
-		if (controls) {
-			controls.addEventListener('lock', handleLock)
-			controls.addEventListener('unlock', handleUnlock)
-
-			return () => {
-				controls.removeEventListener('lock', handleLock)
-				controls.removeEventListener('unlock', handleUnlock)
-			}
-		}
-	}, [enabled])
 
 	if (!enabled) return null
 

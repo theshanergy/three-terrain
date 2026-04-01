@@ -47,18 +47,16 @@ const useTerrainMaterial = (heightmapTexture, detailTexture) => {
 			shader.uniforms.uSandColor = { value: matParams.sandColor }
 			shader.uniforms.uSnowColor = { value: matParams.snowColor }
 
-			// Vertex shader: pass world position and normal
+			// Vertex shader: pass world position
 			shader.vertexShader = shader.vertexShader.replace(
 				'#include <common>',
 				`#include <common>
-				varying vec3 vWorldPos;
-				varying vec3 vWorldNormal;`
+				varying vec3 vWorldPos;`
 			)
 			shader.vertexShader = shader.vertexShader.replace(
 				'#include <worldpos_vertex>',
 				`#include <worldpos_vertex>
-				vWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;
-				vWorldNormal = normalize((modelMatrix * vec4(normal, 0.0)).xyz);`
+				vWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;`
 			)
 
 			// Fragment shader: procedural terrain coloring
@@ -66,7 +64,6 @@ const useTerrainMaterial = (heightmapTexture, detailTexture) => {
 				'#include <common>',
 				`#include <common>
 				varying vec3 vWorldPos;
-				varying vec3 vWorldNormal;
 
 				uniform sampler2D uHeightmap;
 				uniform sampler2D uDetailNoise;
@@ -81,6 +78,21 @@ const useTerrainMaterial = (heightmapTexture, detailTexture) => {
 				uniform vec3 uGrassColor2;
 				uniform vec3 uSandColor;
 				uniform vec3 uSnowColor;
+
+				// Derive surface normal from the heightmap — continuous across LOD tile boundaries.
+				vec3 getTerrainNormal(vec2 hmUV) {
+					const float texelSize = 1.0 / 1024.0;
+					float worldStep = texelSize * uTerrainSize;
+					float hL = texture2D(uHeightmap, hmUV + vec2(-texelSize, 0.0)).r * uTerrainHeightScale;
+					float hR = texture2D(uHeightmap, hmUV + vec2( texelSize, 0.0)).r * uTerrainHeightScale;
+					float hD = texture2D(uHeightmap, hmUV + vec2(0.0, -texelSize)).r * uTerrainHeightScale;
+					float hU = texture2D(uHeightmap, hmUV + vec2(0.0,  texelSize)).r * uTerrainHeightScale;
+					return normalize(vec3(
+						-(hR - hL) / (2.0 * worldStep),
+						1.0,
+						-(hU - hD) / (2.0 * worldStep)
+					));
+				}
 				`
 			)
 
@@ -106,8 +118,9 @@ const useTerrainMaterial = (heightmapTexture, detailTexture) => {
 					// Normalized height for threshold comparisons
 					float normalizedHeight = vWorldPos.y / uTerrainHeightScale;
 
-					// Slope from world normal (0 = flat, 1 = vertical)
-					float slopeAmount = 1.0 - vWorldNormal.y;
+					// Slope from heightmap-derived normal (continuous across LOD seams)
+					vec3 surfaceNormal = getTerrainNormal(terrainUV);
+					float slopeAmount = 1.0 - surfaceNormal.y;
 
 					// Start with cliff color as base
 					vec3 terrainColor = uCliffColor * smoothstep(0.3, 0.42, normalizedHeight);
@@ -154,13 +167,13 @@ const useTerrainMaterial = (heightmapTexture, detailTexture) => {
 				`
 			)
 
-			// Replace normal map fragment - use geometry normals directly
+			// Derive lighting normal from heightmap for seamless shading across LOD boundaries
 			shader.fragmentShader = shader.fragmentShader.replace(
 				'#include <normal_fragment_maps>',
-				`#ifdef USE_NORMALMAP
-					// Use world-space geometry normal for lighting
-					normal = normalize((viewMatrix * vec4(vWorldNormal, 0.0)).xyz);
-				#endif`
+				`{
+					vec2 hmUV = fract(vWorldPos.xz / uTerrainSize + 0.5);
+					normal = normalize((viewMatrix * vec4(getTerrainNormal(hmUV), 0.0)).xyz);
+				}`
 			)
 		}
 	}, [heightmapTexture, detailTexture, matParams])

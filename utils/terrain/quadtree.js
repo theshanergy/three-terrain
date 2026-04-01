@@ -27,14 +27,14 @@ export class QuadtreeNode {
 	}
 
 	/**
-	 * Calculate squared distance from viewer to this node's center.
+	 * Calculate squared XZ distance from viewer to this node's center.
+	 * Uses XZ-only distance — camera height is irrelevant for horizontal terrain LOD.
 	 * Uses squared distance for performance (avoids sqrt).
 	 */
 	getDistanceSq(viewerPos) {
 		const dx = viewerPos.x - this.centerX
-		const dy = viewerPos.y // Height above terrain
 		const dz = viewerPos.z - this.centerZ
-		return dx * dx + dy * dy + dz * dz
+		return dx * dx + dz * dz
 	}
 
 	/**
