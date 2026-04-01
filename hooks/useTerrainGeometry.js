@@ -127,7 +127,6 @@ const useTerrainGeometry = (node, edgeStitchInfo) => {
 		let waterGeometry = null
 		if (hasWater && waterHeight > 0) {
 			const waterPositions = new Float32Array(totalSamples * 3)
-			const waterNormals = new Float32Array(totalSamples * 3)
 			const waterUvs = new Float32Array(totalSamples * 2)
 			const depths = new Float32Array(totalSamples)
 
@@ -135,39 +134,21 @@ const useTerrainGeometry = (node, edgeStitchInfo) => {
 				waterPositions[i * 3] = positions[i * 3]
 				waterPositions[i * 3 + 1] = worldWaterLevel
 				waterPositions[i * 3 + 2] = positions[i * 3 + 2]
-				waterNormals[i * 3 + 1] = 1
 				// World-space UVs so Gerstner wave phase is continuous across tile and LOD boundaries
 				waterUvs[i * 2] = centerX + positions[i * 3]
 				waterUvs[i * 2 + 1] = centerZ + positions[i * 3 + 2]
 				depths[i] = Math.max(0, worldWaterLevel - heightCache[i])
 			}
 
-			// Cover the full tile grid — no per-quad depth culling.
+			// Reuse terrain index buffer — same quad grid, no per-quad depth culling.
 			// The shader fades alpha to 0 where depth == 0, so dry quads are invisible.
 			// Culling individual quads caused gaps at tile/LOD seam edges.
-			const waterIndices = new Uint32Array(segments * segments * 6)
-			let wi = 0
-			for (let j = 0; j < segments; j++) {
-				for (let i = 0; i < segments; i++) {
-					const a = j * sampleCount + i
-					const b = a + 1
-					const c = a + sampleCount
-					const d = c + 1
-					waterIndices[wi++] = a
-					waterIndices[wi++] = c
-					waterIndices[wi++] = b
-					waterIndices[wi++] = b
-					waterIndices[wi++] = c
-					waterIndices[wi++] = d
-				}
-			}
-
 			waterGeometry = new BufferGeometry()
 			waterGeometry.setAttribute('position', new BufferAttribute(waterPositions, 3))
-			waterGeometry.setAttribute('normal', new BufferAttribute(waterNormals, 3))
 			waterGeometry.setAttribute('uv', new BufferAttribute(waterUvs, 2))
 			waterGeometry.setAttribute('depth', new BufferAttribute(depths, 1))
-			waterGeometry.setIndex(new BufferAttribute(waterIndices, 1))
+			waterGeometry.setIndex(terrainGeometry.getIndex())
+			waterGeometry.computeVertexNormals()
 		}
 
 		return { terrainGeometry, waterGeometry }
