@@ -94,7 +94,7 @@ const Terrain = () => {
 
 		const nextTiles = allLeaves.map((node) => ({
 			node,
-			edgeStitchInfo: getEdgeStitchInfo(node, allNodes, minTileSize, tileResolution),
+			edgeStitchInfo: getEdgeStitchInfo(node, allNodes, minTileSize, tileResolution, rootSize),
 		}))
 
 		startTransition(() => {

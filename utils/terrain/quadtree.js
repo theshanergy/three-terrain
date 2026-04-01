@@ -2,8 +2,6 @@
 // Quadtree data structure for terrain level-of-detail management.
 // Handles spatial subdivision, view-dependent refinement, and neighbor queries.
 
-import useTerrainStore from '../../store/terrainStore'
-
 /**
  * Represents a node in the terrain quadtree.
  * Each node covers a square region and can either:
@@ -155,11 +153,12 @@ export class QuadtreeNode {
  *
  * @param {QuadtreeNode} node - The node to check
  * @param {Map} allNodes - Map of all nodes by key
- * @param {number} minSize - Minimum tile size
+ * @param {number} minSize - Minimum tile size in world units
  * @param {number} tileResolution - Resolution of each tile
+ * @param {number} rootSize - Maximum root chunk size in world units (upper bound for neighbor search)
  * @returns {Object} Edge stitching info for each direction
  */
-export const getEdgeStitchInfo = (node, allNodes, minSize, tileResolution) => {
+export const getEdgeStitchInfo = (node, allNodes, minSize, tileResolution, rootSize) => {
 	const edges = {
 		north: { needsStitch: false, neighborStep: node.size / tileResolution },
 		south: { needsStitch: false, neighborStep: node.size / tileResolution },
@@ -180,15 +179,15 @@ export const getEdgeStitchInfo = (node, allNodes, minSize, tileResolution) => {
 
 	// Check each edge for coarser neighbors
 	for (const { edge, x, z } of probes) {
-		// Look for nodes at coarser levels (larger sizes) that contain this point
+		// Look for nodes at coarser levels (larger sizes) that contain this point.
+		// Stop at rootSize: no node in allNodes can be larger than one root chunk.
 		let checkSize = node.size * 2
-		const { terrainSize, minTileSize } = useTerrainStore.getState()
 
-		while (checkSize <= terrainSize) {
+		while (checkSize <= rootSize) {
 			// Calculate which node at this size would contain the probe point
 			const nodeX = Math.floor(x / checkSize) * checkSize + checkSize / 2
 			const nodeZ = Math.floor(z / checkSize) * checkSize + checkSize / 2
-			const lod = Math.log2(checkSize / minTileSize) // LOD based on tile size
+			const lod = Math.log2(checkSize / minSize) // LOD based on tile size
 			const neighborKey = `qt_${lod}_${Math.floor(nodeX)}_${Math.floor(nodeZ)}`
 
 			// Check if this coarser node exists and is a leaf
