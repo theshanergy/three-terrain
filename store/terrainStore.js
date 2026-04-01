@@ -239,8 +239,8 @@ const useTerrainStore = create((set, get) => ({
 	// ========================================
 	tileResolution: 32,    // segments per tile (same for all LOD levels)
 	minTileSize: 32,       // smallest tile size in world units
-	rootSize: 1024,        // size of each quadtree root chunk in world units
-	viewRange: 2,          // number of root chunks to load in each direction
+	rootSize: 2048,        // size of each quadtree root chunk in world units
+	viewRange: 5,          // number of root chunks to load in each direction
 	lodSplitFactor: 2.5,   // distance multiplier that triggers subdivision
 	lodHysteresis: 1.3,    // hysteresis to prevent LOD popping
 

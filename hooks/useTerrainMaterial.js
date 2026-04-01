@@ -55,7 +55,6 @@ const useTerrainMaterial = (heightmapTexture, detailTexture) => {
 			shader.uniforms.uGrassColor2 = { value: p.grassColor2 }
 			shader.uniforms.uSandColor = { value: p.sandColor }
 			shader.uniforms.uSnowColor = { value: p.snowColor }
-
 			// Vertex shader: pass world position
 			shader.vertexShader = shader.vertexShader.replace(
 				'#include <common>',
@@ -87,7 +86,6 @@ const useTerrainMaterial = (heightmapTexture, detailTexture) => {
 				uniform vec3 uGrassColor2;
 				uniform vec3 uSandColor;
 				uniform vec3 uSnowColor;
-
 				// Derive surface normal from the heightmap — continuous across LOD tile boundaries.
 				vec3 getTerrainNormal(vec2 hmUV) {
 					const float texelSize = 1.0 / 1024.0;
@@ -184,9 +182,47 @@ const useTerrainMaterial = (heightmapTexture, detailTexture) => {
 					normal = normalize((viewMatrix * vec4(getTerrainNormal(hmUV), 0.0)).xyz);
 				}`
 			)
+
+			// Replace built-in fog with analytical height fog + aerial perspective
+			shader.fragmentShader = shader.fragmentShader.replace(
+				'#include <fog_fragment>',
+				`{
+					// Analytical exponential height fog.
+					// Density decays with altitude so valleys fill with haze,
+					// peaks stay clearer - no flat silhouette band.
+					float camHeight  = cameraPosition.y;
+					float fragHeight = vWorldPos.y;
+					float dist       = length(vWorldPos.xyz - cameraPosition);
+					float dh         = fragHeight - camHeight;
+
+					// Height falloff: density halves every half-terrain-height
+					float heightFalloff = 2.0 / uTerrainHeightScale;
+					// Use fogDensity (from scene fogExp2) scaled up for height fog
+					float baseDensity = fogDensity * 3.5;
+
+					// Integrate density = baseDensity * exp(-heightFalloff * y) along ray.
+					float fogIntegral;
+					if (abs(dh) < 0.01) {
+						fogIntegral = baseDensity * exp(-heightFalloff * camHeight) * dist;
+					} else {
+						fogIntegral = baseDensity * exp(-heightFalloff * camHeight)
+							* (1.0 - exp(-heightFalloff * dh))
+							/ (heightFalloff * dh) * dist;
+					}
+
+					float fogFactor = clamp(1.0 - exp(-(fogIntegral * fogIntegral)), 0.0, 1.0);
+
+					// Aerial perspective: slight blue shift at distance
+					vec3 aerialColor = fogColor + vec3(-0.04, 0.02, 0.06) * fogFactor * 0.5;
+
+					gl_FragColor.rgb = mix(gl_FragColor.rgb, aerialColor, fogFactor);
+				}`
+			)
+
 			shaderRef.current = shader
 		}
 
+		mat.fog = true
 		mat.needsUpdate = true
 		return mat
 	}, [heightmapTexture, detailTexture])

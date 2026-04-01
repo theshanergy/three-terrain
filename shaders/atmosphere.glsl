@@ -12,9 +12,9 @@ vec3 GetSkyColour(vec3 vRayDir, vec3 vSunDir, vec3 vSkyColor, vec3 vSkyHorizonCo
 	float sunGlow = pow(fSunDotV, 8.0) * 0.3;
 	vSkyColour += vSunColor * sunGlow * (1.0 - elevation * 0.5);
 	
-	// Very subtle horizon haze
-	float horizonHaze = pow(1.0 - elevation, 12.0) * 0.15;
-	vSkyColour = mix(vSkyColour, vec3(0.9, 0.92, 0.95), horizonHaze);
+	// Horizon haze - softens sky-to-fog transition at low elevations
+	float horizonHaze = pow(1.0 - elevation, 8.0) * 0.4;
+	vSkyColour = mix(vSkyColour, vSkyHorizonColor, horizonHaze);
 	
 	return vSkyColour;
 }

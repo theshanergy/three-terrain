@@ -19,7 +19,8 @@ const AtmosphericSky = () => {
 	const sunColor = useTerrainStore((state) => state.sunColor)
 	const skyColorZenith = useTerrainStore((state) => state.skyColorZenith)
 	const skyColorHorizon = useTerrainStore((state) => state.skyColorHorizon)
-	const terrainSize = useTerrainStore((state) => state.terrainSize)
+	const viewRange = useTerrainStore((state) => state.viewRange)
+	const rootSize = useTerrainStore((state) => state.rootSize)
 
 	// Create stable uniforms object once - values updated in useFrame
 	const uniforms = useMemo(
@@ -43,11 +44,10 @@ const AtmosphericSky = () => {
 	// Update fog parameters when dependencies change
 	useEffect(() => {
 		if (!fogRef.current) return
-		const fogDistance = terrainSize
+		const renderExtent = viewRange * rootSize
 		fogRef.current.color.setRGB(skyColorHorizon[0], skyColorHorizon[1], skyColorHorizon[2])
-		fogRef.current.near = fogDistance * 0.5
-		fogRef.current.far = fogDistance
-	}, [skyColorHorizon, terrainSize])
+		fogRef.current.density = 1.0 / renderExtent
+	}, [skyColorHorizon, viewRange, rootSize])
 
 	useFrame((state) => {
 		const mesh = meshRef.current
@@ -72,7 +72,7 @@ const AtmosphericSky = () => {
 
 	return (
 		<>
-			<fog ref={fogRef} attach='fog' />
+			<fogExp2 ref={fogRef} attach='fog' />
 
 			<Environment files='assets/images/envmap/rustig_koppie_puresky_1k.hdr' environmentIntensity={0.3} />
 
