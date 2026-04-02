@@ -4,6 +4,51 @@ import { BufferGeometry, BufferAttribute } from 'three'
 import useTerrainStore from '../store/terrainStore'
 import { useTerrainContext } from '../context/TerrainContext'
 
+// Module-level cache: shared index + UV BufferAttributes across all tiles of the same resolution.
+// These buffers are purely a function of segment count and never mutated after creation.
+const _sharedBufferCache = new Map()
+
+function getSharedBuffers(segments) {
+	if (_sharedBufferCache.has(segments)) return _sharedBufferCache.get(segments)
+
+	const sampleCount = segments + 1
+	const totalSamples = sampleCount * sampleCount
+
+	const uvs = new Float32Array(totalSamples * 2)
+	let idx = 0
+	for (let j = 0; j < sampleCount; j++) {
+		for (let i = 0; i < sampleCount; i++) {
+			uvs[idx * 2] = i / segments
+			uvs[idx * 2 + 1] = j / segments
+			idx++
+		}
+	}
+
+	const numTriangles = segments * segments * 2
+	const indices = new Uint32Array(numTriangles * 3)
+	let ii = 0
+	for (let j = 0; j < segments; j++) {
+		for (let i = 0; i < segments; i++) {
+			const a = j * sampleCount + i
+			const b = a + 1
+			const c = a + sampleCount
+			const d = c + 1
+			indices[ii++] = a
+			indices[ii++] = c
+			indices[ii++] = b
+			indices[ii++] = b
+			indices[ii++] = c
+			indices[ii++] = d
+		}
+	}
+
+	const uvAttr = new BufferAttribute(uvs, 2)
+	const indexAttr = new BufferAttribute(indices, 1)
+	const buffers = { uvAttr, indexAttr }
+	_sharedBufferCache.set(segments, buffers)
+	return buffers
+}
+
 /**
  * Creates terrain tile geometry for a quadtree leaf node.
  * Heights are sampled from the GPU erosion heightmap (CPU readback).
@@ -30,8 +75,9 @@ const useTerrainGeometry = (node, edgeStitchInfo) => {
 		const halfSize = size / 2
 		const worldWaterLevel = waterHeight * terrainHeightScale
 
+		const { uvAttr, indexAttr } = getSharedBuffers(segments)
+
 		const positions = new Float32Array(totalSamples * 3)
-		const uvs = new Float32Array(totalSamples * 2)
 		const heightCache = new Float32Array(totalSamples)
 		let hasWater = false
 
@@ -50,8 +96,6 @@ const useTerrainGeometry = (node, edgeStitchInfo) => {
 				positions[idx * 3] = localX
 				positions[idx * 3 + 1] = worldHeight
 				positions[idx * 3 + 2] = localZ
-				uvs[idx * 2] = i / segments
-				uvs[idx * 2 + 1] = j / segments
 
 				if (worldHeight < worldWaterLevel) hasWater = true
 				idx++
@@ -97,31 +141,11 @@ const useTerrainGeometry = (node, edgeStitchInfo) => {
 			snapEdge(edgeStitchInfo.west, false, 0)         // i = 0       (-X)
 		}
 
-		// Indices
-		const numTriangles = segments * segments * 2
-		const indices = new Uint32Array(numTriangles * 3)
-		let ii = 0
-		for (let j = 0; j < segments; j++) {
-			for (let i = 0; i < segments; i++) {
-				const a = j * sampleCount + i
-				const b = a + 1
-				const c = a + sampleCount
-				const d = c + 1
-				indices[ii++] = a
-				indices[ii++] = c
-				indices[ii++] = b
-				indices[ii++] = b
-				indices[ii++] = c
-				indices[ii++] = d
-			}
-		}
-
 		// Build terrain geometry
 		const terrainGeometry = new BufferGeometry()
 		terrainGeometry.setAttribute('position', new BufferAttribute(positions, 3))
-		terrainGeometry.setAttribute('uv', new BufferAttribute(uvs, 2))
-		terrainGeometry.setIndex(new BufferAttribute(indices, 1))
-		terrainGeometry.computeVertexNormals()
+		terrainGeometry.setAttribute('uv', uvAttr)
+		terrainGeometry.setIndex(indexAttr)
 
 		// Build water geometry (flat plane at water level, only where terrain is submerged)
 		let waterGeometry = null
@@ -147,8 +171,7 @@ const useTerrainGeometry = (node, edgeStitchInfo) => {
 			waterGeometry.setAttribute('position', new BufferAttribute(waterPositions, 3))
 			waterGeometry.setAttribute('uv', new BufferAttribute(waterUvs, 2))
 			waterGeometry.setAttribute('depth', new BufferAttribute(depths, 1))
-			waterGeometry.setIndex(terrainGeometry.getIndex())
-			waterGeometry.computeVertexNormals()
+			waterGeometry.setIndex(indexAttr)
 		}
 
 		return { terrainGeometry, waterGeometry }

@@ -76,10 +76,16 @@ const useErosionCompute = () => {
 	const viewRange = useTerrainStore((state) => state.viewRange)
 
 	const [computeVersion, setComputeVersion] = useState(0)
+	// Increments only when erosion params or terrainSize change — not on coverage shifts.
+	// Used by vegetation to skip regeneration when only the camera has moved.
+	const [paramsVersion, setParamsVersion] = useState(0)
 
 	// Mutable ref for CPU data — stores origin + size alongside pixels
 	// so sampleHeight always maps world coords against the matching buffer.
 	const cpuDataRef = useRef({ data: null, origin: null, size: 1 })
+
+	// Reusable pixel buffer — avoids a 16 MB allocation on every coverage shift.
+	const pixelBufferRef = useRef(null)
 
 	// Coverage window: origin + size define the world region the heightmap covers
 	const coverageSize = rootSize * (2 * viewRange + 1)
@@ -248,13 +254,21 @@ const useErosionCompute = () => {
 		gl.setRenderTarget(null)
 
 		// CPU readback for terrain height queries (camera collision, vegetation, geometry)
-		const pixels = new Float32Array(BUFFER_SIZE * BUFFER_SIZE * 4)
+		if (!pixelBufferRef.current) {
+			pixelBufferRef.current = new Float32Array(BUFFER_SIZE * BUFFER_SIZE * 4)
+		}
+		const pixels = pixelBufferRef.current
 		gl.readRenderTargetPixels(rtA, 0, 0, BUFFER_SIZE, BUFFER_SIZE, pixels)
 		cpuDataRef.current = { data: pixels, origin: [coverageOrigin[0], coverageOrigin[1]], size: coverageSize }
 
 		// Signal that new data is available
 		setComputeVersion((v) => v + 1)
 	}, [params, coverageOrigin, coverageSize, terrainSize, gl, infra])
+
+	// Track params-only changes separately from coverage shifts
+	useEffect(() => {
+		setParamsVersion((v) => v + 1)
+	}, [params, terrainSize])
 
 	// CPU height sampling with bilinear interpolation.
 	// Reads origin/size from cpuDataHolder (set in the same effect as the pixel data)
@@ -296,6 +310,7 @@ const useErosionCompute = () => {
 		detailTexture: infra.rtB.texture,
 		sampleHeight,
 		computeVersion,
+		paramsVersion,
 		bufferSize: BUFFER_SIZE,
 		coverageOrigin,
 		coverageSize,

@@ -93,7 +93,7 @@ const Vegetation = memo(({ node }) => {
 		})
 
 		return allInstances.length > 0 ? allInstances : null
-	}, [node.key, node.size, node.lod, vegetationModels, terrain])
+	}, [node.key, node.size, node.lod, vegetationModels, terrain.paramsVersion])
 
 	// Cleanup vegetation instances
 	useEffect(() => {
