@@ -9,7 +9,6 @@ uniform vec3 fogColor;
 uniform float fogDensity;
 uniform float grassFogFar;
 
-varying vec2 vSamplePos;
 varying vec4 vColor;
 varying vec2 vUv;
 

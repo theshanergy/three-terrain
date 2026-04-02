@@ -46,8 +46,7 @@ export const desertPreset = {
 	// Material colors - warm, sandy
 	cliffColor: [0.35, 0.25, 0.18],
 	dirtColor: [0.65, 0.55, 0.4],
-	grassColor1: [0.4, 0.35, 0.2],
-	grassColor2: [0.5, 0.45, 0.25],
+	grassColor: [0.45, 0.4, 0.22],
 	sandColor: [0.85, 0.75, 0.55],
 	snowColor: [1.0, 0.98, 0.95],
 }

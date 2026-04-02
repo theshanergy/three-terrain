@@ -13,8 +13,7 @@ const vegetationEqual = (a, b) => JSON.stringify(a) === JSON.stringify(b)
  * useVegetation Hook
  *
  * Loads and caches vegetation models at different LOD levels based on biome vegetation config.
- * Each unique model is loaded only once and shared across all vegetation types that use it.
- * Can accept both GLTF model paths and mesh factory functions (for procedural vegetation).
+ * Each unique GLTF model is loaded only once and shared across all vegetation types that use it.
  * Returns an array of vegetation type objects, each containing:
  * - name: The vegetation type name
  * - config: The original vegetation config

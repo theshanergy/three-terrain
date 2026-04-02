@@ -51,9 +51,8 @@ export const TERRAIN_DEFAULTS = {
 	// Material colors
 	cliffColor: [0.22, 0.2, 0.2],
 	dirtColor: [0.6, 0.5, 0.4],
-	grassColor1: [0.15, 0.3, 0.1],
-	grassColor2: [0.4, 0.5, 0.2],
-	sandColor: [0.8, 0.7, 0.6],
+	grassColor: [0.28, 0.4, 0.15],
+	sandColor: [0.76, 0.7, 0.5],
 	snowColor: [1.0, 1.0, 1.0],
 
 	// Vegetation

@@ -141,8 +141,7 @@ const useTerrainStore = create((set, get) => ({
 	snowHeight: defaultPreset.snowHeight,
 	cliffColor: defaultPreset.cliffColor,
 	dirtColor: defaultPreset.dirtColor,
-	grassColor1: defaultPreset.grassColor1,
-	grassColor2: defaultPreset.grassColor2,
+	grassColor: defaultPreset.grassColor,
 	sandColor: defaultPreset.sandColor,
 	snowColor: defaultPreset.snowColor,
 
@@ -151,8 +150,7 @@ const useTerrainStore = create((set, get) => ({
 	setSnowHeight: (v) => set({ snowHeight: v }),
 	setCliffColor: (v) => set({ cliffColor: v }),
 	setDirtColor: (v) => set({ dirtColor: v }),
-	setGrassColor1: (v) => set({ grassColor1: v }),
-	setGrassColor2: (v) => set({ grassColor2: v }),
+	setGrassColor: (v) => set({ grassColor: v }),
 	setSandColor: (v) => set({ sandColor: v }),
 	setSnowColor: (v) => set({ snowColor: v }),
 

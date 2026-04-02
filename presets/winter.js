@@ -43,9 +43,8 @@ export const winterPreset = {
 	// Material colors - cold palette
 	cliffColor: [0.25, 0.25, 0.28],
 	dirtColor: [0.5, 0.48, 0.45],
-	grassColor1: [0.2, 0.25, 0.15],
-	grassColor2: [0.3, 0.32, 0.2],
-	sandColor: [0.7, 0.68, 0.65],
+	grassColor: [0.25, 0.28, 0.17],
+	sandColor: [0.7, 0.68, 0.6],
 	snowColor: [0.95, 0.97, 1.0],
 
 	// Vegetation - none in winter

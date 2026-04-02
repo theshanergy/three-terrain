@@ -13,6 +13,7 @@ import {
 
 import { useTerrainContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
+import { BUFFER_SIZE } from '../config/terrain'
 import simplex from '../utils/simplex'
 
 import grassVert from '../shaders/grass/grass.vert.glsl?raw'
@@ -92,6 +93,7 @@ const Grass = () => {
 
 		const waterHeight = useTerrainStore.getState().waterHeight
 		const grassHeight = useTerrainStore.getState().grassHeight
+		const grassColor = useTerrainStore.getState().grassColor
 		const sunDirection = useTerrainStore.getState().sunDirection
 		const skyColorHorizon = useTerrainStore.getState().skyColorHorizon
 		const viewRange = useTerrainStore.getState().viewRange
@@ -122,6 +124,7 @@ const Grass = () => {
 			.replace('%%BLADE_HEIGHT_TALL%%', (BLADE_HEIGHT_MAX * 1.5).toFixed(1))
 			.replace('%%BLADE_SEGS%%', BLADE_SEGS.toFixed(1))
 			.replace('%%PATCH_SIZE%%', PATCH_SIZE.toFixed(1))
+			.replace('%%HEIGHTMAP_SIZE%%', BUFFER_SIZE.toFixed(1))
 
 		// Light direction (halve the Y component for more contrast on blades)
 		const ld = [...sunDirection]
@@ -148,7 +151,7 @@ const Grass = () => {
 				fogColor:           { value: [...skyColorHorizon] },
 				fogDensity:         { value: fogDensity },
 				grassFogFar:        { value: grassFogFar },
-				grassColor:         { value: [0.45, 0.46, 0.19] },
+				grassColor:         { value: [...grassColor] },
 				waterHeight:        { value: waterHeight },
 				grassHeight:        { value: grassHeight },
 				windIntensity:      { value: WIND_INTENSITY },
@@ -162,26 +165,29 @@ const Grass = () => {
 		return { geometry: geo, material: mat }
 	}, [terrain.heightmapTexture])
 
-	// Keep uniforms in sync with store / coverage changes
+	// Subscribe to store values that affect uniforms
+	const waterHeight = useTerrainStore((s) => s.waterHeight)
+	const grassHeight = useTerrainStore((s) => s.grassHeight)
+	const grassColor = useTerrainStore((s) => s.grassColor)
+	const sunDirection = useTerrainStore((s) => s.sunDirection)
+	const skyColorHorizon = useTerrainStore((s) => s.skyColorHorizon)
+	const viewRange = useTerrainStore((s) => s.viewRange)
+	const rootSize = useTerrainStore((s) => s.rootSize)
+
+	// Keep uniforms in sync with store changes
 	useEffect(() => {
 		if (!material) return
 		const u = material.uniforms
-		const s = useTerrainStore.getState()
-		u.waterHeight.value = s.waterHeight
-		u.grassHeight.value = s.grassHeight
-		const ld = [...s.sunDirection]
+		u.waterHeight.value = waterHeight
+		u.grassHeight.value = grassHeight
+		const ld = [...sunDirection]
 		ld[1] *= 0.5
 		const ll = Math.sqrt(ld[0] * ld[0] + ld[1] * ld[1] + ld[2] * ld[2])
 		u.lightDir.value = [ld[0] / ll, ld[1] / ll, ld[2] / ll]
-		u.fogColor.value = [...s.skyColorHorizon]
-		u.fogDensity.value = 1.0 / (s.viewRange * s.rootSize)
-	}, [
-		material,
-		useTerrainStore((s) => s.waterHeight),
-		useTerrainStore((s) => s.grassHeight),
-		useTerrainStore((s) => s.sunDirection),
-		useTerrainStore((s) => s.skyColorHorizon),
-	])
+		u.grassColor.value = [...grassColor]
+		u.fogColor.value = [...skyColorHorizon]
+		u.fogDensity.value = 1.0 / (viewRange * rootSize)
+	}, [material, waterHeight, grassHeight, grassColor, sunDirection, skyColorHorizon, viewRange, rootSize])
 
 	// Per-frame uniform updates
 	const _dir = useMemo(() => new Vector3(), [])

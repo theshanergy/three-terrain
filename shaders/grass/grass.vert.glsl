@@ -10,6 +10,7 @@ precision highp float;
 #define PATCH_SIZE (%%PATCH_SIZE%%)
 #define BLADE_SEGS (%%BLADE_SEGS%%)
 #define BLADE_HEIGHT_TALL (%%BLADE_HEIGHT_TALL%%)
+#define HEIGHTMAP_SIZE (%%HEIGHTMAP_SIZE%%)
 
 #define BLADE_DIVS (BLADE_SEGS + 1.0)
 #define BLADE_VERTS (BLADE_DIVS * 2.0)
@@ -38,7 +39,6 @@ attribute float vindex;
 attribute vec4 offset; // x, y = ground-plane position; z = unused; w = rotation
 attribute vec4 shape;  // x = width, y = height, z = lean, w = curve
 
-varying vec2 vSamplePos;
 varying vec4 vColor;
 varying vec2 vUv;
 
@@ -94,12 +94,19 @@ void main() {
 	vec2 bladePos = offset.xy + gridOffset;
 
 	// Heightmap UV from coverage window
-	vSamplePos = (bladePos - coverageOrigin) / coverageSize;
+	vec2 samplePos = (bladePos - coverageOrigin) / coverageSize;
+
+	// Circular distance falloff — shrink blades near the patch edge
+	// so there's no visible hard boundary as the camera moves.
+	float patchDist = length(bladePos - drawPos);
+	float FADE_START = PATCH_SIZE * 0.32;
+	float FADE_END   = PATCH_SIZE * 0.48;
+	float edgeFade = 1.0 - smoothstep(FADE_START, FADE_END, patchDist);
 
 	// Wind
 	vec2 windUV = vec2(
-		vSamplePos.x - time / 2500.0,
-		vSamplePos.y - time / 200.0
+		samplePos.x - time / 2500.0,
+		samplePos.y - time / 200.0
 	) * 6.0;
 	float wind = texture2D(detailNoise, windUV).r;
 	wind = (clamp(wind, 0.25, 1.0) - 0.25) * (1.0 / 0.75);
@@ -120,7 +127,7 @@ void main() {
 	// ---------------------------------------------------------------
 
 	// Sample heightfield: R=height, G=erosion occlusion, B=ridgemap, A=trees
-	vec4 hdata = texture2D(heightMap, vSamplePos);
+	vec4 hdata = texture2D(heightMap, samplePos);
 	float normalizedHeight = hdata.r;
 	float altitude = normalizedHeight * terrainHeightScale;
 
@@ -133,12 +140,12 @@ void main() {
 	float breakup = texture2D(detailNoise, detailUV).x;
 
 	// Slope via heightmap-derived normal (matches terrain material's getTerrainNormal)
-	float texelSize = 1.0 / 1024.0;
+	float texelSize = 1.0 / HEIGHTMAP_SIZE;
 	float worldStep = texelSize * coverageSize;
-	float hL = texture2D(heightMap, vSamplePos + vec2(-texelSize, 0.0)).r * terrainHeightScale;
-	float hR = texture2D(heightMap, vSamplePos + vec2( texelSize, 0.0)).r * terrainHeightScale;
-	float hD = texture2D(heightMap, vSamplePos + vec2(0.0, -texelSize)).r * terrainHeightScale;
-	float hU = texture2D(heightMap, vSamplePos + vec2(0.0,  texelSize)).r * terrainHeightScale;
+	float hL = texture2D(heightMap, samplePos + vec2(-texelSize, 0.0)).r * terrainHeightScale;
+	float hR = texture2D(heightMap, samplePos + vec2( texelSize, 0.0)).r * terrainHeightScale;
+	float hD = texture2D(heightMap, samplePos + vec2(0.0, -texelSize)).r * terrainHeightScale;
+	float hU = texture2D(heightMap, samplePos + vec2(0.0,  texelSize)).r * terrainHeightScale;
 	vec3 surfNormal = normalize(vec3(
 		-(hR - hL) / (2.0 * worldStep),
 		1.0,
@@ -162,15 +169,15 @@ void main() {
 
 	float degenerate = grassAmount * groundBlend;
 
-	// Clamp blades outside coverage to zero
-	float inBounds = step(0.0, vSamplePos.x) * step(vSamplePos.x, 1.0)
-	              * step(0.0, vSamplePos.y) * step(vSamplePos.y, 1.0);
-	degenerate *= inBounds;
+	// Circular edge fade + coverage bounds
+	float inBounds = step(0.0, samplePos.x) * step(samplePos.x, 1.0)
+	              * step(0.0, samplePos.y) * step(samplePos.y, 1.0);
+	degenerate *= inBounds * edgeFade;
 
 	vpos *= degenerate;
 
-	// Lighting
-	vec3 color = min(vec3(grassColor.r * 1.25, grassColor.g * 1.25, grassColor.b * 0.95), 1.0);
+	// Lighting — slight boost to compensate for blade self-shadowing
+	vec3 color = grassColor * 1.1;
 
 	float diffuse = abs(dot(normal, lightDir));
 	float specMag = max(-dot(normal, lightDir), 0.0) * max(-dot(normal, camDir), 0.0);

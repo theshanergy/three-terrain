@@ -1,5 +1,5 @@
 import { useMemo, useEffect, useRef } from 'react'
-import { MeshStandardMaterial, Vector2, TextureLoader, RepeatWrapping, NoColorSpace } from 'three'
+import { MeshStandardMaterial, Vector2, TextureLoader, RepeatWrapping, SRGBColorSpace } from 'three'
 import { useShallow } from 'zustand/react/shallow'
 import useTerrainStore from '../store/terrainStore'
 import { BUFFER_SIZE } from '../config/terrain'
@@ -10,6 +10,8 @@ const selectMaterialParams = (state) => ({
 	snowHeight: state.snowHeight,
 	cliffColor: state.cliffColor,
 	dirtColor: state.dirtColor,
+	grassColor: state.grassColor,
+	sandColor: state.sandColor,
 	snowColor: state.snowColor,
 	terrainSize: state.terrainSize,
 	terrainHeightScale: state.terrainHeightScale,
@@ -36,11 +38,11 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 		const loader = new TextureLoader()
 		const grass = loader.load('/assets/images/ground/terrain_grass.jpg')
 		grass.wrapS = grass.wrapT = RepeatWrapping
-		grass.colorSpace = NoColorSpace
+		grass.colorSpace = SRGBColorSpace
 		grass.anisotropy = 8
 		const sand = loader.load('/assets/images/ground/terrain_sand.jpg')
 		sand.wrapS = sand.wrapT = RepeatWrapping
-		sand.colorSpace = NoColorSpace
+		sand.colorSpace = SRGBColorSpace
 		sand.anisotropy = 8
 		return { grass, sand }
 	}, [])
@@ -65,6 +67,8 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 			shader.uniforms.uSnowHeight = { value: p.snowHeight }
 			shader.uniforms.uCliffColor = { value: p.cliffColor }
 			shader.uniforms.uDirtColor = { value: p.dirtColor }
+			shader.uniforms.uGrassColor = { value: p.grassColor }
+			shader.uniforms.uSandColor = { value: p.sandColor }
 			shader.uniforms.uSnowColor = { value: p.snowColor }
 			shader.uniforms.uGroundGrass = { value: groundTextures.grass }
 			shader.uniforms.uGroundSand = { value: groundTextures.sand }
@@ -98,17 +102,13 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 				uniform float uSnowHeight;
 				uniform vec3 uCliffColor;
 				uniform vec3 uDirtColor;
+				uniform vec3 uGrassColor;
+				uniform vec3 uSandColor;
 				uniform vec3 uSnowColor;
 				uniform sampler2D uGroundGrass;
 				uniform sampler2D uGroundSand;
 				uniform vec2 uCoverageOrigin;
 				uniform float uCoverageSize;
-
-				// sRGB → linear for ground textures passed as custom uniforms
-				// (Three.js only auto-decodes textures bound via built-in map slots)
-				vec3 sRGBToLinear(vec3 c) {
-					return pow(c, vec3(2.2));
-				}
 
 				// Derive surface normal from the heightmap — continuous across LOD tile boundaries.
 				vec3 getTerrainNormal(vec2 hmUV) {
@@ -157,17 +157,19 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 					float slopeAmount = 1.0 - surfaceNormal.y;
 
 					// ----------------------------------------------------------
-					// Ground textures (terra-style): altitude blend grass ↔ sand.
-					// This is the primary terrain colouring in flat / low areas.
+					// Ground textures: altitude blend grass ↔ sand.
+					// Textures are SRGBColorSpace so the GPU linearizes on
+					// sample — we get correct linear values for PBR.
 					// ----------------------------------------------------------
-					vec2 groundUV = vWorldPos.xz / 48.0; // tiling scale
+					vec2 groundUV = vWorldPos.xz / 48.0;
 
-					// Sample ground textures and convert to linear space.
-					// Scale down for PBR: these textures were authored for direct
-					// color*light output (terra) — our PBR ambient+directional
-					// would otherwise blow them out.
-					vec3 grassTex = sRGBToLinear(texture2D(uGroundGrass, groundUV).rgb) * 0.45;
-					vec3 sandTex  = sRGBToLinear(texture2D(uGroundSand,  groundUV).rgb) * 0.45;
+					// Sand: texture * sandColor tint
+					vec3 sandTex = texture2D(uGroundSand, groundUV).rgb * uSandColor;
+
+					// Grass: texture * grassColor tint with noise variation (±15%)
+					vec3 grassTexRaw = texture2D(uGroundGrass, groundUV).rgb;
+					float variation = 0.85 + breakup * 0.3;
+					vec3 grassTex = grassTexRaw * uGrassColor * variation;
 
 					// Transition band between sand (waterHeight) and grass (grassHeight)
 					float transitionNoise = breakup * 0.015 - 0.0075;
@@ -293,6 +295,8 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 		shader.uniforms.uSnowHeight.value = matParams.snowHeight
 		shader.uniforms.uCliffColor.value = matParams.cliffColor
 		shader.uniforms.uDirtColor.value = matParams.dirtColor
+		shader.uniforms.uGrassColor.value = matParams.grassColor
+		shader.uniforms.uSandColor.value = matParams.sandColor
 		shader.uniforms.uSnowColor.value = matParams.snowColor
 		shader.uniforms.uCoverageOrigin.value.set(coverageOrigin[0], coverageOrigin[1])
 		shader.uniforms.uCoverageSize.value = coverageSize
