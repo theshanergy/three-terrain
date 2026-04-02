@@ -135,9 +135,22 @@ const useVegetation = () => {
 						const meshTransform = new Matrix4()
 						meshTransform.compose(child.position, child.quaternion, child.scale)
 
+						// Clone transparent foliage materials: force depthWrite:true so they
+						// occlude the grass pass (renderOrder=10) behind them, but add a small
+						// alphaTest so fully-transparent pixels (empty space between branches)
+						// are discarded before depth write — preventing nearby grass from being
+						// incorrectly clipped by invisible leaf texture areas.
+						// transparent:true is preserved so fog and soft edges remain intact.
+						let mat = child.material
+						if (mat.transparent && !mat.depthWrite) {
+							mat = mat.clone()
+							mat.depthWrite = true
+							mat.alphaTest = 0.05
+						}
+
 						meshes.push({
 							geometry: geometry,
-							material: child.material,
+							material: mat,
 							transform: meshTransform,
 						})
 					}

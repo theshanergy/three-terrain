@@ -159,7 +159,7 @@ const Grass = () => {
 			vertexShader: vertSrc,
 			fragmentShader: grassFrag,
 			transparent: true,
-			depthWrite: false,
+			depthWrite: true,
 		})
 
 		return { geometry: geo, material: mat }

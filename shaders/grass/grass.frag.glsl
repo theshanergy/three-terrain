@@ -15,10 +15,16 @@ varying vec2 vUv;
 void main() {
 	vec4 color = vColor * texture2D(map, vUv);
 
+	// Discard cutout pixels so they don't write to the depth buffer
+	if (color.a < 0.15) discard;
+
 	float depth = gl_FragCoord.z / gl_FragCoord.w;
 
-	// Fade grass blades to transparent at distance
-	color.a = 1.0 - smoothstep(grassFogFar * 0.55, grassFogFar * 0.8, depth);
+	// Multiply texture alpha by distance fade to preserve soft blade edges
+	color.a *= 1.0 - smoothstep(grassFogFar * 0.55, grassFogFar * 0.8, depth);
+
+	// Don't write depth for fully faded blades
+	if (color.a < 0.01) discard;
 
 	// Exponential-squared fog matching scene FogExp2
 	float fogFactor = 1.0 - exp(-fogDensity * fogDensity * depth * depth);
