@@ -77,8 +77,10 @@ const useErosionCompute = () => {
 
 	const [computeVersion, setComputeVersion] = useState(0)
 
-	// Stable ref for CPU data (survives across renders)
-	const [cpuDataHolder] = useState(() => ({ data: null }))
+	// Stable ref for CPU data (survives across renders).
+	// Stores origin + size alongside pixels so sampleHeight always maps
+	// world coordinates against the matching heightmap data.
+	const [cpuDataHolder] = useState(() => ({ data: null, origin: null, size: 1 }))
 
 	// Coverage window: origin + size define the world region the heightmap covers
 	const coverageSize = rootSize * (2 * viewRange + 1)
@@ -250,20 +252,24 @@ const useErosionCompute = () => {
 		const pixels = new Float32Array(BUFFER_SIZE * BUFFER_SIZE * 4)
 		gl.readRenderTargetPixels(rtA, 0, 0, BUFFER_SIZE, BUFFER_SIZE, pixels)
 		cpuDataHolder.data = pixels
+		cpuDataHolder.origin = [coverageOrigin[0], coverageOrigin[1]]
+		cpuDataHolder.size = coverageSize
 
 		// Signal that new data is available
 		setComputeVersion((v) => v + 1)
 	}, [params, coverageOrigin, coverageSize, terrainSize, gl, infra, cpuDataHolder])
 
-	// CPU height sampling with bilinear interpolation
+	// CPU height sampling with bilinear interpolation.
+	// Reads origin/size from cpuDataHolder (set in the same effect as the pixel data)
+	// so the UV mapping always matches the current buffer contents.
 	const sampleHeight = useCallback(
 		(worldX, worldZ) => {
-			const data = cpuDataHolder.data
-			if (!data) return 0
+			const { data, origin, size } = cpuDataHolder
+			if (!data || !origin) return 0
 
 			// Map world coords to coverage UV, clamped to [0, 1]
-			const u = Math.max(0, Math.min(1, (worldX - coverageOrigin[0]) / coverageSize))
-			const v = Math.max(0, Math.min(1, (worldZ - coverageOrigin[1]) / coverageSize))
+			const u = Math.max(0, Math.min(1, (worldX - origin[0]) / size))
+			const v = Math.max(0, Math.min(1, (worldZ - origin[1]) / size))
 
 			// Map to pixel coordinates
 			const px = u * (BUFFER_SIZE - 1)
@@ -285,7 +291,7 @@ const useErosionCompute = () => {
 
 			return h00 * (1 - fx) * (1 - fy) + h10 * fx * (1 - fy) + h01 * (1 - fx) * fy + h11 * fx * fy
 		},
-		[coverageOrigin, coverageSize, cpuDataHolder]
+		[cpuDataHolder]
 	)
 
 	return {
