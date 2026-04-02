@@ -2,7 +2,6 @@ import { Leva } from 'leva'
 
 import Canvas from './Canvas'
 import GUI from './GUI'
-import Notification from './Notification'
 
 export default function App() {
 	return (
@@ -35,7 +34,6 @@ export default function App() {
 					},
 				}}
 			/>
-			<Notification />
 		</div>
 	)
 }

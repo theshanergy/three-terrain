@@ -4,7 +4,10 @@ import { PerformanceMonitor } from '@react-three/drei'
 
 import useTerrainStore from '../store/terrainStore'
 import { TerrainProvider } from '../context/TerrainContext'
-import Environment from './Environment'
+import Sun from './Sun'
+import Sky from './Sky'
+import Terrain from './Terrain'
+import Grass from './Grass'
 import Camera from './Camera'
 import Loader from './Loader'
 
@@ -32,7 +35,10 @@ const ThreeCanvas = () => {
 					<Camera />
 
 					<Suspense fallback={null}>
-						<Environment />
+						<Sun />
+						<Sky />
+						<Terrain />
+						<Grass />
 					</Suspense>
 				</TerrainProvider>
 			</Canvas>

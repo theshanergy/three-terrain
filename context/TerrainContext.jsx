@@ -2,20 +2,15 @@
 // All terrain queries (height, normal, water) flow through this context
 
 import { createContext, useContext, useMemo, useRef } from 'react'
-import { Vector3 } from 'three'
 
 import useTerrainStore from '../store/terrainStore'
 import useErosionCompute from '../hooks/useErosionCompute'
-import { SLOPE_EPS_DIVISOR } from '../config/terrain'
 
 const TerrainContext = createContext(null)
-
-const _normalScratch = new Vector3()
 
 export function TerrainProvider({ children }) {
 	const terrainSize = useTerrainStore((state) => state.terrainSize)
 	const terrainHeightScale = useTerrainStore((state) => state.terrainHeightScale)
-	const waterHeight = useTerrainStore((state) => state.waterHeight)
 
 	// GPU erosion compute - produces heightmap texture + CPU readback data
 	const { sampleHeight, heightmapTexture, detailTexture, computeVersion, paramsVersion, bufferSize, coverageOrigin, coverageSize } = useErosionCompute()
@@ -27,26 +22,9 @@ export function TerrainProvider({ children }) {
 	const terrain = useMemo(() => {
 		const getHeight = (x, z) => sampleHeight(x, z) * terrainHeightScale
 
-		const getNormal = (x, z, target) => {
-			const result = target || _normalScratch
-			const eps = terrainSize / SLOPE_EPS_DIVISOR
-			const hL = sampleHeight(x - eps, z) * terrainHeightScale
-			const hR = sampleHeight(x + eps, z) * terrainHeightScale
-			const hD = sampleHeight(x, z - eps) * terrainHeightScale
-			const hU = sampleHeight(x, z + eps) * terrainHeightScale
-			const nx = -(hR - hL) / (2 * eps)
-			const nz = -(hU - hD) / (2 * eps)
-			result.set(nx, 1, nz).normalize()
-			return result
-		}
-
-		const isWater = (x, z) => sampleHeight(x, z) < waterHeight
-
 		return {
 			sampleHeight,
 			getHeight,
-			getNormal,
-			isWater,
 			terrainSize,
 			terrainHeightScale,
 			heightmapTexture,
@@ -58,7 +36,7 @@ export function TerrainProvider({ children }) {
 			paramsVersion,
 			ref: terrainRef,
 		}
-	}, [computeVersion, paramsVersion, sampleHeight, terrainSize, terrainHeightScale, waterHeight, heightmapTexture, detailTexture, bufferSize, coverageOrigin, coverageSize])
+	}, [computeVersion, paramsVersion, sampleHeight, terrainSize, terrainHeightScale, heightmapTexture, detailTexture, bufferSize, coverageOrigin, coverageSize])
 
 	terrainRef.current = terrain
 

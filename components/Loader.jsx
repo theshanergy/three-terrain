@@ -1,12 +1,26 @@
-import React from 'react'
+import React, { useEffect, useRef } from 'react'
+import { DefaultLoadingManager } from 'three'
 import useTerrainStore from '../store/terrainStore'
-import useLoadingManager from '../hooks/useLoadingManager'
 
 export default function Loader() {
 	const sceneLoaded = useTerrainStore((state) => state.sceneLoaded)
+	const setSceneLoaded = useTerrainStore((state) => state.setSceneLoaded)
 
-	// Use loading manager
-	useLoadingManager()
+	// Inline loading manager (replaces useLoadingManager hook)
+	const isLoading = useRef(false)
+	useEffect(() => {
+		DefaultLoadingManager.onStart = () => {
+			isLoading.current = true
+			setTimeout(() => isLoading.current && setSceneLoaded(false), 0)
+		}
+		DefaultLoadingManager.onLoad = () => {
+			isLoading.current = false
+			setSceneLoaded(true)
+		}
+		return () => {
+			DefaultLoadingManager.onStart = DefaultLoadingManager.onLoad = null
+		}
+	}, [setSceneLoaded])
 
 	return (
 		<>

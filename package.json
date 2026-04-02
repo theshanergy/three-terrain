@@ -6,20 +6,7 @@
 	"author": "Shane Vincent",
 	"license": "MIT",
 	"type": "module",
-	"main": "./api/index.js",
-	"exports": {
-		".": "./api/index.js",
-		"./api": "./api/index.js"
-	},
-	"files": [
-		"api",
-		"components",
-		"config",
-		"hooks",
-		"store",
-		"utils",
-		"shaders"
-	],
+
 	"keywords": [
 		"three.js",
 		"terrain",
@@ -44,13 +31,11 @@
 		"@react-three/drei": "^10.7.7",
 		"@react-three/fiber": "^9.4.2",
 		"@tailwindcss/vite": "^4.1.17",
-		"classnames": "^2.5.1",
 		"leva": "^0.10.0",
 		"react": "^19.2.1",
 		"react-dom": "^19.2.1",
 		"tailwindcss": "^4.1.17",
 		"three": "^0.182.0",
-		"three-stdlib": "^2.36.1",
 		"zustand": "^5.0.9"
 	},
 	"devDependencies": {

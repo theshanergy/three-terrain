@@ -3,7 +3,15 @@ import { useLoader, useFrame, useThree } from '@react-three/fiber'
 import { TextureLoader, RepeatWrapping, MeshStandardMaterial, Color, Vector3, Matrix4, Plane, Vector4, PerspectiveCamera, WebGLRenderTarget, FrontSide } from 'three'
 
 import useTerrainStore from '../store/terrainStore'
-import { getWaveUniforms } from '../utils/water/wavePhysics'
+
+// Gerstner wave parameters (pre-calculated for shader uniforms)
+const WAVES = [
+	{ direction: 0, steepness: 0.15, wavelength: 100 },
+	{ direction: 30, steepness: 0.15, wavelength: 50 },
+	{ direction: 60, steepness: 0.15, wavelength: 25 },
+]
+const waveUniform = (w) => [Math.sin((w.direction * Math.PI) / 180), Math.cos((w.direction * Math.PI) / 180), w.steepness, w.wavelength]
+
 import waterCommonVert from '../shaders/water/common.vert.glsl?raw'
 import waterCommonFrag from '../shaders/water/common.frag.glsl'
 import waterBeginVertex from '../shaders/water/begin_vertex.glsl?raw'
@@ -70,7 +78,6 @@ const useWaterMaterial = () => {
 	// Environment colors (sun, sky) are updated in useFrame to avoid unnecessary material recreation
 	const waterMaterial = useMemo(() => {
 		const refs = reflectionRefs.current
-		const waveUniforms = getWaveUniforms()
 		const material = new MeshStandardMaterial({
 			color: new Color(waterColor[0], waterColor[1], waterColor[2]),
 			roughness: 0.15,
@@ -93,9 +100,9 @@ const useWaterMaterial = () => {
 			shader.uniforms.waterColor = { value: new Color(waterColor[0], waterColor[1], waterColor[2]) }
 			shader.uniforms.skyColor = { value: new Color() }
 			shader.uniforms.skyHorizonColor = { value: new Color() }
-			shader.uniforms.waveA = { value: waveUniforms.waveA }
-			shader.uniforms.waveB = { value: waveUniforms.waveB }
-			shader.uniforms.waveC = { value: waveUniforms.waveC }
+			shader.uniforms.waveA = { value: waveUniform(WAVES[0]) }
+			shader.uniforms.waveB = { value: waveUniform(WAVES[1]) }
+			shader.uniforms.waveC = { value: waveUniform(WAVES[2]) }
 			shader.uniforms.shorelineDepthThreshold = { value: shorelineDepthThreshold }
 			shader.uniforms.shallowDepthThreshold = { value: shallowDepthThreshold }
 			shader.uniforms.maxVisibleDepth = { value: maxVisibleDepth }

@@ -28,36 +28,28 @@ function buildShader(source) {
 	return source.replace('COMMON_CODE', commonGlsl)
 }
 
-const selectErosionParams = (state) => ({
-	erosionScale: state.erosionScale,
-	erosionStrength: state.erosionStrength,
-	erosionGullyWeight: state.erosionGullyWeight,
-	erosionDetail: state.erosionDetail,
-	ridgeRounding: state.ridgeRounding,
-	creaseRounding: state.creaseRounding,
-	roundingInitMult: state.roundingInitMult,
-	roundingOctaveMult: state.roundingOctaveMult,
-	onsetInitial: state.onsetInitial,
-	onsetOctave: state.onsetOctave,
-	onsetRidgeInitial: state.onsetRidgeInitial,
-	onsetRidgeOctave: state.onsetRidgeOctave,
-	assumedSlopeValue: state.assumedSlopeValue,
-	assumedSlopeAmount: state.assumedSlopeAmount,
-	cellScale: state.cellScale,
-	normalization: state.normalization,
-	erosionOctaves: state.erosionOctaves,
-	erosionLacunarity: state.erosionLacunarity,
-	erosionGain: state.erosionGain,
-	heightOffset: state.heightOffset,
-	heightOffsetPreserve: state.heightOffsetPreserve,
-	heightFrequency: state.heightFrequency,
-	heightAmp: state.heightAmp,
-	heightOctaves: state.heightOctaves,
-	heightLacunarity: state.heightLacunarity,
-	heightGain: state.heightGain,
-	waterHeight: state.waterHeight,
-	grassHeight: state.grassHeight,
-})
+// Map store param keys → shader uniform names (most are u_ + key, three exceptions)
+const EROSION_UNIFORM_MAP = [
+	['erosionScale', 'u_erosionScale'], ['erosionStrength', 'u_erosionStrength'],
+	['erosionGullyWeight', 'u_erosionGullyWeight'], ['erosionDetail', 'u_erosionDetail'],
+	['ridgeRounding', 'u_ridgeRounding'], ['creaseRounding', 'u_creaseRounding'],
+	['roundingInitMult', 'u_roundingInitMult'], ['roundingOctaveMult', 'u_roundingOctaveMult'],
+	['onsetInitial', 'u_onsetInitial'], ['onsetOctave', 'u_onsetOctave'],
+	['onsetRidgeInitial', 'u_onsetRidgeInitial'], ['onsetRidgeOctave', 'u_onsetRidgeOctave'],
+	['assumedSlopeValue', 'u_assumedSlopeValue'], ['assumedSlopeAmount', 'u_assumedSlopeAmount'],
+	['cellScale', 'u_cellScale'], ['normalization', 'u_normalization'],
+	['erosionOctaves', 'u_octaves'], ['erosionLacunarity', 'u_lacunarity'], ['erosionGain', 'u_gain'],
+	['heightOffset', 'u_heightOffset'], ['heightOffsetPreserve', 'u_heightOffsetPreserve'],
+	['heightFrequency', 'u_heightFrequency'], ['heightAmp', 'u_heightAmp'],
+	['heightOctaves', 'u_heightOctaves'], ['heightLacunarity', 'u_heightLacunarity'],
+	['heightGain', 'u_heightGain'], ['waterHeight', 'u_waterHeight'], ['grassHeight', 'u_grassHeight'],
+]
+
+const selectErosionParams = (state) => {
+	const r = {}
+	for (const [k] of EROSION_UNIFORM_MAP) r[k] = state[k]
+	return r
+}
 
 /**
  * GPU erosion compute hook.
@@ -132,44 +124,17 @@ const useErosionCompute = () => {
 		const rtB = new WebGLRenderTarget(BUFFER_SIZE, BUFFER_SIZE, detailRtOptions)
 		const iResolution = new Vector3(BUFFER_SIZE, BUFFER_SIZE, 1)
 
+		// Build erosion uniforms from mapping
+		const erosionUniforms = { iResolution: { value: iResolution } }
+		for (const [pk, uk] of EROSION_UNIFORM_MAP) erosionUniforms[uk] = { value: TERRAIN_DEFAULTS[pk] }
+		erosionUniforms.u_coverageOrigin = { value: new Vector2(0, 0) }
+		erosionUniforms.u_coverageSize = { value: 1.0 }
+		erosionUniforms.u_terrainSize = { value: TERRAIN_DEFAULTS.terrainSize }
+
 		const heightmapMaterial = new ShaderMaterial({
 			vertexShader: quadVert,
 			fragmentShader: buildShader(heightmapFrag),
-			uniforms: {
-				iResolution: { value: iResolution },
-				u_erosionScale: { value: TERRAIN_DEFAULTS.erosionScale },
-				u_erosionStrength: { value: TERRAIN_DEFAULTS.erosionStrength },
-				u_erosionGullyWeight: { value: TERRAIN_DEFAULTS.erosionGullyWeight },
-				u_erosionDetail: { value: TERRAIN_DEFAULTS.erosionDetail },
-				u_ridgeRounding: { value: TERRAIN_DEFAULTS.ridgeRounding },
-				u_creaseRounding: { value: TERRAIN_DEFAULTS.creaseRounding },
-				u_roundingInitMult: { value: TERRAIN_DEFAULTS.roundingInitMult },
-				u_roundingOctaveMult: { value: TERRAIN_DEFAULTS.roundingOctaveMult },
-				u_onsetInitial: { value: TERRAIN_DEFAULTS.onsetInitial },
-				u_onsetOctave: { value: TERRAIN_DEFAULTS.onsetOctave },
-				u_onsetRidgeInitial: { value: TERRAIN_DEFAULTS.onsetRidgeInitial },
-				u_onsetRidgeOctave: { value: TERRAIN_DEFAULTS.onsetRidgeOctave },
-				u_assumedSlopeValue: { value: TERRAIN_DEFAULTS.assumedSlopeValue },
-				u_assumedSlopeAmount: { value: TERRAIN_DEFAULTS.assumedSlopeAmount },
-				u_cellScale: { value: TERRAIN_DEFAULTS.cellScale },
-				u_normalization: { value: TERRAIN_DEFAULTS.normalization },
-				u_octaves: { value: TERRAIN_DEFAULTS.erosionOctaves },
-				u_lacunarity: { value: TERRAIN_DEFAULTS.erosionLacunarity },
-				u_gain: { value: TERRAIN_DEFAULTS.erosionGain },
-				u_heightOffset: { value: TERRAIN_DEFAULTS.heightOffset },
-				u_heightOffsetPreserve: { value: TERRAIN_DEFAULTS.heightOffsetPreserve },
-				u_heightFrequency: { value: TERRAIN_DEFAULTS.heightFrequency },
-				u_heightAmp: { value: TERRAIN_DEFAULTS.heightAmp },
-				u_heightOctaves: { value: TERRAIN_DEFAULTS.heightOctaves },
-				u_heightLacunarity: { value: TERRAIN_DEFAULTS.heightLacunarity },
-				u_heightGain: { value: TERRAIN_DEFAULTS.heightGain },
-				u_waterHeight: { value: TERRAIN_DEFAULTS.waterHeight },
-				u_grassHeight: { value: TERRAIN_DEFAULTS.grassHeight },
-				// Coverage uniforms
-				u_coverageOrigin: { value: new Vector2(0, 0) },
-				u_coverageSize: { value: 1.0 },
-				u_terrainSize: { value: TERRAIN_DEFAULTS.terrainSize },
-			},
+			uniforms: erosionUniforms,
 			depthTest: false,
 			depthWrite: false,
 		})
@@ -210,35 +175,8 @@ const useErosionCompute = () => {
 		const { rtA, heightmapMaterial, scene, camera, mesh } = infra
 		const u = heightmapMaterial.uniforms
 
-		// Sync all erosion uniforms
-		u.u_erosionScale.value = params.erosionScale
-		u.u_erosionStrength.value = params.erosionStrength
-		u.u_erosionGullyWeight.value = params.erosionGullyWeight
-		u.u_erosionDetail.value = params.erosionDetail
-		u.u_ridgeRounding.value = params.ridgeRounding
-		u.u_creaseRounding.value = params.creaseRounding
-		u.u_roundingInitMult.value = params.roundingInitMult
-		u.u_roundingOctaveMult.value = params.roundingOctaveMult
-		u.u_onsetInitial.value = params.onsetInitial
-		u.u_onsetOctave.value = params.onsetOctave
-		u.u_onsetRidgeInitial.value = params.onsetRidgeInitial
-		u.u_onsetRidgeOctave.value = params.onsetRidgeOctave
-		u.u_assumedSlopeValue.value = params.assumedSlopeValue
-		u.u_assumedSlopeAmount.value = params.assumedSlopeAmount
-		u.u_cellScale.value = params.cellScale
-		u.u_normalization.value = params.normalization
-		u.u_octaves.value = params.erosionOctaves
-		u.u_lacunarity.value = params.erosionLacunarity
-		u.u_gain.value = params.erosionGain
-		u.u_heightOffset.value = params.heightOffset
-		u.u_heightOffsetPreserve.value = params.heightOffsetPreserve
-		u.u_heightFrequency.value = params.heightFrequency
-		u.u_heightAmp.value = params.heightAmp
-		u.u_heightOctaves.value = params.heightOctaves
-		u.u_heightLacunarity.value = params.heightLacunarity
-		u.u_heightGain.value = params.heightGain
-		u.u_waterHeight.value = params.waterHeight
-		u.u_grassHeight.value = params.grassHeight
+		// Sync all erosion uniforms from mapping
+		for (const [pk, uk] of EROSION_UNIFORM_MAP) u[uk].value = params[pk]
 
 		// Set coverage uniforms
 		u.u_coverageOrigin.value.set(coverageOrigin[0], coverageOrigin[1])

@@ -1,6 +1,5 @@
 import { Object3D, Matrix4 } from 'three'
 import { createSeededRandom, hashCoords } from '../seededRandom'
-import { SLOPE_EPS_DIVISOR } from '../../config/terrain'
 
 /**
  * Vegetation Generation Utilities
@@ -152,7 +151,7 @@ const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTil
 export const generateVegetationForType = (node, terrain, vegetationTypeConfig, typeIndex, minTileSize, densityMultiplier = 1) => {
 	const { centerX, centerZ, size } = node
 
-	const slopeEps = terrain.terrainSize / SLOPE_EPS_DIVISOR
+	const slopeEps = terrain.terrainSize / 512
 	resetMatrixPool()
 
 	// Calculate tile bounds

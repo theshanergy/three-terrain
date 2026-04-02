@@ -37,9 +37,7 @@ const AtmosphericSky = () => {
 	// Stable ambient light color
 	const ambientColor = useMemo(() => new Color(), [])
 
-	const geometry = useMemo(() => {
-		return [500, 8, 8]
-	}, [])
+	const geometry = [500, 8, 8]
 
 	// Update fog parameters when dependencies change
 	useEffect(() => {

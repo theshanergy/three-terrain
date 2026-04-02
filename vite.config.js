@@ -14,6 +14,6 @@ export default defineConfig({
         host: true,
     },
     resolve: {
-        dedupe: ['three', 'three-stdlib'],
+        dedupe: ['three'],
     },
 })

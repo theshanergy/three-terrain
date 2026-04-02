@@ -1,171 +1,168 @@
 import { useControls, folder } from 'leva'
-import useTerrainStore, { getBiomePresetList } from '../store/terrainStore'
-import { normalizeDirection } from '../utils/vectorHelpers'
+import useTerrainStore, { getBiomePresetList, normalizeDirection } from '../store/terrainStore'
 
 const CONTROLS_CONFIG = {
 	Erosion: {
-		scale: { stateKey: 'erosionScale', setter: 'setErosionScale', min: 0.01, max: 0.5, step: 0.01 },
-		strength: { stateKey: 'erosionStrength', setter: 'setErosionStrength', min: 0.0, max: 0.5, step: 0.01 },
-		gullyWeight: { stateKey: 'erosionGullyWeight', setter: 'setErosionGullyWeight', min: 0.0, max: 1.0, step: 0.01 },
-		detail: { stateKey: 'erosionDetail', setter: 'setErosionDetail', min: 0.5, max: 4.0, step: 0.1 },
-		octaves: { stateKey: 'erosionOctaves', setter: 'setErosionOctaves', min: 1, max: 8, step: 1 },
-		lacunarity: { stateKey: 'erosionLacunarity', setter: 'setErosionLacunarity', min: 1.0, max: 4.0, step: 0.1 },
-		gain: { stateKey: 'erosionGain', setter: 'setErosionGain', min: 0.1, max: 1.0, step: 0.01 },
+		scale: { key: 'erosionScale', min: 0.01, max: 0.5, step: 0.01 },
+		strength: { key: 'erosionStrength', min: 0.0, max: 0.5, step: 0.01 },
+		gullyWeight: { key: 'erosionGullyWeight', min: 0.0, max: 1.0, step: 0.01 },
+		detail: { key: 'erosionDetail', min: 0.5, max: 4.0, step: 0.1 },
+		octaves: { key: 'erosionOctaves', min: 1, max: 8, step: 1 },
+		lacunarity: { key: 'erosionLacunarity', min: 1.0, max: 4.0, step: 0.1 },
+		gain: { key: 'erosionGain', min: 0.1, max: 1.0, step: 0.01 },
 		rounding: {
 			type: 'folder',
 			collapsed: true,
 			controls: {
-				ridge: { stateKey: 'ridgeRounding', setter: 'setRidgeRounding', min: 0.0, max: 1.0, step: 0.01 },
-				crease: { stateKey: 'creaseRounding', setter: 'setCreaseRounding', min: 0.0, max: 1.0, step: 0.01 },
-				initMult: { stateKey: 'roundingInitMult', setter: 'setRoundingInitMult', min: 0.0, max: 1.0, step: 0.01 },
-				octaveMult: { stateKey: 'roundingOctaveMult', setter: 'setRoundingOctaveMult', min: 0.5, max: 4.0, step: 0.1 },
+				ridge: { key: 'ridgeRounding', min: 0.0, max: 1.0, step: 0.01 },
+				crease: { key: 'creaseRounding', min: 0.0, max: 1.0, step: 0.01 },
+				initMult: { key: 'roundingInitMult', min: 0.0, max: 1.0, step: 0.01 },
+				octaveMult: { key: 'roundingOctaveMult', min: 0.5, max: 4.0, step: 0.1 },
 			},
 		},
 		onset: {
 			type: 'folder',
 			collapsed: true,
 			controls: {
-				initial: { stateKey: 'onsetInitial', setter: 'setOnsetInitial', min: 0.0, max: 5.0, step: 0.05 },
-				octave: { stateKey: 'onsetOctave', setter: 'setOnsetOctave', min: 0.0, max: 5.0, step: 0.05 },
-				ridgeInitial: { stateKey: 'onsetRidgeInitial', setter: 'setOnsetRidgeInitial', min: 0.0, max: 5.0, step: 0.05 },
-				ridgeOctave: { stateKey: 'onsetRidgeOctave', setter: 'setOnsetRidgeOctave', min: 0.0, max: 5.0, step: 0.05 },
+				initial: { key: 'onsetInitial', min: 0.0, max: 5.0, step: 0.05 },
+				octave: { key: 'onsetOctave', min: 0.0, max: 5.0, step: 0.05 },
+				ridgeInitial: { key: 'onsetRidgeInitial', min: 0.0, max: 5.0, step: 0.05 },
+				ridgeOctave: { key: 'onsetRidgeOctave', min: 0.0, max: 5.0, step: 0.05 },
 			},
 		},
 		slope: {
 			type: 'folder',
 			collapsed: true,
 			controls: {
-				value: { stateKey: 'assumedSlopeValue', setter: 'setAssumedSlopeValue', min: 0.0, max: 2.0, step: 0.01 },
-				amount: { stateKey: 'assumedSlopeAmount', setter: 'setAssumedSlopeAmount', min: 0.0, max: 1.0, step: 0.01 },
+				value: { key: 'assumedSlopeValue', min: 0.0, max: 2.0, step: 0.01 },
+				amount: { key: 'assumedSlopeAmount', min: 0.0, max: 1.0, step: 0.01 },
 			},
 		},
 		cell: {
 			type: 'folder',
 			collapsed: true,
 			controls: {
-				cellScale: { stateKey: 'cellScale', setter: 'setCellScale', min: 0.3, max: 2.0, step: 0.01 },
-				normalization: { stateKey: 'normalization', setter: 'setNormalization', min: 0.0, max: 1.0, step: 0.01 },
+				cellScale: { key: 'cellScale', min: 0.3, max: 2.0, step: 0.01 },
+				normalization: { key: 'normalization', min: 0.0, max: 1.0, step: 0.01 },
 			},
 		},
 	},
 	'Base Height': {
-		frequency: { stateKey: 'heightFrequency', setter: 'setHeightFrequency', min: 0.5, max: 10.0, step: 0.1 },
-		amplitude: { stateKey: 'heightAmp', setter: 'setHeightAmp', min: 0.01, max: 0.5, step: 0.005 },
-		octaves: { stateKey: 'heightOctaves', setter: 'setHeightOctaves', min: 1, max: 8, step: 1 },
-		lacunarity: { stateKey: 'heightLacunarity', setter: 'setHeightLacunarity', min: 1.0, max: 4.0, step: 0.1 },
-		gain: { stateKey: 'heightGain', setter: 'setHeightGain', min: 0.01, max: 0.5, step: 0.01 },
+		frequency: { key: 'heightFrequency', min: 0.5, max: 10.0, step: 0.1 },
+		amplitude: { key: 'heightAmp', min: 0.01, max: 0.5, step: 0.005 },
+		octaves: { key: 'heightOctaves', min: 1, max: 8, step: 1 },
+		lacunarity: { key: 'heightLacunarity', min: 1.0, max: 4.0, step: 0.1 },
+		gain: { key: 'heightGain', min: 0.01, max: 0.5, step: 0.01 },
 		offset: {
 			type: 'folder',
 			collapsed: true,
 			controls: {
-				offset: { stateKey: 'heightOffset', setter: 'setHeightOffset', min: -1.0, max: 1.0, step: 0.01 },
-				preserve: { stateKey: 'heightOffsetPreserve', setter: 'setHeightOffsetPreserve', min: 0.0, max: 1.0, step: 0.01 },
+				offset: { key: 'heightOffset', min: -1.0, max: 1.0, step: 0.01 },
+				preserve: { key: 'heightOffsetPreserve', min: 0.0, max: 1.0, step: 0.01 },
 			},
 		},
 	},
 	Rendering: {
-		waterHeight: { stateKey: 'waterHeight', setter: 'setWaterHeight', min: 0.0, max: 0.6, step: 0.005 },
-		grassHeight: { stateKey: 'grassHeight', setter: 'setGrassHeight', min: 0.0, max: 0.6, step: 0.005 },
-		snowHeight: { stateKey: 'snowHeight', setter: 'setSnowHeight', min: 0.0, max: 0.8, step: 0.005 },
+		waterHeight: { key: 'waterHeight', min: 0.0, max: 0.6, step: 0.005 },
+		grassHeight: { key: 'grassHeight', min: 0.0, max: 0.6, step: 0.005 },
+		snowHeight: { key: 'snowHeight', min: 0.0, max: 0.8, step: 0.005 },
 		terrainScale: {
 			type: 'folder',
 			collapsed: true,
 			controls: {
-				terrainSize: { stateKey: 'terrainSize', setter: 'setTerrainSize', min: 1024, max: 8192, step: 256 },
-				heightScale: { stateKey: 'terrainHeightScale', setter: 'setTerrainHeightScale', min: 100, max: 8192, step: 50 },
+				terrainSize: { key: 'terrainSize', min: 1024, max: 8192, step: 256 },
+				heightScale: { key: 'terrainHeightScale', min: 100, max: 8192, step: 50 },
 			},
 		},
 	},
 	Sun: {
-		direction: { type: 'vec3', stateKey: 'sunDirection', setter: 'setSunDirection' },
-		color: { type: 'color', stateKey: 'sunColor', setter: 'setSunColor' },
+		direction: { type: 'vec3', key: 'sunDirection' },
+		color: { type: 'color', key: 'sunColor' },
 	},
 	Sky: {
-		zenith: { type: 'color', stateKey: 'skyColorZenith', setter: 'setSkyColorZenith' },
-		horizon: { type: 'color', stateKey: 'skyColorHorizon', setter: 'setSkyColorHorizon' },
+		zenith: { type: 'color', key: 'skyColorZenith' },
+		horizon: { type: 'color', key: 'skyColorHorizon' },
 	},
 	Vegetation: {
-		enabled: { type: 'boolean', stateKey: 'vegetationEnabled', setter: 'setVegetationEnabled' },
-		density: { stateKey: 'vegetationDensity', setter: 'setVegetationDensity', min: 0, max: 2, step: 0.1 },
+		enabled: { type: 'boolean', key: 'vegetationEnabled' },
+		density: { key: 'vegetationDensity', min: 0, max: 2, step: 0.1 },
 	},
 	Water: {
-		color: { type: 'color', stateKey: 'waterColor', setter: 'setWaterColor' },
+		color: { type: 'color', key: 'waterColor' },
 		depth: {
 			type: 'folder',
 			collapsed: true,
 			controls: {
-				maxVisibleDepth: { stateKey: 'waterMaxVisibleDepth', setter: 'setWaterMaxVisibleDepth', min: 1, max: 20, step: 0.5 },
-				shorelineThreshold: { stateKey: 'waterShorelineDepthThreshold', setter: 'setWaterShorelineDepthThreshold', min: 0, max: 10, step: 0.1 },
-				shallowThreshold: { stateKey: 'waterShallowDepthThreshold', setter: 'setWaterShallowDepthThreshold', min: 0, max: 50, step: 0.5 },
+				maxVisibleDepth: { key: 'waterMaxVisibleDepth', min: 1, max: 20, step: 0.5 },
+				shorelineThreshold: { key: 'waterShorelineDepthThreshold', min: 0, max: 10, step: 0.1 },
+				shallowThreshold: { key: 'waterShallowDepthThreshold', min: 0, max: 50, step: 0.5 },
 			},
 		},
 		rendering: {
 			type: 'folder',
 			collapsed: true,
 			controls: {
-				edgeFadeDistance: { stateKey: 'waterEdgeFadeDistance', setter: 'setWaterEdgeFadeDistance', min: 0, max: 1, step: 0.01 },
+				edgeFadeDistance: { key: 'waterEdgeFadeDistance', min: 0, max: 1, step: 0.01 },
 			},
 		},
 	},
 }
 
-const createControl = (config, initialState) => {
-	const store = useTerrainStore.getState()
-
+const createControl = (config, initialState, setValue) => {
 	if (config.type === 'boolean') {
 		return {
-			value: initialState[config.stateKey],
-			onChange: (value) => store[config.setter](value),
+			value: initialState[config.key],
+			onChange: (v) => setValue(config.key, v),
 		}
 	}
 
 	if (config.type === 'vec3') {
-		const vec = initialState[config.stateKey]
+		const vec = initialState[config.key]
 		return {
 			value: { x: vec[0], y: vec[1], z: vec[2] },
-			onChange: (value) => store[config.setter](normalizeDirection([value.x, value.y, value.z])),
+			onChange: (v) => setValue(config.key, normalizeDirection([v.x, v.y, v.z])),
 		}
 	}
 
 	if (config.type === 'color') {
-		const rgb = initialState[config.stateKey]
+		const rgb = initialState[config.key]
 		return {
 			value: { r: Math.round(rgb[0] * 255), g: Math.round(rgb[1] * 255), b: Math.round(rgb[2] * 255) },
-			onChange: (value) => store[config.setter]([value.r / 255, value.g / 255, value.b / 255]),
+			onChange: (v) => setValue(config.key, [v.r / 255, v.g / 255, v.b / 255]),
 		}
 	}
 
 	if (config.type === 'folder') {
 		const controls = {}
-		Object.entries(config.controls).forEach(([key, subConfig]) => {
-			controls[key] = createControl(subConfig, initialState)
-		})
+		for (const [k, sub] of Object.entries(config.controls)) {
+			controls[k] = createControl(sub, initialState, setValue)
+		}
 		return folder(controls, { collapsed: config.collapsed })
 	}
 
 	return {
-		value: initialState[config.stateKey],
+		value: initialState[config.key],
 		min: config.min,
 		max: config.max,
 		step: config.step,
-		onChange: (value) => store[config.setter](value),
+		onChange: (v) => setValue(config.key, v),
 	}
 }
 
-const buildControls = (config, initialState) => {
+const buildControls = (config, initialState, setValue) => {
 	const controls = {}
-	Object.entries(config).forEach(([key, controlConfig]) => {
-		controls[key] = createControl(controlConfig, initialState)
-	})
+	for (const [k, c] of Object.entries(config)) {
+		controls[k] = createControl(c, initialState, setValue)
+	}
 	return controls
 }
 
 const GUI = () => {
 	const initialState = useTerrainStore.getState()
+	const { setValue } = initialState
 
-	const biomePresetList = getBiomePresetList()
-	const biomePresetOptions = biomePresetList.reduce((acc, preset) => {
-		acc[preset.name] = preset.id
+	const biomePresetOptions = getBiomePresetList().reduce((acc, p) => {
+		acc[p.name] = p.id
 		return acc
 	}, {})
 
@@ -173,17 +170,17 @@ const GUI = () => {
 		preset: {
 			value: 'mountain',
 			options: biomePresetOptions,
-			onChange: (value) => useTerrainStore.getState().applyPresetById(value),
+			onChange: (v) => useTerrainStore.getState().applyPresetById(v),
 		},
 	})
 
-	useControls('Erosion', buildControls(CONTROLS_CONFIG.Erosion, initialState))
-	useControls('Base Height', buildControls(CONTROLS_CONFIG['Base Height'], initialState))
-	useControls('Rendering', buildControls(CONTROLS_CONFIG.Rendering, initialState))
-	useControls('Sun', buildControls(CONTROLS_CONFIG.Sun, initialState))
-	useControls('Sky', buildControls(CONTROLS_CONFIG.Sky, initialState))
-	useControls('Vegetation', buildControls(CONTROLS_CONFIG.Vegetation, initialState))
-	useControls('Water', buildControls(CONTROLS_CONFIG.Water, initialState))
+	useControls('Erosion', buildControls(CONTROLS_CONFIG.Erosion, initialState, setValue))
+	useControls('Base Height', buildControls(CONTROLS_CONFIG['Base Height'], initialState, setValue))
+	useControls('Rendering', buildControls(CONTROLS_CONFIG.Rendering, initialState, setValue))
+	useControls('Sun', buildControls(CONTROLS_CONFIG.Sun, initialState, setValue))
+	useControls('Sky', buildControls(CONTROLS_CONFIG.Sky, initialState, setValue))
+	useControls('Vegetation', buildControls(CONTROLS_CONFIG.Vegetation, initialState, setValue))
+	useControls('Water', buildControls(CONTROLS_CONFIG.Water, initialState, setValue))
 
 	return null
 }

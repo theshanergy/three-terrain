@@ -2,10 +2,6 @@
 // Both the render target size and the GLSL texelSize constant must use this value.
 export const BUFFER_SIZE = 1024
 
-// Divisor used to derive the finite-difference epsilon for slope sampling:
-// slopeEps = terrainSize / SLOPE_EPS_DIVISOR ≈ one heightmap texel in world space.
-export const SLOPE_EPS_DIVISOR = 512
-
 export const TERRAIN_DEFAULTS = {
 	// Environment
 	sunDirection: [0.545, 0.365, 0.4],
