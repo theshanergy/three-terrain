@@ -19,14 +19,6 @@ vec3 GetSkyColour(vec3 vRayDir, vec3 vSunDir, vec3 vSkyColor, vec3 vSkyHorizonCo
 	return vSkyColour;
 }
 
-// Apply atmospheric fog based on distance
-// Uses wavelength-dependent extinction and inscattering
-vec3 ApplyFog(vec3 color, float distance, vec3 viewDir, vec3 fogColor, vec3 fogExtinction, vec3 fogInscatter) {
-	vec3 vFogExtCol = exp2(fogExtinction * -distance);
-	vec3 vFogInCol = exp2(fogInscatter * -distance);
-	return color * vFogExtCol + fogColor * (1.0 - vFogInCol);
-}
-
 // Final color processing - simple tone mapping like old sky
 // Apply after all lighting calculations, before output
 vec3 FinalColorProcess(vec3 color) {
