@@ -31,7 +31,6 @@ uniform float coverageSize;  // heightmap coverage extent (world units)
 uniform float terrainSize;
 uniform float terrainHeightScale;
 uniform float waterHeight;   // normalised height: lower grass bound
-uniform float grassHeight;   // normalised height: upper grass bound
 uniform vec3 grassColor;
 uniform float windIntensity;
 
@@ -114,8 +113,8 @@ void main() {
 	// Circular distance falloff — shrink blades near the patch edge
 	// so there's no visible hard boundary as the camera moves.
 	float patchDist = length(bladePos - drawPos);
-	float FADE_START = PATCH_SIZE * 0.32;
-	float FADE_END   = PATCH_SIZE * 0.48;
+	float FADE_START = PATCH_SIZE * 0.42;
+	float FADE_END   = PATCH_SIZE * 0.56;
 	float edgeFade = 1.0 - smoothstep(FADE_START, FADE_END, patchDist);
 
 	// Wind
@@ -146,10 +145,6 @@ void main() {
 	float normalizedHeight = hdata.r;
 	float altitude = normalizedHeight * terrainHeightScale;
 
-	float erosionOcclusion = hdata.g * 2.0 - 1.0;
-	float trees = hdata.a * 2.0 - 1.0;
-	float occlusion = clamp(erosionOcclusion + 0.5, 0.0, 1.0);
-
 	// Detail noise breakup (tiling UV, same as terrain material)
 	vec2 detailUV = fract(bladePos / terrainSize + vec2(0.5));
 	float breakup = texture2D(detailNoise, detailUV).x;
@@ -158,18 +153,14 @@ void main() {
 	vec3 surfNormal = getTerrainNormal(samplePos);
 	float slopeAmount = 1.0 - surfNormal.y;
 
-	// grassAmount: sand→grass transition (matches terrain material)
+	// grassAmount: sand→grass transition (waterHeight threshold)
 	float transitionNoise = breakup * 0.015 - 0.0075;
 	float noisyHeight = normalizedHeight + transitionNoise;
 	float grassAmount = smoothstep(waterHeight, waterHeight + 0.06, noisyHeight);
 	grassAmount *= smoothstep(0.2, 0.0, slopeAmount + breakup * 0.1);
 
-	// groundBlend: low-altitude ground zone (matches terrain material)
-	float groundBlend = 1.0 - smoothstep(
-		grassHeight - 0.02,
-		grassHeight + 0.04,
-		normalizedHeight + (occlusion - 0.8) * 0.05 - breakup * 0.02
-	);
+	// Ground coverage from baked heightmap (B channel centralises grassHeight threshold)
+	float groundBlend = hdata.b;
 	groundBlend *= smoothstep(0.25, 0.0, slopeAmount + breakup * 0.1);
 
 	float degenerate = grassAmount * groundBlend;

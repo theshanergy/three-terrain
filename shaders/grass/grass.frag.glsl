@@ -21,7 +21,7 @@ void main() {
 	float depth = gl_FragCoord.z / gl_FragCoord.w;
 
 	// Multiply texture alpha by distance fade to preserve soft blade edges
-	color.a *= 1.0 - smoothstep(grassFogFar * 0.55, grassFogFar * 0.8, depth);
+	color.a *= 1.0 - smoothstep(grassFogFar * 0.45, grassFogFar * 0.65, depth);
 
 	// Don't write depth for fully faded blades
 	if (color.a < 0.01) discard;

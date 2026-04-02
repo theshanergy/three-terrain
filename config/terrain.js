@@ -45,15 +45,18 @@ export const TERRAIN_DEFAULTS = {
 
 	// Material thresholds
 	waterHeight: 0.36,
-	grassHeight: 0.465,
 	snowHeight: 0.53,
 
-	// Material colors
+	// Terrain colors
 	cliffColor: [0.22, 0.2, 0.2],
 	dirtColor: [0.6, 0.5, 0.4],
-	grassColor: [0.28, 0.4, 0.15],
 	sandColor: [0.76, 0.7, 0.5],
 	snowColor: [1.0, 1.0, 1.0],
+
+	// Grass
+	grassHeight: 0.465,
+	grassWindIntensity: 1.5,
+	grassColor: [0.39, 0.54, 0.23],
 
 	// Vegetation
 	vegetation: [],

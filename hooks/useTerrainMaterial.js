@@ -6,7 +6,6 @@ import { BUFFER_SIZE } from '../config/terrain'
 
 const selectMaterialParams = (state) => ({
 	waterHeight: state.waterHeight,
-	grassHeight: state.grassHeight,
 	snowHeight: state.snowHeight,
 	cliffColor: state.cliffColor,
 	dirtColor: state.dirtColor,
@@ -63,7 +62,6 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 			shader.uniforms.uTerrainSize = { value: p.terrainSize }
 			shader.uniforms.uTerrainHeightScale = { value: p.terrainHeightScale }
 			shader.uniforms.uWaterHeight = { value: p.waterHeight }
-			shader.uniforms.uGrassHeight = { value: p.grassHeight }
 			shader.uniforms.uSnowHeight = { value: p.snowHeight }
 			shader.uniforms.uCliffColor = { value: p.cliffColor }
 			shader.uniforms.uDirtColor = { value: p.dirtColor }
@@ -98,7 +96,6 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 				uniform float uTerrainSize;
 				uniform float uTerrainHeightScale;
 				uniform float uWaterHeight;
-				uniform float uGrassHeight;
 				uniform float uSnowHeight;
 				uniform vec3 uCliffColor;
 				uniform vec3 uDirtColor;
@@ -139,10 +136,9 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 					vec2 detailUV = fract(vWorldPos.xz / uTerrainSize + 0.5);
 
 					// Sample erosion data from heightmap texture
-					// R = height, G = erosion occlusion, B = ridgemap, A = trees
+					// R = height, G = erosion occlusion, B = grass coverage, A = trees
 					vec4 hmData = texture2D(uHeightmap, terrainUV);
 					float erosionOcclusion = hmData.g * 2.0 - 1.0;
-					float ridgemap = hmData.b;
 					float trees = hmData.a * 2.0 - 1.0;
 					float occlusion = clamp(erosionOcclusion + 0.5, 0.0, 1.0);
 
@@ -213,12 +209,8 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 					// Blend ground textures (low) ↔ procedural colours (high)
 					// Ground textures dominate below grassHeight; procedural above.
 					// ----------------------------------------------------------
-					float groundBlend = 1.0 - smoothstep(
-						uGrassHeight - 0.02,
-						uGrassHeight + 0.04,
-						normalizedHeight + (occlusion - 0.8) * 0.05 - breakup * 0.02
-					);
-					// Also pull ground blend down on steep slopes
+					// Grass coverage baked in erosion pass (B channel)
+					float groundBlend = hmData.b;
 					groundBlend *= smoothstep(0.25, 0.0, slopeAmount + breakup * 0.1);
 
 					vec3 terrainColor = mix(highColor, groundColor, groundBlend);
@@ -291,7 +283,6 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 		shader.uniforms.uTerrainSize.value = matParams.terrainSize
 		shader.uniforms.uTerrainHeightScale.value = matParams.terrainHeightScale
 		shader.uniforms.uWaterHeight.value = matParams.waterHeight
-		shader.uniforms.uGrassHeight.value = matParams.grassHeight
 		shader.uniforms.uSnowHeight.value = matParams.snowHeight
 		shader.uniforms.uCliffColor.value = matParams.cliffColor
 		shader.uniforms.uDirtColor.value = matParams.dirtColor

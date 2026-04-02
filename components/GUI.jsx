@@ -64,7 +64,6 @@ const CONTROLS_CONFIG = {
 	},
 	Rendering: {
 		waterHeight: { key: 'waterHeight', min: 0.0, max: 0.6, step: 0.005 },
-		grassHeight: { key: 'grassHeight', min: 0.0, max: 0.6, step: 0.005 },
 		snowHeight: { key: 'snowHeight', min: 0.0, max: 0.8, step: 0.005 },
 		terrainScale: {
 			type: 'folder',
@@ -82,6 +81,10 @@ const CONTROLS_CONFIG = {
 	Sky: {
 		zenith: { type: 'color', key: 'skyColorZenith' },
 		horizon: { type: 'color', key: 'skyColorHorizon' },
+	},
+	Grass: {
+		color: { type: 'color', key: 'grassColor' },
+		windIntensity: { key: 'grassWindIntensity', min: 0.0, max: 5.0, step: 0.1 },
 	},
 	Vegetation: {
 		enabled: { type: 'boolean', key: 'vegetationEnabled' },
@@ -179,6 +182,7 @@ const GUI = () => {
 	useControls('Rendering', buildControls(CONTROLS_CONFIG.Rendering, initialState, setValue))
 	useControls('Sun', buildControls(CONTROLS_CONFIG.Sun, initialState, setValue))
 	useControls('Sky', buildControls(CONTROLS_CONFIG.Sky, initialState, setValue))
+	useControls('Grass', buildControls(CONTROLS_CONFIG.Grass, initialState, setValue))
 	useControls('Vegetation', buildControls(CONTROLS_CONFIG.Vegetation, initialState, setValue))
 	useControls('Water', buildControls(CONTROLS_CONFIG.Water, initialState, setValue))
 

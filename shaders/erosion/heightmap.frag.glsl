@@ -1,6 +1,6 @@
 // GPU erosion heightmap compute shader
 // Generates terrain heightfield with hydraulic erosion simulation
-// Output: vec4(height, erosionOcclusion, ridgemap, trees)
+// Output: vec4(height, erosionOcclusion, grassCoverage, trees)
 
 uniform vec3 iResolution;
 
@@ -189,8 +189,9 @@ vec4 Heightmap(vec2 p) {
     float offset = mix(u_heightOffset, -fadeTarget, u_heightOffsetPreserve) * h.w;
     float eroded = n.x + h.x + offset;
 
-    // Tree coverage computation
+    // Tree coverage + grass ground coverage
     float trees = -1.0;
+    float grassCoverage = 0.0;
     {
         vec2 deriv = n.yz + h.yz;
         float normalY = 1.0 / sqrt(1.0 + dot(deriv, deriv));
@@ -199,15 +200,23 @@ vec4 Heightmap(vec2 p) {
         if (trees > 0.0) {
             eroded += trees / 300.0;
         }
+
+        // Grass ground coverage — bakes the grassHeight threshold so consumers
+        // don't need it. Slope fade + detail noise applied at render resolution.
+        float occ = clamp(h.x / h.w + 0.5, 0.0, 1.0);
+        grassCoverage = 1.0 - smoothstep(
+            u_grassHeight - 0.02,
+            u_grassHeight + 0.04,
+            eroded + (occ - 0.8) * 0.05
+        );
     }
 
-    // Output: height, erosion occlusion, ridgemap, tree amount
-    // All auxiliary channels mapped to [0, 1] for clean texture interpolation
+    // Output: height, erosion occlusion, grass coverage, tree amount
+    // Auxiliary channels mapped to [0, 1] for clean texture interpolation
     float erosionOcclusion = clamp01(h.x / h.w * 0.5 + 0.5);
-    float ridgeMapVal = clamp01(ridgeMap * 0.5 + 0.5);
     float treesVal = clamp01(trees * 0.5 + 0.5);
 
-    return vec4(eroded, erosionOcclusion, ridgeMapVal, treesVal);
+    return vec4(eroded, erosionOcclusion, grassCoverage, treesVal);
 }
 
 void main() {

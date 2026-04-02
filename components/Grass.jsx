@@ -1,14 +1,6 @@
 import { useRef, useMemo, useEffect } from 'react'
 import { useFrame, useLoader } from '@react-three/fiber'
-import {
-	InstancedBufferGeometry,
-	InstancedBufferAttribute,
-	BufferAttribute,
-	RawShaderMaterial,
-	Vector3,
-	TextureLoader,
-	RepeatWrapping,
-} from 'three'
+import { InstancedBufferGeometry, InstancedBufferAttribute, BufferAttribute, RawShaderMaterial, Vector3, TextureLoader, RepeatWrapping } from 'three'
 
 import { useTerrainContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
@@ -27,9 +19,8 @@ const BLADE_WIDTH = 0.15
 const BLADE_HEIGHT_MIN = 2.25
 const BLADE_HEIGHT_MAX = 3.0
 
-const NUM_BLADES = 150000
-const PATCH_RADIUS = 100.0
-const WIND_INTENSITY = 1.5
+const NUM_BLADES = 500000
+const PATCH_RADIUS = 150.0
 const PATCH_SIZE = PATCH_RADIUS * 2.0
 
 const nrand = () => Math.random() * 2.0 - 1.0
@@ -37,23 +28,37 @@ const nrand = () => Math.random() * 2.0 - 1.0
 // Halve the Y component so blades get more lateral contrast, then re-normalize.
 // Writes result into `out` in-place to avoid allocations.
 function writeLightDir(src, out) {
-	out[0] = src[0]; out[1] = src[1] * 0.5; out[2] = src[2]
+	out[0] = src[0]
+	out[1] = src[1] * 0.5
+	out[2] = src[2]
 	const l = Math.hypot(out[0], out[1], out[2])
-	out[0] /= l; out[1] /= l; out[2] /= l
+	out[0] /= l
+	out[1] /= l
+	out[2] /= l
 }
 
 // ---------- buffer builders (straight port from terra) ----------
 
 function initBladeIndices(id) {
-	let vc1 = 0, vc2 = BLADE_VERTS, i = 0
+	let vc1 = 0,
+		vc2 = BLADE_VERTS,
+		i = 0
 	for (let seg = 0; seg < BLADE_SEGS; seg++) {
-		id[i++] = vc1; id[i++] = vc1 + 1; id[i++] = vc1 + 2
-		id[i++] = vc1 + 2; id[i++] = vc1 + 1; id[i++] = vc1 + 3
+		id[i++] = vc1
+		id[i++] = vc1 + 1
+		id[i++] = vc1 + 2
+		id[i++] = vc1 + 2
+		id[i++] = vc1 + 1
+		id[i++] = vc1 + 3
 		vc1 += 2
 	}
 	for (let seg = 0; seg < BLADE_SEGS; seg++) {
-		id[i++] = vc2 + 2; id[i++] = vc2 + 1; id[i++] = vc2
-		id[i++] = vc2 + 3; id[i++] = vc2 + 1; id[i++] = vc2 + 2
+		id[i++] = vc2 + 2
+		id[i++] = vc2 + 1
+		id[i++] = vc2
+		id[i++] = vc2 + 3
+		id[i++] = vc2 + 1
+		id[i++] = vc2 + 2
 		vc2 += 2
 	}
 }
@@ -88,16 +93,17 @@ const Grass = () => {
 	const terrain = useTerrainContext()
 
 	// Single subscription to avoid 7 separate re-renders when multiple values change
-	const { waterHeight, grassHeight, grassColor, sunDirection, skyColorHorizon, viewRange, rootSize } =
-		useTerrainStore(useShallow((s) => ({
-			waterHeight:     s.waterHeight,
-			grassHeight:     s.grassHeight,
-			grassColor:      s.grassColor,
-			sunDirection:    s.sunDirection,
+	const { waterHeight, grassColor, grassWindIntensity, sunDirection, skyColorHorizon, viewRange, rootSize } = useTerrainStore(
+		useShallow((s) => ({
+			waterHeight: s.waterHeight,
+			grassColor: s.grassColor,
+			grassWindIntensity: s.grassWindIntensity,
+			sunDirection: s.sunDirection,
 			skyColorHorizon: s.skyColorHorizon,
-			viewRange:       s.viewRange,
-			rootSize:        s.rootSize,
-		})))
+			viewRange: s.viewRange,
+			rootSize: s.rootSize,
+		})),
+	)
 
 	// Grass blade texture (useLoader provides caching and Suspense integration)
 	const bladeTexture = useLoader(TextureLoader, '/assets/images/ground/grass_blade.jpg')
@@ -105,7 +111,6 @@ const Grass = () => {
 		bladeTexture.wrapS = bladeTexture.wrapT = RepeatWrapping
 		bladeTexture.needsUpdate = true
 	}, [bladeTexture])
-
 
 	// Build instanced geometry + material when the heightmap becomes available
 	const { geometry, material } = useMemo(() => {
@@ -144,24 +149,23 @@ const Grass = () => {
 
 		const mat = new RawShaderMaterial({
 			uniforms: {
-				lightDir:           { value: ld },
-				time:               { value: 0.0 },
-				map:                { value: bladeTexture },
-				heightMap:          { value: heightmapTexture },
-				detailNoise:        { value: detailTexture },
-				coverageOrigin:     { value: [coverageOrigin[0], coverageOrigin[1]] },
-				coverageSize:       { value: coverageSize },
-				terrainSize:        { value: terrainSize },
+				lightDir: { value: ld },
+				time: { value: 0.0 },
+				map: { value: bladeTexture },
+				heightMap: { value: heightmapTexture },
+				detailNoise: { value: detailTexture },
+				coverageOrigin: { value: [coverageOrigin[0], coverageOrigin[1]] },
+				coverageSize: { value: coverageSize },
+				terrainSize: { value: terrainSize },
 				terrainHeightScale: { value: terrainHeightScale },
-				camDir:             { value: [1.0, 0.0, 0.0] },
-				drawPos:            { value: [0.0, 0.0] },
-				fogColor:           { value: [...skyColorHorizon] },
-				fogDensity:         { value: fogDensity },
-				grassFogFar:        { value: PATCH_SIZE },
-				grassColor:         { value: [...grassColor] },
-				waterHeight:        { value: waterHeight },
-				grassHeight:        { value: grassHeight },
-				windIntensity:      { value: WIND_INTENSITY },
+				camDir: { value: [1.0, 0.0, 0.0] },
+				drawPos: { value: [0.0, 0.0] },
+				fogColor: { value: [...skyColorHorizon] },
+				fogDensity: { value: fogDensity },
+				grassFogFar: { value: PATCH_SIZE },
+				grassColor: { value: [...grassColor] },
+				waterHeight: { value: waterHeight },
+				windIntensity: { value: grassWindIntensity },
 			},
 			vertexShader: vertSrc,
 			fragmentShader: grassFrag,
@@ -177,12 +181,16 @@ const Grass = () => {
 		if (!material) return
 		const u = material.uniforms
 		u.waterHeight.value = waterHeight
-		u.grassHeight.value = grassHeight
+		u.windIntensity.value = grassWindIntensity
 		writeLightDir(sunDirection, u.lightDir.value)
-		u.grassColor.value[0] = grassColor[0]; u.grassColor.value[1] = grassColor[1]; u.grassColor.value[2] = grassColor[2]
-		u.fogColor.value[0] = skyColorHorizon[0]; u.fogColor.value[1] = skyColorHorizon[1]; u.fogColor.value[2] = skyColorHorizon[2]
+		u.grassColor.value[0] = grassColor[0]
+		u.grassColor.value[1] = grassColor[1]
+		u.grassColor.value[2] = grassColor[2]
+		u.fogColor.value[0] = skyColorHorizon[0]
+		u.fogColor.value[1] = skyColorHorizon[1]
+		u.fogColor.value[2] = skyColorHorizon[2]
 		u.fogDensity.value = 1.0 / (viewRange * rootSize)
-	}, [material, waterHeight, grassHeight, grassColor, sunDirection, skyColorHorizon, viewRange, rootSize])
+	}, [material, waterHeight, grassColor, grassWindIntensity, sunDirection, skyColorHorizon, viewRange, rootSize])
 
 	// Refs to track last-assigned terrain textures so we only update on change
 	const _prevHeightMap = useRef(null)
@@ -226,14 +234,7 @@ const Grass = () => {
 
 	if (!geometry || !material) return null
 
-	return (
-		<mesh
-			geometry={geometry}
-			material={material}
-			frustumCulled={false}
-			renderOrder={10}
-		/>
-	)
+	return <mesh geometry={geometry} material={material} frustumCulled={false} renderOrder={10} />
 }
 
 export default Grass
