@@ -80,8 +80,8 @@ const Camera = ({ speed = 150, sprintMultiplier = 2, enabled = true }) => {
 				camera.position.y = minHeight
 			}
 
-			// Prevent flying higher than 500 units above terrain
-			const maxHeight = terrainHeight + 500
+			// Prevent flying too high
+			const maxHeight = 10000
 			if (camera.position.y > maxHeight) {
 				camera.position.y = maxHeight
 			}
