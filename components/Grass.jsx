@@ -5,7 +5,6 @@ import {
 	InstancedBufferAttribute,
 	BufferAttribute,
 	RawShaderMaterial,
-	Sphere,
 	Vector3,
 	TextureLoader,
 	RepeatWrapping,
@@ -13,6 +12,7 @@ import {
 
 import { useTerrainContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
+import { useShallow } from 'zustand/react/shallow'
 import { BUFFER_SIZE } from '../config/terrain'
 import simplex from '../utils/simplex'
 
@@ -30,15 +30,16 @@ const BLADE_HEIGHT_MAX = 3.0
 const NUM_BLADES = 150000
 const PATCH_RADIUS = 100.0
 const WIND_INTENSITY = 1.5
+const PATCH_SIZE = PATCH_RADIUS * 2.0
 
 const nrand = () => Math.random() * 2.0 - 1.0
 
 // Halve the Y component so blades get more lateral contrast, then re-normalize.
-function computeLightDir(sunDirection) {
-	const ld = [...sunDirection]
-	ld[1] *= 0.5
-	const ll = Math.sqrt(ld[0] * ld[0] + ld[1] * ld[1] + ld[2] * ld[2])
-	return [ld[0] / ll, ld[1] / ll, ld[2] / ll]
+// Writes result into `out` in-place to avoid allocations.
+function writeLightDir(src, out) {
+	out[0] = src[0]; out[1] = src[1] * 0.5; out[2] = src[2]
+	const l = Math.hypot(out[0], out[1], out[2])
+	out[0] /= l; out[1] /= l; out[2] /= l
 }
 
 // ---------- buffer builders (straight port from terra) ----------
@@ -84,21 +85,27 @@ function initBladeVertexIndices(vindex) {
 // ---------- component ----------
 
 const Grass = () => {
-	const meshRef = useRef()
 	const terrain = useTerrainContext()
 
-	// Subscribe to store values that affect uniforms
-	const waterHeight = useTerrainStore((s) => s.waterHeight)
-	const grassHeight = useTerrainStore((s) => s.grassHeight)
-	const grassColor = useTerrainStore((s) => s.grassColor)
-	const sunDirection = useTerrainStore((s) => s.sunDirection)
-	const skyColorHorizon = useTerrainStore((s) => s.skyColorHorizon)
-	const viewRange = useTerrainStore((s) => s.viewRange)
-	const rootSize = useTerrainStore((s) => s.rootSize)
+	// Single subscription to avoid 7 separate re-renders when multiple values change
+	const { waterHeight, grassHeight, grassColor, sunDirection, skyColorHorizon, viewRange, rootSize } =
+		useTerrainStore(useShallow((s) => ({
+			waterHeight:     s.waterHeight,
+			grassHeight:     s.grassHeight,
+			grassColor:      s.grassColor,
+			sunDirection:    s.sunDirection,
+			skyColorHorizon: s.skyColorHorizon,
+			viewRange:       s.viewRange,
+			rootSize:        s.rootSize,
+		})))
 
 	// Grass blade texture (useLoader provides caching and Suspense integration)
 	const bladeTexture = useLoader(TextureLoader, '/assets/images/ground/grass_blade.jpg')
-	bladeTexture.wrapS = bladeTexture.wrapT = RepeatWrapping
+	useEffect(() => {
+		bladeTexture.wrapS = bladeTexture.wrapT = RepeatWrapping
+		bladeTexture.needsUpdate = true
+	}, [bladeTexture])
+
 
 	// Build instanced geometry + material when the heightmap becomes available
 	const { geometry, material } = useMemo(() => {
@@ -117,14 +124,12 @@ const Grass = () => {
 		initBladeVertexIndices(vindexBuf)
 
 		const geo = new InstancedBufferGeometry()
-		geo.boundingSphere = new Sphere(new Vector3(), PATCH_RADIUS * 10000.0)
 		geo.setAttribute('vindex', new BufferAttribute(vindexBuf, 1))
 		geo.setAttribute('shape', new InstancedBufferAttribute(shapeBuf, 4))
 		geo.setAttribute('offset', new InstancedBufferAttribute(offsetBuf, 4))
 		geo.setIndex(new BufferAttribute(indexBuf, 1))
 
 		// Prepare vertex shader defines
-		const PATCH_SIZE = PATCH_RADIUS * 2.0
 		const vertSrc = grassVert
 			.replace('%%BLADE_HEIGHT_TALL%%', (BLADE_HEIGHT_MAX * 1.5).toFixed(1))
 			.replace('%%BLADE_SEGS%%', BLADE_SEGS.toFixed(1))
@@ -132,10 +137,10 @@ const Grass = () => {
 			.replace('%%HEIGHTMAP_SIZE%%', BUFFER_SIZE.toFixed(1))
 
 		// Light direction (halve the Y component for more contrast on blades)
-		const ld = computeLightDir(sunDirection)
+		const ld = [0, 0, 0]
+		writeLightDir(sunDirection, ld)
 
 		const fogDensity = 1.0 / (viewRange * rootSize)
-		const grassFogFar = PATCH_RADIUS * 2.0
 
 		const mat = new RawShaderMaterial({
 			uniforms: {
@@ -152,7 +157,7 @@ const Grass = () => {
 				drawPos:            { value: [0.0, 0.0] },
 				fogColor:           { value: [...skyColorHorizon] },
 				fogDensity:         { value: fogDensity },
-				grassFogFar:        { value: grassFogFar },
+				grassFogFar:        { value: PATCH_SIZE },
 				grassColor:         { value: [...grassColor] },
 				waterHeight:        { value: waterHeight },
 				grassHeight:        { value: grassHeight },
@@ -167,17 +172,21 @@ const Grass = () => {
 		return { geometry: geo, material: mat }
 	}, [terrain.heightmapTexture])
 
-	// Keep uniforms in sync with store changes
+	// Keep uniforms in sync with store changes (mutate arrays in-place to avoid allocations)
 	useEffect(() => {
 		if (!material) return
 		const u = material.uniforms
 		u.waterHeight.value = waterHeight
 		u.grassHeight.value = grassHeight
-		u.lightDir.value = computeLightDir(sunDirection)
-		u.grassColor.value = [...grassColor]
-		u.fogColor.value = [...skyColorHorizon]
+		writeLightDir(sunDirection, u.lightDir.value)
+		u.grassColor.value[0] = grassColor[0]; u.grassColor.value[1] = grassColor[1]; u.grassColor.value[2] = grassColor[2]
+		u.fogColor.value[0] = skyColorHorizon[0]; u.fogColor.value[1] = skyColorHorizon[1]; u.fogColor.value[2] = skyColorHorizon[2]
 		u.fogDensity.value = 1.0 / (viewRange * rootSize)
 	}, [material, waterHeight, grassHeight, grassColor, sunDirection, skyColorHorizon, viewRange, rootSize])
+
+	// Refs to track last-assigned terrain textures so we only update on change
+	const _prevHeightMap = useRef(null)
+	const _prevDetailNoise = useRef(null)
 
 	// Per-frame uniform updates
 	const _dir = useMemo(() => new Vector3(), [])
@@ -197,8 +206,14 @@ const Grass = () => {
 		u.coverageOrigin.value[0] = terrain.coverageOrigin[0]
 		u.coverageOrigin.value[1] = terrain.coverageOrigin[1]
 		u.coverageSize.value = terrain.coverageSize
-		u.heightMap.value = terrain.heightmapTexture
-		u.detailNoise.value = terrain.detailTexture
+		if (terrain.heightmapTexture !== _prevHeightMap.current) {
+			u.heightMap.value = terrain.heightmapTexture
+			_prevHeightMap.current = terrain.heightmapTexture
+		}
+		if (terrain.detailTexture !== _prevDetailNoise.current) {
+			u.detailNoise.value = terrain.detailTexture
+			_prevDetailNoise.current = terrain.detailTexture
+		}
 	})
 
 	// Dispose
@@ -213,7 +228,6 @@ const Grass = () => {
 
 	return (
 		<mesh
-			ref={meshRef}
 			geometry={geometry}
 			material={material}
 			frustumCulled={false}
