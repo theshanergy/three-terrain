@@ -33,6 +33,14 @@ const WIND_INTENSITY = 1.5
 
 const nrand = () => Math.random() * 2.0 - 1.0
 
+// Halve the Y component so blades get more lateral contrast, then re-normalize.
+function computeLightDir(sunDirection) {
+	const ld = [...sunDirection]
+	ld[1] *= 0.5
+	const ll = Math.sqrt(ld[0] * ld[0] + ld[1] * ld[1] + ld[2] * ld[2])
+	return [ld[0] / ll, ld[1] / ll, ld[2] / ll]
+}
+
 // ---------- buffer builders (straight port from terra) ----------
 
 function initBladeIndices(id) {
@@ -127,10 +135,7 @@ const Grass = () => {
 			.replace('%%HEIGHTMAP_SIZE%%', BUFFER_SIZE.toFixed(1))
 
 		// Light direction (halve the Y component for more contrast on blades)
-		const ld = [...sunDirection]
-		ld[1] *= 0.5
-		const ll = Math.sqrt(ld[0] * ld[0] + ld[1] * ld[1] + ld[2] * ld[2])
-		ld[0] /= ll; ld[1] /= ll; ld[2] /= ll
+		const ld = computeLightDir(sunDirection)
 
 		const fogDensity = 1.0 / (viewRange * rootSize)
 		const grassFogFar = PATCH_RADIUS * 2.0
@@ -180,10 +185,7 @@ const Grass = () => {
 		const u = material.uniforms
 		u.waterHeight.value = waterHeight
 		u.grassHeight.value = grassHeight
-		const ld = [...sunDirection]
-		ld[1] *= 0.5
-		const ll = Math.sqrt(ld[0] * ld[0] + ld[1] * ld[1] + ld[2] * ld[2])
-		u.lightDir.value = [ld[0] / ll, ld[1] / ll, ld[2] / ll]
+		u.lightDir.value = computeLightDir(sunDirection)
 		u.grassColor.value = [...grassColor]
 		u.fogColor.value = [...skyColorHorizon]
 		u.fogDensity.value = 1.0 / (viewRange * rootSize)

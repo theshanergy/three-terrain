@@ -5,7 +5,7 @@ import { TextureLoader, RepeatWrapping, MeshStandardMaterial, Color, Vector3, Ma
 import useTerrainStore from '../store/terrainStore'
 import { getWaveUniforms } from '../utils/water/wavePhysics'
 import waterCommonVert from '../shaders/water/common.vert.glsl?raw'
-import waterCommonFrag from '../shaders/water/common.frag.glsl?raw'
+import waterCommonFrag from '../shaders/water/common.frag.glsl'
 import waterBeginVertex from '../shaders/water/begin_vertex.glsl?raw'
 import waterProjectVertex from '../shaders/water/project_vertex.glsl?raw'
 import waterWorldposVertex from '../shaders/water/worldpos_vertex.glsl?raw'

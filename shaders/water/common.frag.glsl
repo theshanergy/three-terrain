@@ -1,3 +1,5 @@
+#include "../atmosphere.glsl"
+
 uniform sampler2D mirrorSampler;
 uniform sampler2D normalSampler;
 uniform float time;
@@ -30,17 +32,4 @@ vec4 getNoise(vec2 uv) {
 	return noise * 0.5 - 1.0;
 }
 
-vec3 GetSkyColour(vec3 vRayDir, vec3 vSunDir, vec3 vSkyColor, vec3 vSkyHorizonColor, vec3 vSunColor) {
-	float elevation = max(0.0, vRayDir.y);
-	float skyBlend = pow(elevation, 0.5);
-	vec3 vSkyColour = mix(vSkyHorizonColor, vSkyColor, skyBlend);
 
-	float fSunDotV = max(0.0, dot(vSunDir, vRayDir));
-	float sunGlow = pow(fSunDotV, 8.0) * 0.3;
-	vSkyColour += vSunColor * sunGlow * (1.0 - elevation * 0.5);
-
-	float horizonHaze = pow(1.0 - elevation, 12.0) * 0.15;
-	vSkyColour = mix(vSkyColour, vec3(0.9, 0.92, 0.95), horizonHaze);
-
-	return vSkyColour;
-}

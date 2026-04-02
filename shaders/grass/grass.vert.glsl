@@ -52,6 +52,21 @@ vec2 rotate(float x, float y, vec2 r) {
 	return vec2(x * r.x - y * r.y, x * r.y + y * r.x);
 }
 
+// Central-difference normal — mirrors getTerrainNormal() in useTerrainMaterial.js.
+vec3 getTerrainNormal(vec2 samplePos) {
+	float texelSize = 1.0 / HEIGHTMAP_SIZE;
+	float worldStep = texelSize * coverageSize;
+	float hL = texture2D(heightMap, samplePos + vec2(-texelSize, 0.0)).r * terrainHeightScale;
+	float hR = texture2D(heightMap, samplePos + vec2( texelSize, 0.0)).r * terrainHeightScale;
+	float hD = texture2D(heightMap, samplePos + vec2(0.0, -texelSize)).r * terrainHeightScale;
+	float hU = texture2D(heightMap, samplePos + vec2(0.0,  texelSize)).r * terrainHeightScale;
+	return normalize(vec3(
+		-(hR - hL) / (2.0 * worldStep),
+		1.0,
+		-(hU - hD) / (2.0 * worldStep)
+	));
+}
+
 void main() {
 	float vi = mod(vindex, BLADE_VERTS);
 	float di = floor(vi / 2.0);
@@ -140,17 +155,7 @@ void main() {
 	float breakup = texture2D(detailNoise, detailUV).x;
 
 	// Slope via heightmap-derived normal (matches terrain material's getTerrainNormal)
-	float texelSize = 1.0 / HEIGHTMAP_SIZE;
-	float worldStep = texelSize * coverageSize;
-	float hL = texture2D(heightMap, samplePos + vec2(-texelSize, 0.0)).r * terrainHeightScale;
-	float hR = texture2D(heightMap, samplePos + vec2( texelSize, 0.0)).r * terrainHeightScale;
-	float hD = texture2D(heightMap, samplePos + vec2(0.0, -texelSize)).r * terrainHeightScale;
-	float hU = texture2D(heightMap, samplePos + vec2(0.0,  texelSize)).r * terrainHeightScale;
-	vec3 surfNormal = normalize(vec3(
-		-(hR - hL) / (2.0 * worldStep),
-		1.0,
-		-(hU - hD) / (2.0 * worldStep)
-	));
+	vec3 surfNormal = getTerrainNormal(samplePos);
 	float slopeAmount = 1.0 - surfNormal.y;
 
 	// grassAmount: sand→grass transition (matches terrain material)
