@@ -34,13 +34,17 @@ uniform float u_heightGain;
 uniform float u_waterHeight;
 uniform float u_grassHeight;
 
+// Coverage uniforms — define which world region this heightmap covers
+uniform vec2 u_coverageOrigin;
+uniform float u_coverageSize;
+uniform float u_terrainSize;
+
 #define BUFFER_SIZE iResolution.xy
 
 COMMON_CODE
 
 // --- Phacelle noise for erosion patterns ---
-// period: integer noise-cell period for seamless tiling (pass same value used to scale p).
-vec4 PhacelleNoise(in vec2 p, vec2 normDir, float freq, float offset, float normalization, float period) {
+vec4 PhacelleNoise(in vec2 p, vec2 normDir, float freq, float offset, float normalization) {
     vec2 sideDir = normDir.yx * vec2(-1.0, 1.0) * freq * TAU;
     offset *= TAU;
     vec2 pInt = floor(p);
@@ -51,7 +55,7 @@ vec4 PhacelleNoise(in vec2 p, vec2 normDir, float freq, float offset, float norm
         for (int j = -1; j <= 2; j++) {
             vec2 gridOffset = vec2(i, j);
             vec2 gridPoint = pInt + gridOffset;
-            vec2 randomOffset = hash(mod(gridPoint, vec2(period))) * 0.5;
+            vec2 randomOffset = hash(gridPoint) * 0.5;
             vec2 vectorFromCellPoint = pFrac - gridOffset - randomOffset;
             float sqrDist = dot(vectorFromCellPoint, vectorFromCellPoint);
             float weight = exp(-sqrDist * 2.0);
@@ -99,9 +103,7 @@ vec4 ErosionFilter(
     strength *= scale;
     fadeTarget = clamp(fadeTarget, -1.0, 1.0);
     vec3 inputHeightAndSlope = heightAndSlope;
-    // Snap erosion frequency to nearest integer so noise tiles exactly at UV boundaries.
-    // Non-integer frequencies cause seams; rounding changes scale by <5% which is imperceptible.
-    float freq = floor(1.0 / (scale * cellScale) + 0.5);
+    float freq = 1.0 / (scale * cellScale);
     float slopeLength = max(length(heightAndSlope.yz), 1e-10);
     float magnitude = 0.0;
     float roundingMult = 1.0;
@@ -112,7 +114,7 @@ vec4 ErosionFilter(
     vec2 gullySlope = mix(heightAndSlope.yz, heightAndSlope.yz / slopeLength * assumedSlope.x, assumedSlope.y);
 
     for (int i = 0; i < octaves; i++) {
-        vec4 phacelle = PhacelleNoise(p * freq, safe_normalize(gullySlope), cellScale, 0.25, normalization, freq);
+        vec4 phacelle = PhacelleNoise(p * freq, safe_normalize(gullySlope), cellScale, 0.25, normalization);
         phacelle.zw *= -freq;
         float sloping = abs(phacelle.y);
         gullySlope += sign(phacelle.y) * phacelle.zw * strength * gullyWeight;
@@ -128,7 +130,7 @@ vec4 ErosionFilter(
         float newRidgeMapMask = ease_out(sloping * onset.w);
         ridgeMapCombiMask = ridgeMapCombiMask * newRidgeMapMask;
         strength *= gain;
-        freq = floor(freq * lacunarity + 0.5); // keep snapped to integer each octave
+        freq *= lacunarity;
         roundingMult *= rounding.w;
     }
 
@@ -139,15 +141,12 @@ vec4 ErosionFilter(
 }
 
 // --- Fractal noise for base terrain height ---
-// Uses noised_tiled per octave: period = round(nf) ensures the noise grid aligns with
-// UV [0,1] boundaries, making the heightmap seamlessly tileable for infinite terrain.
 vec3 FractalNoise(vec2 p, float freq, int octaves, float lacunarity, float gain) {
     vec3 n = vec3(0.0);
     float nf = freq;
     float na = 1.0;
     for (int i = 0; i < octaves; i++) {
-        float nf_int = floor(nf + 0.5); // round to nearest integer
-        n += noised_tiled(p * nf_int, nf_int) * na * vec3(1.0, nf_int, nf_int);
+        n += noised(p * nf) * na * vec3(1.0, nf, nf);
         na *= gain;
         nf *= lacunarity;
     }
@@ -196,7 +195,7 @@ vec4 Heightmap(vec2 p) {
         vec2 deriv = n.yz + h.yz;
         float normalY = 1.0 / sqrt(1.0 + dot(deriv, deriv));
         float treesAmount = GetTreesAmount(eroded, normalY, h.x / h.w + 0.5, ridgeMap, u_waterHeight, u_grassHeight);
-        trees = (1.0 - pow(noised_tiled((p + 0.5) * 200.0, 200.0).x * 0.5 + 0.5, 2.0) - 1.0 + 1.0 * treesAmount) * 1.5;
+        trees = (1.0 - pow(noised((p + 0.5) * 200.0).x * 0.5 + 0.5, 2.0) - 1.0 + 1.0 * treesAmount) * 1.5;
         if (trees > 0.0) {
             eroded += trees / 300.0;
         }
@@ -217,5 +216,8 @@ void main() {
         discard;
     }
     vec2 uv = fragCoord / BUFFER_SIZE;
-    gl_FragColor = Heightmap(uv);
+    // Map texel to world-space, then normalize by terrain size for noise evaluation
+    vec2 worldPos = u_coverageOrigin + uv * u_coverageSize;
+    vec2 p = worldPos / u_terrainSize;
+    gl_FragColor = Heightmap(p);
 }

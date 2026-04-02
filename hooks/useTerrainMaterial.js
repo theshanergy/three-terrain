@@ -1,7 +1,8 @@
 import { useMemo, useEffect, useRef } from 'react'
-import { MeshStandardMaterial } from 'three'
+import { MeshStandardMaterial, Vector2 } from 'three'
 import { useShallow } from 'zustand/react/shallow'
 import useTerrainStore from '../store/terrainStore'
+import { BUFFER_SIZE } from '../config/terrain'
 
 const selectMaterialParams = (state) => ({
 	waterHeight: state.waterHeight,
@@ -24,8 +25,10 @@ const selectMaterialParams = (state) => ({
  *
  * @param {THREE.Texture} heightmapTexture - GPU erosion heightmap (RGBA float)
  * @param {THREE.Texture} detailTexture - Detail noise texture
+ * @param {number[]} coverageOrigin - [x, z] world origin of heightmap coverage
+ * @param {number} coverageSize - World size of heightmap coverage
  */
-const useTerrainMaterial = (heightmapTexture, detailTexture) => {
+const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, coverageSize) => {
 	const matParams = useTerrainStore(useShallow(selectMaterialParams))
 	const shaderRef = useRef(null)
 	const matParamsRef = useRef(matParams)
@@ -55,6 +58,9 @@ const useTerrainMaterial = (heightmapTexture, detailTexture) => {
 			shader.uniforms.uGrassColor2 = { value: p.grassColor2 }
 			shader.uniforms.uSandColor = { value: p.sandColor }
 			shader.uniforms.uSnowColor = { value: p.snowColor }
+			// Coverage uniforms for non-tiling heightmap lookup
+			shader.uniforms.uCoverageOrigin = { value: new Vector2(coverageOrigin[0], coverageOrigin[1]) }
+			shader.uniforms.uCoverageSize = { value: coverageSize }
 			// Vertex shader: pass world position
 			shader.vertexShader = shader.vertexShader.replace(
 				'#include <common>',
@@ -86,10 +92,12 @@ const useTerrainMaterial = (heightmapTexture, detailTexture) => {
 				uniform vec3 uGrassColor2;
 				uniform vec3 uSandColor;
 				uniform vec3 uSnowColor;
+				uniform vec2 uCoverageOrigin;
+				uniform float uCoverageSize;
 				// Derive surface normal from the heightmap — continuous across LOD tile boundaries.
 				vec3 getTerrainNormal(vec2 hmUV) {
-					const float texelSize = 1.0 / 1024.0;
-					float worldStep = texelSize * uTerrainSize;
+					float texelSize = 1.0 / ${BUFFER_SIZE}.0;
+					float worldStep = texelSize * uCoverageSize;
 					float hL = texture2D(uHeightmap, hmUV + vec2(-texelSize, 0.0)).r * uTerrainHeightScale;
 					float hR = texture2D(uHeightmap, hmUV + vec2( texelSize, 0.0)).r * uTerrainHeightScale;
 					float hD = texture2D(uHeightmap, hmUV + vec2(0.0, -texelSize)).r * uTerrainHeightScale;
@@ -108,8 +116,11 @@ const useTerrainMaterial = (heightmapTexture, detailTexture) => {
 				'#include <map_fragment>',
 				`#include <map_fragment>
 				{
-					// Compute terrain UV from world position (fract to tile across roots)
-					vec2 terrainUV = fract(vWorldPos.xz / uTerrainSize + 0.5);
+					// Compute terrain UV from world position relative to coverage window
+					vec2 terrainUV = clamp((vWorldPos.xz - uCoverageOrigin) / uCoverageSize, 0.0, 1.0);
+
+					// Detail noise uses tiling UV (imperceptible repeat at terrainSize)
+					vec2 detailUV = fract(vWorldPos.xz / uTerrainSize + 0.5);
 
 					// Sample erosion data from heightmap texture
 					// R = height, G = erosion occlusion, B = ridgemap, A = trees
@@ -120,7 +131,7 @@ const useTerrainMaterial = (heightmapTexture, detailTexture) => {
 					float occlusion = clamp(erosionOcclusion + 0.5, 0.0, 1.0);
 
 					// Sample detail noise for surface breakup
-					float breakup = texture2D(uDetailNoise, terrainUV).x;
+					float breakup = texture2D(uDetailNoise, detailUV).x;
 
 					// Normalized height for threshold comparisons
 					float normalizedHeight = vWorldPos.y / uTerrainHeightScale;
@@ -178,7 +189,7 @@ const useTerrainMaterial = (heightmapTexture, detailTexture) => {
 			shader.fragmentShader = shader.fragmentShader.replace(
 				'#include <normal_fragment_maps>',
 				`{
-					vec2 hmUV = fract(vWorldPos.xz / uTerrainSize + 0.5);
+					vec2 hmUV = clamp((vWorldPos.xz - uCoverageOrigin) / uCoverageSize, 0.0, 1.0);
 					normal = normalize((viewMatrix * vec4(getTerrainNormal(hmUV), 0.0)).xyz);
 				}`
 			)
@@ -227,7 +238,7 @@ const useTerrainMaterial = (heightmapTexture, detailTexture) => {
 		return mat
 	}, [heightmapTexture, detailTexture])
 
-	// Update only uniform values when material params change — no shader recompilation needed
+	// Update only uniform values when material params or coverage change — no shader recompilation needed
 	useEffect(() => {
 		const shader = shaderRef.current
 		if (!shader) return
@@ -242,7 +253,9 @@ const useTerrainMaterial = (heightmapTexture, detailTexture) => {
 		shader.uniforms.uGrassColor2.value = matParams.grassColor2
 		shader.uniforms.uSandColor.value = matParams.sandColor
 		shader.uniforms.uSnowColor.value = matParams.snowColor
-	}, [matParams])
+		shader.uniforms.uCoverageOrigin.value.set(coverageOrigin[0], coverageOrigin[1])
+		shader.uniforms.uCoverageSize.value = coverageSize
+	}, [matParams, coverageOrigin, coverageSize])
 
 	useEffect(() => {
 		const currentMaterial = material

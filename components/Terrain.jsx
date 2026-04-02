@@ -13,13 +13,13 @@ import TerrainTile from './TerrainTile'
  * As the camera moves, root chunks are created/removed around it (viewRange).
  * Each root is a QuadtreeNode that subdivides based on camera distance (lodSplitFactor).
  * Materials are created once and shared across all TerrainTile instances.
- * Heights tile seamlessly by using modulo UV sampling (see useErosionCompute).
+ * Heights are non-repeating and deterministic via a sliding coverage window (see useErosionCompute).
  */
 const Terrain = () => {
 	const terrain = useTerrainContext()
-	const { heightmapTexture, detailTexture } = terrain
+	const { heightmapTexture, detailTexture, coverageOrigin, coverageSize } = terrain
 
-	const terrainMaterial = useTerrainMaterial(heightmapTexture, detailTexture)
+	const terrainMaterial = useTerrainMaterial(heightmapTexture, detailTexture, coverageOrigin, coverageSize)
 	const waterMaterial = useWaterMaterial()
 
 	const [leafTiles, setLeafTiles] = useState([])

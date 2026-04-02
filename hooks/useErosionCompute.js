@@ -1,5 +1,5 @@
-import { useMemo, useEffect, useState, useCallback } from 'react'
-import { useThree } from '@react-three/fiber'
+import { useMemo, useEffect, useState, useCallback, useRef } from 'react'
+import { useThree, useFrame } from '@react-three/fiber'
 import { useShallow } from 'zustand/react/shallow'
 import {
 	WebGLRenderTarget,
@@ -11,16 +11,17 @@ import {
 	FloatType,
 	LinearFilter,
 	RepeatWrapping,
+	ClampToEdgeWrapping,
 	RGBAFormat,
 	Vector3,
+	Vector2,
 } from 'three'
 
 import useTerrainStore from '../store/terrainStore'
+import { BUFFER_SIZE } from '../config/terrain'
 import commonGlsl from '../shaders/erosion/common.glsl?raw'
 import heightmapFrag from '../shaders/erosion/heightmap.frag.glsl?raw'
 import detailFrag from '../shaders/erosion/detail.frag.glsl?raw'
-
-const BUFFER_SIZE = 1024
 const quadVert = `void main() { gl_Position = vec4(position, 1.0); }`
 
 function buildShader(source) {
@@ -62,23 +63,57 @@ const selectErosionParams = (state) => ({
  * GPU erosion compute hook.
  * Renders erosion heightmap and detail noise to render targets,
  * then reads back the heightmap to CPU for terrain queries.
+ *
+ * The heightmap covers a sliding coverage window centered on the camera,
+ * producing non-repeating, deterministic terrain at any world position.
  */
 const useErosionCompute = () => {
 	const gl = useThree((state) => state.gl)
+	const camera = useThree((state) => state.camera)
 	const params = useTerrainStore(useShallow(selectErosionParams))
 	const terrainSize = useTerrainStore((state) => state.terrainSize)
-	const terrainHeightScale = useTerrainStore((state) => state.terrainHeightScale)
+	const rootSize = useTerrainStore((state) => state.rootSize)
+	const viewRange = useTerrainStore((state) => state.viewRange)
 
 	const [computeVersion, setComputeVersion] = useState(0)
-	const cpuDataRef = { current: null }
 
 	// Stable ref for CPU data (survives across renders)
 	const [cpuDataHolder] = useState(() => ({ data: null }))
-	cpuDataRef.current = cpuDataHolder
+
+	// Coverage window: origin + size define the world region the heightmap covers
+	const coverageSize = rootSize * (2 * viewRange + 1)
+	const snapGrid = rootSize
+
+	// Compute initial coverage origin from camera position
+	const [coverageOrigin, setCoverageOrigin] = useState(() => {
+		const halfCoverage = coverageSize / 2
+		return [
+			Math.floor((camera.position.x - halfCoverage) / snapGrid) * snapGrid,
+			Math.floor((camera.position.z - halfCoverage) / snapGrid) * snapGrid,
+		]
+	})
+
+	// Track coverage shifts from camera movement
+	useFrame(() => {
+		const halfCoverage = coverageSize / 2
+		const newOriginX = Math.floor((camera.position.x - halfCoverage) / snapGrid) * snapGrid
+		const newOriginZ = Math.floor((camera.position.z - halfCoverage) / snapGrid) * snapGrid
+		if (newOriginX !== coverageOrigin[0] || newOriginZ !== coverageOrigin[1]) {
+			setCoverageOrigin([newOriginX, newOriginZ])
+		}
+	})
 
 	// Create GPU infrastructure (once)
 	const infra = useMemo(() => {
-		const rtOptions = {
+		const heightmapRtOptions = {
+			minFilter: LinearFilter,
+			magFilter: LinearFilter,
+			wrapS: ClampToEdgeWrapping,
+			wrapT: ClampToEdgeWrapping,
+			format: RGBAFormat,
+			type: FloatType,
+		}
+		const detailRtOptions = {
 			minFilter: LinearFilter,
 			magFilter: LinearFilter,
 			wrapS: RepeatWrapping,
@@ -86,8 +121,8 @@ const useErosionCompute = () => {
 			format: RGBAFormat,
 			type: FloatType,
 		}
-		const rtA = new WebGLRenderTarget(BUFFER_SIZE, BUFFER_SIZE, rtOptions)
-		const rtB = new WebGLRenderTarget(BUFFER_SIZE, BUFFER_SIZE, rtOptions)
+		const rtA = new WebGLRenderTarget(BUFFER_SIZE, BUFFER_SIZE, heightmapRtOptions)
+		const rtB = new WebGLRenderTarget(BUFFER_SIZE, BUFFER_SIZE, detailRtOptions)
 		const iResolution = new Vector3(BUFFER_SIZE, BUFFER_SIZE, 1)
 
 		const heightmapMaterial = new ShaderMaterial({
@@ -123,6 +158,10 @@ const useErosionCompute = () => {
 				u_heightGain: { value: 0.1 },
 				u_waterHeight: { value: 0.36 },
 				u_grassHeight: { value: 0.465 },
+				// Coverage uniforms
+				u_coverageOrigin: { value: new Vector2(0, 0) },
+				u_coverageSize: { value: 1.0 },
+				u_terrainSize: { value: 4096.0 },
 			},
 			depthTest: false,
 			depthWrite: false,
@@ -147,9 +186,21 @@ const useErosionCompute = () => {
 		return { rtA, rtB, heightmapMaterial, detailMaterial, scene, camera, mesh }
 	}, [])
 
-	// Compute heightmap when erosion params change
+	// Render detail noise once (static, tiling — imperceptible repeat at terrainSize)
+	const detailRendered = useRef(false)
 	useEffect(() => {
-		const { rtA, rtB, heightmapMaterial, detailMaterial, scene, camera, mesh } = infra
+		if (detailRendered.current) return
+		const { rtB, detailMaterial, scene, camera, mesh } = infra
+		mesh.material = detailMaterial
+		gl.setRenderTarget(rtB)
+		gl.render(scene, camera)
+		gl.setRenderTarget(null)
+		detailRendered.current = true
+	}, [gl, infra])
+
+	// Compute heightmap when erosion params or coverage change
+	useEffect(() => {
+		const { rtA, heightmapMaterial, scene, camera, mesh } = infra
 		const u = heightmapMaterial.uniforms
 
 		// Sync all erosion uniforms
@@ -182,12 +233,12 @@ const useErosionCompute = () => {
 		u.u_waterHeight.value = params.waterHeight
 		u.u_grassHeight.value = params.grassHeight
 
-		// Render detail noise (Buffer B) - static per resolution
-		mesh.material = detailMaterial
-		gl.setRenderTarget(rtB)
-		gl.render(scene, camera)
+		// Set coverage uniforms
+		u.u_coverageOrigin.value.set(coverageOrigin[0], coverageOrigin[1])
+		u.u_coverageSize.value = coverageSize
+		u.u_terrainSize.value = terrainSize
 
-		// Render erosion heightmap (Buffer A)
+		// Render erosion heightmap
 		mesh.material = heightmapMaterial
 		gl.setRenderTarget(rtA)
 		gl.render(scene, camera)
@@ -202,7 +253,7 @@ const useErosionCompute = () => {
 
 		// Signal that new data is available
 		setComputeVersion((v) => v + 1)
-	}, [params, gl, infra, cpuDataHolder])
+	}, [params, coverageOrigin, coverageSize, terrainSize, gl, infra, cpuDataHolder])
 
 	// CPU height sampling with bilinear interpolation
 	const sampleHeight = useCallback(
@@ -210,9 +261,9 @@ const useErosionCompute = () => {
 			const data = cpuDataHolder.data
 			if (!data) return 0
 
-			// Map world coords to tiling UV [0, 1] using modulo so terrain repeats
-			const u = (((worldX / terrainSize + 0.5) % 1) + 1) % 1
-			const v = (((worldZ / terrainSize + 0.5) % 1) + 1) % 1
+			// Map world coords to coverage UV, clamped to [0, 1]
+			const u = Math.max(0, Math.min(1, (worldX - coverageOrigin[0]) / coverageSize))
+			const v = Math.max(0, Math.min(1, (worldZ - coverageOrigin[1]) / coverageSize))
 
 			// Map to pixel coordinates
 			const px = u * (BUFFER_SIZE - 1)
@@ -234,7 +285,7 @@ const useErosionCompute = () => {
 
 			return h00 * (1 - fx) * (1 - fy) + h10 * fx * (1 - fy) + h01 * (1 - fx) * fy + h11 * fx * fy
 		},
-		[terrainSize, cpuDataHolder]
+		[coverageOrigin, coverageSize, cpuDataHolder]
 	)
 
 	return {
@@ -243,6 +294,8 @@ const useErosionCompute = () => {
 		sampleHeight,
 		computeVersion,
 		bufferSize: BUFFER_SIZE,
+		coverageOrigin,
+		coverageSize,
 	}
 }
 

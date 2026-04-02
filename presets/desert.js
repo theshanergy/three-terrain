@@ -3,8 +3,6 @@
  * Smooth rolling dunes with moderate erosion, warm sandy palette.
  */
 
-import { createGrassMesh } from '../utils/vegetation/grassMesh'
-
 export const desertPreset = {
 	name: 'Desert',
 	description: 'Arid canyon terrain with wind-carved features and sandy valleys.',
@@ -52,21 +50,6 @@ export const desertPreset = {
 	grassColor2: [0.5, 0.45, 0.25],
 	sandColor: [0.85, 0.75, 0.55],
 	snowColor: [1.0, 0.98, 0.95],
-
-	// Vegetation - sparse
-	vegetation: [
-		{
-			name: 'grass',
-			meshFactory: createGrassMesh,
-			distance: { min: 1, max: 100 },
-			scale: { min: 1.0, max: 1.2 },
-			slope: { min: 0.0, max: 0.3 },
-			height: { min: 140, max: 200 },
-			density: 5000,
-			maxLod: 1,
-			collider: null,
-		},
-	],
 }
 
 export default desertPreset
