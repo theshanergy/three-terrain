@@ -19,6 +19,9 @@ export function TerrainProvider({ children }) {
 	// GPU erosion compute - produces heightmap texture + CPU readback data
 	const { sampleHeight, heightmapTexture, detailTexture, computeVersion, paramsVersion, bufferSize, coverageOrigin, coverageSize } = useErosionCompute()
 
+	// Stable ref for imperative access (useFrame, physics)
+	const terrainRef = useRef(null)
+
 	// Create terrain API when compute data changes
 	const terrain = useMemo(() => {
 		const getHeight = (x, z) => sampleHeight(x, z) * terrainHeightScale
@@ -52,22 +55,13 @@ export function TerrainProvider({ children }) {
 			coverageSize,
 			computeVersion,
 			paramsVersion,
+			ref: terrainRef,
 		}
 	}, [computeVersion, paramsVersion, sampleHeight, terrainSize, terrainHeightScale, waterHeight, heightmapTexture, detailTexture, bufferSize, coverageOrigin, coverageSize])
 
-	// Stable ref for imperative access (useFrame, physics)
-	const terrainRef = useRef(terrain)
 	terrainRef.current = terrain
 
-	const value = useMemo(
-		() => ({
-			...terrain,
-			ref: terrainRef,
-		}),
-		[terrain]
-	)
-
-	return <TerrainContext.Provider value={value}>{children}</TerrainContext.Provider>
+	return <TerrainContext.Provider value={terrain}>{children}</TerrainContext.Provider>
 }
 
 export function useTerrainContext() {

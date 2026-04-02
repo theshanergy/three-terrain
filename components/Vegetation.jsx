@@ -3,6 +3,7 @@ import { InstancedMesh, Matrix4 } from 'three'
 
 import useVegetation from '../hooks/useVegetation'
 import { useTerrainContext } from '../context/TerrainContext'
+import useTerrainStore from '../store/terrainStore'
 import { generateVegetationForType } from '../utils/terrain/vegetationGeneration'
 
 /**
@@ -33,6 +34,7 @@ const Vegetation = memo(({ node }) => {
 	// Get data from store and hooks
 	const vegetationModels = useVegetation()
 	const terrain = useTerrainContext()
+	const minTileSize = useTerrainStore((s) => s.minTileSize)
 
 	// Generate vegetation instances for this tile
 	const vegetationInstances = useMemo(() => {
@@ -65,7 +67,7 @@ const Vegetation = memo(({ node }) => {
 			}
 
 			// Generate vegetation matrices for this type
-			const vegetationMatrices = generateVegetationForType(node, terrain, actualLod, vegetationType.config, typeIndex)
+			const vegetationMatrices = generateVegetationForType(node, terrain, actualLod, vegetationType.config, typeIndex, minTileSize)
 
 			if (vegetationMatrices.length === 0) {
 				return

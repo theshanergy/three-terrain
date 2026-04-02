@@ -87,6 +87,15 @@ const Grass = () => {
 	const meshRef = useRef()
 	const terrain = useTerrainContext()
 
+	// Subscribe to store values that affect uniforms
+	const waterHeight = useTerrainStore((s) => s.waterHeight)
+	const grassHeight = useTerrainStore((s) => s.grassHeight)
+	const grassColor = useTerrainStore((s) => s.grassColor)
+	const sunDirection = useTerrainStore((s) => s.sunDirection)
+	const skyColorHorizon = useTerrainStore((s) => s.skyColorHorizon)
+	const viewRange = useTerrainStore((s) => s.viewRange)
+	const rootSize = useTerrainStore((s) => s.rootSize)
+
 	// Grass blade texture (loaded once)
 	const bladeTexture = useMemo(() => {
 		const tex = new TextureLoader().load('/assets/images/ground/grass_blade.jpg')
@@ -96,17 +105,8 @@ const Grass = () => {
 
 	// Build instanced geometry + material when the heightmap becomes available
 	const { geometry, material } = useMemo(() => {
-		const { heightmapTexture, detailTexture, coverageOrigin, coverageSize, terrainHeightScale } = terrain
+		const { heightmapTexture, detailTexture, coverageOrigin, coverageSize, terrainHeightScale, terrainSize } = terrain
 		if (!heightmapTexture) return {}
-
-		const waterHeight = useTerrainStore.getState().waterHeight
-		const grassHeight = useTerrainStore.getState().grassHeight
-		const grassColor = useTerrainStore.getState().grassColor
-		const sunDirection = useTerrainStore.getState().sunDirection
-		const skyColorHorizon = useTerrainStore.getState().skyColorHorizon
-		const viewRange = useTerrainStore.getState().viewRange
-		const rootSize = useTerrainStore.getState().rootSize
-		const terrainSize = useTerrainStore.getState().terrainSize
 
 		// Buffers
 		const indexBuf = new Uint16Array(BLADE_INDICES)
@@ -169,15 +169,6 @@ const Grass = () => {
 
 		return { geometry: geo, material: mat }
 	}, [terrain.heightmapTexture])
-
-	// Subscribe to store values that affect uniforms
-	const waterHeight = useTerrainStore((s) => s.waterHeight)
-	const grassHeight = useTerrainStore((s) => s.grassHeight)
-	const grassColor = useTerrainStore((s) => s.grassColor)
-	const sunDirection = useTerrainStore((s) => s.sunDirection)
-	const skyColorHorizon = useTerrainStore((s) => s.skyColorHorizon)
-	const viewRange = useTerrainStore((s) => s.viewRange)
-	const rootSize = useTerrainStore((s) => s.rootSize)
 
 	// Keep uniforms in sync with store changes
 	useEffect(() => {

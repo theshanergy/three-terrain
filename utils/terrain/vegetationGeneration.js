@@ -1,6 +1,5 @@
 import { Object3D, Matrix4 } from 'three'
 import { createSeededRandom, hashCoords } from '../seededRandom'
-import useTerrainStore from '../../store/terrainStore'
 
 /**
  * Vegetation Generation Utilities
@@ -140,12 +139,9 @@ const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTil
  * @param {number} typeIndex - Index of this vegetation type (used for seeding)
  * @returns {Array} Array of vegetation matrices
  */
-export const generateVegetationForType = (node, terrain, lodLevel, vegetationTypeConfig, typeIndex) => {
+export const generateVegetationForType = (node, terrain, lodLevel, vegetationTypeConfig, typeIndex, minTileSize) => {
 	const { centerX, centerZ, size } = node
 	const matrices = []
-
-	// Get minTileSize from store
-	const { minTileSize } = useTerrainStore.getState()
 
 	const slopeEps = terrain.terrainSize / 512
 	resetMatrixPool()

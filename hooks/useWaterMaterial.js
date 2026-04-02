@@ -45,9 +45,9 @@ const useWaterMaterial = () => {
 
 	// Create reflection render target and related objects
 	const reflectionRefs = useRef({
-		renderTarget: null,
-		mirrorCamera: null,
-		textureMatrix: null,
+		renderTarget: new WebGLRenderTarget(1024, 1024),
+		mirrorCamera: new PerspectiveCamera(),
+		textureMatrix: new Matrix4(),
 		// Scratch vectors for reflection calculation
 		mirrorWorldPosition: new Vector3(0, waterLevel, 0),
 		cameraWorldPosition: new Vector3(),
@@ -65,15 +65,6 @@ const useWaterMaterial = () => {
 		// Reusable objects
 		clearColor: new Color(),
 	})
-
-	// Initialize reflection objects
-	useMemo(() => {
-		const refs = reflectionRefs.current
-		// Start with a reasonable size, will be resized to match screen
-		refs.renderTarget = new WebGLRenderTarget(1024, 1024)
-		refs.mirrorCamera = new PerspectiveCamera()
-		refs.textureMatrix = new Matrix4()
-	}, [])
 
 	// Create shared water material - only recreate when water-specific config changes
 	// Environment colors (sun, sky) are updated in useFrame to avoid unnecessary material recreation
