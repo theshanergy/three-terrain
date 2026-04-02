@@ -7,6 +7,7 @@ import { QuadtreeNode, getEdgeStitchInfo, edgeStitchEqual } from '../utils/terra
 import useTerrainMaterial from '../hooks/useTerrainMaterial'
 import useWaterMaterial from '../hooks/useWaterMaterial'
 import TerrainTile from './TerrainTile'
+import Vegetation from './Vegetation'
 
 /**
  * Terrain - Camera-driven infinite LOD terrain using a grid of quadtree roots.
@@ -126,6 +127,7 @@ const Terrain = () => {
 					waterMaterial={waterMaterial}
 				/>
 			))}
+			<Vegetation leafTiles={leafTiles} />
 		</group>
 	)
 }

@@ -132,19 +132,25 @@ const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTil
  * collects vegetation from each cell. This ensures positions are
  * stable regardless of tile LOD.
  *
+ * Returns a Float32Array of flattened 4×4 matrices (16 floats per instance)
+ * suitable for caching and direct use with InstancedMesh.setMatrixAt.
+ *
  * @param {Object} node - Quadtree node (tile) with centerX, centerZ, size
  * @param {Object} terrain - Terrain query functions from context
- * @param {number} lodLevel - LOD level (unused, kept for API compatibility)
  * @param {Object} vegetationTypeConfig - Configuration for this vegetation type
  * @param {number} typeIndex - Index of this vegetation type (used for seeding)
- * @returns {Array} Array of vegetation matrices
+ * @param {number} minTileSize - Minimum tile size in world units
+ * @param {number} [densityMultiplier=1] - Global density scale factor
+ * @returns {Float32Array} Flattened matrix data (n * 16 floats)
  */
-export const generateVegetationForType = (node, terrain, lodLevel, vegetationTypeConfig, typeIndex, minTileSize) => {
+export const generateVegetationForType = (node, terrain, vegetationTypeConfig, typeIndex, minTileSize, densityMultiplier = 1) => {
 	const { centerX, centerZ, size } = node
-	const matrices = []
 
 	const slopeEps = terrain.terrainSize / 512
 	resetMatrixPool()
+
+	// Apply density multiplier to the config without mutating the original
+	const effectiveConfig = densityMultiplier === 1 ? vegetationTypeConfig : { ...vegetationTypeConfig, density: vegetationTypeConfig.density * densityMultiplier }
 
 	// Calculate tile bounds
 	const halfSize = size / 2
@@ -154,22 +160,24 @@ export const generateVegetationForType = (node, terrain, lodLevel, vegetationTyp
 	// Calculate how many cells this tile contains
 	const cellsPerSide = Math.round(size / minTileSize)
 
-	// Iterate over all cells in this tile
+	// Collect matrices from all cells
+	const matrices = []
 	for (let cx = 0; cx < cellsPerSide; cx++) {
 		for (let cz = 0; cz < cellsPerSide; cz++) {
-			// Calculate cell center (aligned to minTileSize grid)
 			const cellX = minX + (cx + 0.5) * minTileSize
 			const cellZ = minZ + (cz + 0.5) * minTileSize
-
-			// Generate vegetation for this cell and add to matrices
-			const cellMatrices = generateCellVegetation(cellX, cellZ, terrain, vegetationTypeConfig, typeIndex, minTileSize, slopeEps)
-
-			// Concat arrays more efficiently than spread operator
+			const cellMatrices = generateCellVegetation(cellX, cellZ, terrain, effectiveConfig, typeIndex, minTileSize, slopeEps)
 			for (let i = 0; i < cellMatrices.length; i++) {
 				matrices.push(cellMatrices[i])
 			}
 		}
 	}
 
-	return matrices
+	// Serialize to Float32Array so the result is self-contained and cache-safe
+	// (the matrix pool used internally will be reused on the next call)
+	const result = new Float32Array(matrices.length * 16)
+	for (let i = 0; i < matrices.length; i++) {
+		result.set(matrices[i].elements, i * 16)
+	}
+	return result
 }

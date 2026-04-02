@@ -3,7 +3,6 @@ import { useMemo, useEffect, useRef, memo } from 'react'
 import useTerrainStore from '../store/terrainStore'
 import useTerrainGeometry from '../hooks/useTerrainGeometry'
 import { edgeStitchEqual } from '../utils/terrain/quadtree'
-import Vegetation from './Vegetation'
 
 const getDefaultEdgeStitchInfo = (tileResolution) => ({
 	north: { needsStitch: false, neighborStep: 32 / tileResolution },
@@ -70,13 +69,10 @@ const TerrainTile = memo(({ node, edgeStitchInfo, terrainMaterial, waterMaterial
 	useGeometryDisposal(waterGeometryRef, waterGeometry)
 
 	return (
-		<>
-			<group position={position}>
-				{terrainMaterial && <mesh geometry={terrainGeometry} material={terrainMaterial} receiveShadow />}
-				{waterMaterial && waterGeometry && <mesh geometry={waterGeometry} material={waterMaterial} />}
-			</group>
-			<Vegetation node={node} />
-		</>
+		<group position={position}>
+			{terrainMaterial && <mesh geometry={terrainGeometry} material={terrainMaterial} receiveShadow />}
+			{waterMaterial && waterGeometry && <mesh geometry={waterGeometry} material={waterMaterial} />}
+		</group>
 	)
 }, arePropsEqual)
 
