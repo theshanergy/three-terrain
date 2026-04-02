@@ -1,4 +1,4 @@
-import { Vector3, Object3D } from 'three'
+import { Object3D, Matrix4 } from 'three'
 import { createSeededRandom, hashCoords } from '../seededRandom'
 import useTerrainStore from '../../store/terrainStore'
 
@@ -12,9 +12,23 @@ import useTerrainStore from '../../store/terrainStore'
  * Larger tiles simply collect vegetation from all the cells they contain.
  */
 
-// Pre-allocated scratch objects for matrix generation
+// Pre-allocated scratch object for matrix generation
 const _scratchDummy = new Object3D()
-const _normalScratch = new Vector3()
+
+// Pre-allocated matrix pool to avoid per-instance Matrix4.clone() allocations
+let _matrixPool = []
+let _matrixPoolIndex = 0
+
+function resetMatrixPool() {
+	_matrixPoolIndex = 0
+}
+
+function acquireMatrix() {
+	if (_matrixPoolIndex >= _matrixPool.length) {
+		_matrixPool.push(new Matrix4())
+	}
+	return _matrixPool[_matrixPoolIndex++]
+}
 
 /**
  * Generate vegetation for a single minimum-size cell.
@@ -27,13 +41,12 @@ const _normalScratch = new Vector3()
  * @param {number} typeIndex - Vegetation type index for seeding
  * @returns {Array} Array of matrices for this cell
  */
-const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTileSize) => {
-	const { getHeight, getNormal } = terrain
+const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTileSize, slopeEps) => {
+	const { sampleHeight, terrainHeightScale } = terrain
 	const { scale, slope, height, density } = config
 
 	const dummy = _scratchDummy
 	const matrices = []
-	let matricesCount = 0
 
 	// Cell bounds
 	const halfCell = minTileSize / 2
@@ -49,6 +62,10 @@ const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTil
 	// Convert slope range to normal Y threshold
 	const slopeMinNormalY = 1 - slope.max
 	const slopeMaxNormalY = 1 - slope.min
+
+	// Pre-compute scaled inverse for normal calculation:
+	// folds terrainHeightScale into the constant so slope samples skip the per-sample multiply
+	const scaledInv2Eps = terrainHeightScale / (2 * slopeEps)
 
 	// Calculate expected count for this cell
 	// density = items per square kilometer (1,000,000 sq m)
@@ -80,29 +97,30 @@ const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTil
 		const vegX = minX + random() * minTileSize
 		const vegZ = minZ + random() * minTileSize
 
-		// Height check
-		const vegY = getHeight(vegX, vegZ)
+		const vegY = sampleHeight(vegX, vegZ) * terrainHeightScale
 		if (vegY < height.min || vegY > height.max) continue
 
-		// Slope check
-		const normal = getNormal(vegX, vegZ, _normalScratch)
-		if (normal.y < slopeMinNormalY || normal.y > slopeMaxNormalY) continue
+		// Slope check (inlined to avoid getNormal overhead)
+		const hL = sampleHeight(vegX - slopeEps, vegZ)
+		const hR = sampleHeight(vegX + slopeEps, vegZ)
+		const hD = sampleHeight(vegX, vegZ - slopeEps)
+		const hU = sampleHeight(vegX, vegZ + slopeEps)
+		const nx = -(hR - hL) * scaledInv2Eps
+		const nz = -(hU - hD) * scaledInv2Eps
+		const normalY = 1 / Math.sqrt(nx * nx + 1 + nz * nz)
+		if (normalY < slopeMinNormalY || normalY > slopeMaxNormalY) continue
 
 		// Random scale and rotation
 		const vegScale = scale.min + random() * (scale.max - scale.min)
 		const rotY = random() * Math.PI * 2
 
-		// Build matrix
 		dummy.position.set(vegX, vegY, vegZ)
 		dummy.rotation.set(0, rotY, 0)
 		dummy.scale.setScalar(vegScale)
 		dummy.updateMatrix()
-		matrices[matricesCount++] = dummy.matrix.clone()
-	}
-
-	// Trim array to actual count if needed
-	if (matricesCount < matrices.length) {
-		matrices.length = matricesCount
+		const mat = acquireMatrix()
+		mat.copy(dummy.matrix)
+		matrices.push(mat)
 	}
 
 	return matrices
@@ -129,6 +147,9 @@ export const generateVegetationForType = (node, terrain, lodLevel, vegetationTyp
 	// Get minTileSize from store
 	const { minTileSize } = useTerrainStore.getState()
 
+	const slopeEps = terrain.terrainSize / 512
+	resetMatrixPool()
+
 	// Calculate tile bounds
 	const halfSize = size / 2
 	const minX = centerX - halfSize
@@ -145,7 +166,7 @@ export const generateVegetationForType = (node, terrain, lodLevel, vegetationTyp
 			const cellZ = minZ + (cz + 0.5) * minTileSize
 
 			// Generate vegetation for this cell and add to matrices
-			const cellMatrices = generateCellVegetation(cellX, cellZ, terrain, vegetationTypeConfig, typeIndex, minTileSize)
+			const cellMatrices = generateCellVegetation(cellX, cellZ, terrain, vegetationTypeConfig, typeIndex, minTileSize, slopeEps)
 
 			// Concat arrays more efficiently than spread operator
 			for (let i = 0; i < cellMatrices.length; i++) {

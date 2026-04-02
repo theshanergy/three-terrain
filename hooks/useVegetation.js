@@ -4,10 +4,7 @@ import { useGLTF } from '@react-three/drei'
 
 import useTerrainStore from '../store/terrainStore'
 
-// Deep equality check for vegetation array - compares by JSON stringification
-// This ensures we only re-render when vegetation configuration actually changes
 const selectVegetation = (state) => state.vegetation
-const vegetationEqual = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
 /**
  * useVegetation Hook
@@ -23,9 +20,7 @@ const vegetationEqual = (a, b) => JSON.stringify(a) === JSON.stringify(b)
  * @returns {Array|null} Array of vegetation type models, or null if not loaded
  */
 const useVegetation = () => {
-	// Get vegetation config from store
-	// Use deep equality comparison to prevent re-renders when array contents are identical
-	const VEGETATION_TYPES = useTerrainStore(selectVegetation, vegetationEqual)
+	const VEGETATION_TYPES = useTerrainStore(selectVegetation)
 
 	// Extract unique GLTF models
 	const UNIQUE_MODELS = useMemo(() => {
@@ -94,11 +89,12 @@ const useVegetation = () => {
 							return
 						}
 
-						// Clone geometry to avoid modifying the original
-						const geometry = child.geometry.clone()
-
 						// Check if spherical normals are enabled for this LOD
 						const useSphericalNormals = type.sphericalNormals?.[lodKey]
+
+						// Only clone geometry when we need to modify normals;
+						// otherwise share the GLTF's geometry directly (InstancedMesh won't mutate it)
+						const geometry = useSphericalNormals ? child.geometry.clone() : child.geometry
 
 						if (useSphericalNormals) {
 							// Compute spherical-ish normals from billboard UV
@@ -165,10 +161,14 @@ const useVegetation = () => {
 				}
 			})
 
+			const lodKeys = Object.keys(lods).map(Number)
+			const maxAvailableLod = lodKeys.length > 0 ? Math.max(...lodKeys) : -1
+
 			return {
 				name: type.name,
 				config: type,
 				lods,
+				maxAvailableLod,
 			}
 		}).filter(Boolean)
 

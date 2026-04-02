@@ -45,17 +45,10 @@ const Vegetation = memo(({ node }) => {
 
 		// Generate instances for each vegetation type
 		vegetationModels.forEach((vegetationType, typeIndex) => {
-			// Get available LOD levels for this vegetation type (sorted ascending)
-			const availableLods = Object.keys(vegetationType.lods)
-				.map(Number)
-				.sort((a, b) => a - b)
-
-			// Determine which LOD to use
+			const { maxAvailableLod } = vegetationType
 			let actualLod = node.lod
 
 			if (!vegetationType.lods[actualLod]) {
-				const maxAvailableLod = availableLods[availableLods.length - 1]
-
 				if (node.lod > maxAvailableLod) {
 					actualLod = maxAvailableLod
 				} else {
