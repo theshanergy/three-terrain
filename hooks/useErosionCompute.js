@@ -77,10 +77,9 @@ const useErosionCompute = () => {
 
 	const [computeVersion, setComputeVersion] = useState(0)
 
-	// Stable ref for CPU data (survives across renders).
-	// Stores origin + size alongside pixels so sampleHeight always maps
-	// world coordinates against the matching heightmap data.
-	const [cpuDataHolder] = useState(() => ({ data: null, origin: null, size: 1 }))
+	// Mutable ref for CPU data — stores origin + size alongside pixels
+	// so sampleHeight always maps world coords against the matching buffer.
+	const cpuDataRef = useRef({ data: null, origin: null, size: 1 })
 
 	// Coverage window: origin + size define the world region the heightmap covers
 	const coverageSize = rootSize * (2 * viewRange + 1)
@@ -251,20 +250,18 @@ const useErosionCompute = () => {
 		// CPU readback for terrain height queries (camera collision, vegetation, geometry)
 		const pixels = new Float32Array(BUFFER_SIZE * BUFFER_SIZE * 4)
 		gl.readRenderTargetPixels(rtA, 0, 0, BUFFER_SIZE, BUFFER_SIZE, pixels)
-		cpuDataHolder.data = pixels
-		cpuDataHolder.origin = [coverageOrigin[0], coverageOrigin[1]]
-		cpuDataHolder.size = coverageSize
+		cpuDataRef.current = { data: pixels, origin: [coverageOrigin[0], coverageOrigin[1]], size: coverageSize }
 
 		// Signal that new data is available
 		setComputeVersion((v) => v + 1)
-	}, [params, coverageOrigin, coverageSize, terrainSize, gl, infra, cpuDataHolder])
+	}, [params, coverageOrigin, coverageSize, terrainSize, gl, infra])
 
 	// CPU height sampling with bilinear interpolation.
 	// Reads origin/size from cpuDataHolder (set in the same effect as the pixel data)
 	// so the UV mapping always matches the current buffer contents.
 	const sampleHeight = useCallback(
 		(worldX, worldZ) => {
-			const { data, origin, size } = cpuDataHolder
+			const { data, origin, size } = cpuDataRef.current
 			if (!data || !origin) return 0
 
 			// Map world coords to coverage UV, clamped to [0, 1]
@@ -291,7 +288,7 @@ const useErosionCompute = () => {
 
 			return h00 * (1 - fx) * (1 - fy) + h10 * fx * (1 - fy) + h01 * (1 - fx) * fy + h11 * fx * fy
 		},
-		[cpuDataHolder]
+		[] // eslint-disable-line react-hooks/exhaustive-deps
 	)
 
 	return {
