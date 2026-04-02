@@ -1,5 +1,5 @@
 import { useRef, useMemo, useEffect } from 'react'
-import { useFrame } from '@react-three/fiber'
+import { useFrame, useLoader } from '@react-three/fiber'
 import {
 	InstancedBufferGeometry,
 	InstancedBufferAttribute,
@@ -96,12 +96,9 @@ const Grass = () => {
 	const viewRange = useTerrainStore((s) => s.viewRange)
 	const rootSize = useTerrainStore((s) => s.rootSize)
 
-	// Grass blade texture (loaded once)
-	const bladeTexture = useMemo(() => {
-		const tex = new TextureLoader().load('/assets/images/ground/grass_blade.jpg')
-		tex.wrapS = tex.wrapT = RepeatWrapping
-		return tex
-	}, [])
+	// Grass blade texture (useLoader provides caching and Suspense integration)
+	const bladeTexture = useLoader(TextureLoader, '/assets/images/ground/grass_blade.jpg')
+	bladeTexture.wrapS = bladeTexture.wrapT = RepeatWrapping
 
 	// Build instanced geometry + material when the heightmap becomes available
 	const { geometry, material } = useMemo(() => {
