@@ -28,7 +28,7 @@ const useVegetation = () => {
 	// Use deep equality comparison to prevent re-renders when array contents are identical
 	const VEGETATION_TYPES = useTerrainStore(selectVegetation, vegetationEqual)
 
-	// Extract unique GLTF models (filter out meshFactory-based vegetation)
+	// Extract unique GLTF models
 	const UNIQUE_MODELS = useMemo(() => {
 		const models = new Set()
 		VEGETATION_TYPES.forEach((type) => {
@@ -55,37 +55,6 @@ const useVegetation = () => {
 		// Process each vegetation type
 		const vegetationModels = VEGETATION_TYPES.map((type) => {
 			const lods = {}
-
-			// Handle meshFactory-based vegetation (e.g., procedural grass)
-			if (type.meshFactory) {
-				// Call the factory function to get geometry and material
-				const { geometry, material } = type.meshFactory()
-
-				if (!geometry || !material) {
-					console.warn(`[useVegetation] meshFactory for ${type.name} did not return geometry/material`)
-					return null
-				}
-
-				// Use the same mesh for all LOD levels (can be optimized later)
-				const meshData = [
-					{
-						geometry,
-						material,
-						transform: new Matrix4(), // Identity matrix
-					},
-				]
-
-				// Populate all LOD levels with the same mesh
-				for (let i = 0; i <= 3; i++) {
-					lods[i] = meshData
-				}
-
-				return {
-					name: type.name,
-					config: type,
-					lods,
-				}
-			}
 
 			// Handle GLTF model-based vegetation
 			const gltf = modelMap.get(type.model)

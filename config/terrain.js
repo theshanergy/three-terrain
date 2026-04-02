@@ -2,8 +2,6 @@
 // Both the render target size and the GLSL texelSize constant must use this value.
 export const BUFFER_SIZE = 1024
 
-import { createGrassMesh } from '../utils/vegetation/grassMesh'
-
 export const TERRAIN_DEFAULTS = {
 	// Environment
 	sunDirection: [0.545, 0.365, 0.4],

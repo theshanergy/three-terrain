@@ -4,25 +4,12 @@
  * This is the default preset - matches the reference erosion shader defaults.
  */
 
-import { createGrassMesh } from '../utils/vegetation/grassMesh'
-
 export const mountainPreset = {
 	name: 'Mountain',
 	description: 'Rugged alpine terrain with deep erosion gullies and snow-capped peaks.',
 
-	// Vegetation (overrides EROSION_BASE — different height range and full pine tree set)
+	// Vegetation
 	vegetation: [
-		{
-			name: 'grass',
-			meshFactory: () => createGrassMesh({ colorHex: '#3f4722' }),
-			distance: { min: 1, max: 100 },
-			scale: { min: 1.0, max: 1.2 },
-			slope: { min: 0.0, max: 0.3 },
-			height: { min: 1500, max: 1910 },
-			density: 100000,
-			maxLod: 1,
-			collider: null,
-		},
 		{
 			name: 'pine_large',
 			model: '/assets/models/environment/pine_trees.glb',
