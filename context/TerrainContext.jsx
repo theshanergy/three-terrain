@@ -6,6 +6,7 @@ import { Vector3 } from 'three'
 
 import useTerrainStore from '../store/terrainStore'
 import useErosionCompute from '../hooks/useErosionCompute'
+import { SLOPE_EPS_DIVISOR } from '../config/terrain'
 
 const TerrainContext = createContext(null)
 
@@ -28,7 +29,7 @@ export function TerrainProvider({ children }) {
 
 		const getNormal = (x, z, target) => {
 			const result = target || _normalScratch
-			const eps = terrainSize / 512
+			const eps = terrainSize / SLOPE_EPS_DIVISOR
 			const hL = sampleHeight(x - eps, z) * terrainHeightScale
 			const hR = sampleHeight(x + eps, z) * terrainHeightScale
 			const hD = sampleHeight(x, z - eps) * terrainHeightScale

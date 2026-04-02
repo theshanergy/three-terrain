@@ -6,8 +6,19 @@ import { useTerrainContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
 import { generateVegetationForType } from '../utils/terrain/vegetationGeneration'
 
-const _tempMatrix = new Matrix4()
-const _composedMatrix = new Matrix4()
+/**
+ * Returns the LOD index to use for a given quadtree node and vegetation type,
+ * or -1 if this type should not render at the node's LOD level.
+ * Clamps to the artist-configured maxLod cap (if set), then scans upward
+ * to skip any LOD slots that have no loaded mesh data.
+ */
+function resolveVegetationLod(nodeLod, vt) {
+	const { lods, maxAvailableLod, definition } = vt
+	const cap = definition.maxLod !== undefined ? Math.min(definition.maxLod, maxAvailableLod) : maxAvailableLod
+	let lod = Math.min(nodeLod, cap)
+	while (lod <= cap && !lods[lod]) lod++
+	return lod <= cap ? lod : -1
+}
 
 /**
  * VegetationInstances - Builds global instanced meshes for all visible vegetation tiles.
@@ -15,23 +26,27 @@ const _composedMatrix = new Matrix4()
 const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensity }) => {
 	const vegetationModels = useVegetation()
 
-	if (!vegetationModels || !leafTiles.length) return null
-
 	// Cache: nodeKey → Array<{ lod, matrixData: Float32Array } | null> (indexed by typeIndex)
 	const tileCache = useRef(new Map())
+	const prevInvalidKey = useRef(null)
+	const prevVegetationModels = useRef(null)
 
-	// Track the last invalidation state — if any of these change, all cached placements must regenerate
-	const lastInvalidKey = useRef(null)
-	const lastVegetationModels = useRef(null)
+	// When placement-affecting params or models change, wipe all cached tile matrices.
+	// This ref mutation during render is intentional: it is purely local cache state
+	// with no external side effects, and must be visible to the instances memo below.
+	const invalidKey = `${terrain.paramsVersion}-${vegetationDensity}-${minTileSize}`
+	if (invalidKey !== prevInvalidKey.current || vegetationModels !== prevVegetationModels.current) {
+		tileCache.current.clear()
+		prevInvalidKey.current = invalidKey
+		prevVegetationModels.current = vegetationModels
+	}
 
 	const instances = useMemo(() => {
-		// A single string key encodes all numeric/scalar cache invalidation triggers
-		const invalidKey = `${terrain.paramsVersion}-${vegetationDensity}-${minTileSize}`
-		if (invalidKey !== lastInvalidKey.current || vegetationModels !== lastVegetationModels.current) {
-			tileCache.current.clear()
-			lastInvalidKey.current = invalidKey
-			lastVegetationModels.current = vegetationModels
-		}
+		if (!vegetationModels || !leafTiles.length) return []
+
+		// Scratch matrices scoped to this memo call (runs only when deps change, not per-frame)
+		const tempMatrix = new Matrix4()
+		const composedMatrix = new Matrix4()
 
 		// Remove stale tiles from cache
 		const currentKeys = new Set(leafTiles.map((t) => t.node.key))
@@ -44,32 +59,24 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 			if (tileCache.current.has(node.key)) continue
 
 			const typeResults = vegetationModels.map((vt, typeIndex) => {
-				const { maxAvailableLod } = vt
-				let actualLod = node.lod
-
-				if (!vt.lods[actualLod]) {
-					actualLod = node.lod > maxAvailableLod ? maxAvailableLod : -1
-				}
+				const actualLod = resolveVegetationLod(node.lod, vt)
 				if (actualLod < 0) return null
-				if (vt.config.maxLod !== undefined && actualLod > vt.config.maxLod) return null
-				if (!vt.lods[actualLod]?.length) return null
 
-				const matrixData = generateVegetationForType(node, terrain, vt.config, typeIndex, minTileSize, vegetationDensity)
+				const matrixData = generateVegetationForType(node, terrain, vt.definition, typeIndex, minTileSize, vegetationDensity)
 				return matrixData.length > 0 ? { lod: actualLod, matrixData } : null
 			})
 
 			tileCache.current.set(node.key, typeResults)
 		}
 
-		// Aggregate cached matrices into buckets: "typeIndex-lod-meshIndex" → { meshData, totalCount, sources[] }
+		// Aggregate cached matrices into buckets: "typeIndex-lod-meshIndex" → { meshData, sources[] }
 		const buckets = new Map()
 
 		for (const typeResults of tileCache.current.values()) {
 			typeResults.forEach((result, typeIndex) => {
 				if (!result) return
 				const { lod, matrixData } = result
-				const vt = vegetationModels[typeIndex]
-				const lodMeshes = vt.lods[lod]
+				const lodMeshes = vegetationModels[typeIndex].lods[lod]
 				if (!lodMeshes) return
 
 				lodMeshes.forEach((meshData, meshIndex) => {
@@ -101,9 +108,9 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 			for (const matrixData of sources) {
 				const count = matrixData.length / 16
 				for (let i = 0; i < count; i++) {
-					_tempMatrix.fromArray(matrixData, i * 16)
-					_composedMatrix.multiplyMatrices(_tempMatrix, meshData.transform)
-					mesh.setMatrixAt(idx++, _composedMatrix)
+					tempMatrix.fromArray(matrixData, i * 16)
+					composedMatrix.multiplyMatrices(tempMatrix, meshData.transform)
+					mesh.setMatrixAt(idx++, composedMatrix)
 				}
 			}
 			mesh.instanceMatrix.needsUpdate = true
@@ -120,6 +127,8 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 			instances.forEach(({ mesh }) => mesh.dispose())
 		}
 	}, [instances])
+
+	if (!instances.length) return null
 
 	return (
 		<>

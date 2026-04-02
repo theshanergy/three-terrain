@@ -1,5 +1,6 @@
 import { Object3D, Matrix4 } from 'three'
 import { createSeededRandom, hashCoords } from '../seededRandom'
+import { SLOPE_EPS_DIVISOR } from '../../config/terrain'
 
 /**
  * Vegetation Generation Utilities
@@ -15,10 +16,15 @@ import { createSeededRandom, hashCoords } from '../seededRandom'
 const _scratchDummy = new Object3D()
 
 // Pre-allocated matrix pool to avoid per-instance Matrix4.clone() allocations
+const MATRIX_POOL_SOFT_CAP = 4096
 let _matrixPool = []
 let _matrixPoolIndex = 0
 
 function resetMatrixPool() {
+	// Trim pool back to the soft cap if it grew during a peak-load frame
+	if (_matrixPool.length > MATRIX_POOL_SOFT_CAP) {
+		_matrixPool.length = MATRIX_POOL_SOFT_CAP
+	}
 	_matrixPoolIndex = 0
 }
 
@@ -38,13 +44,13 @@ function acquireMatrix() {
  * @param {Object} terrain - Terrain query functions from context
  * @param {Object} config - Vegetation type config
  * @param {number} typeIndex - Vegetation type index for seeding
+ * @param {number} densityMultiplier - Global density scale factor
  * @returns {Array} Array of matrices for this cell
  */
-const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTileSize, slopeEps) => {
+const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTileSize, slopeEps, densityMultiplier) => {
 	const { sampleHeight, terrainHeightScale } = terrain
 	const { scale, slope, height, density } = config
 
-	const dummy = _scratchDummy
 	const matrices = []
 
 	// Cell bounds
@@ -70,16 +76,16 @@ const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTil
 	// density = items per square kilometer (1,000,000 sq m)
 	// Each cell is 32m × 32m = 1,024 sq m
 	const cellArea = minTileSize * minTileSize
-	const expectedCount = (density || 1.0) * (cellArea / 1000000)
+	const expectedCount = (density || 1.0) * densityMultiplier * (cellArea / 1000000)
 
 	// Add natural variation (±20%)
 	const targetCount = expectedCount * (0.8 + random() * 0.4)
 
-	// Use Poisson sampling to determine actual count
-	// This handles fractional expectedCount values properly
+	// Stochastic rounding: pick floor or ceil with probability equal to the fractional part,
+	// so the expected count is preserved even for fractional values.
 	let count = Math.floor(targetCount)
 	if (random() < targetCount - count) {
-		count++ // Probabilistically round up
+		count++
 	}
 
 	// Skip if no vegetation for this cell
@@ -113,12 +119,12 @@ const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTil
 		const vegScale = scale.min + random() * (scale.max - scale.min)
 		const rotY = random() * Math.PI * 2
 
-		dummy.position.set(vegX, vegY, vegZ)
-		dummy.rotation.set(0, rotY, 0)
-		dummy.scale.setScalar(vegScale)
-		dummy.updateMatrix()
+		_scratchDummy.position.set(vegX, vegY, vegZ)
+		_scratchDummy.rotation.set(0, rotY, 0)
+		_scratchDummy.scale.setScalar(vegScale)
+		_scratchDummy.updateMatrix()
 		const mat = acquireMatrix()
-		mat.copy(dummy.matrix)
+		mat.copy(_scratchDummy.matrix)
 		matrices.push(mat)
 	}
 
@@ -146,11 +152,8 @@ const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTil
 export const generateVegetationForType = (node, terrain, vegetationTypeConfig, typeIndex, minTileSize, densityMultiplier = 1) => {
 	const { centerX, centerZ, size } = node
 
-	const slopeEps = terrain.terrainSize / 512
+	const slopeEps = terrain.terrainSize / SLOPE_EPS_DIVISOR
 	resetMatrixPool()
-
-	// Apply density multiplier to the config without mutating the original
-	const effectiveConfig = densityMultiplier === 1 ? vegetationTypeConfig : { ...vegetationTypeConfig, density: vegetationTypeConfig.density * densityMultiplier }
 
 	// Calculate tile bounds
 	const halfSize = size / 2
@@ -166,7 +169,7 @@ export const generateVegetationForType = (node, terrain, vegetationTypeConfig, t
 		for (let cz = 0; cz < cellsPerSide; cz++) {
 			const cellX = minX + (cx + 0.5) * minTileSize
 			const cellZ = minZ + (cz + 0.5) * minTileSize
-			const cellMatrices = generateCellVegetation(cellX, cellZ, terrain, effectiveConfig, typeIndex, minTileSize, slopeEps)
+			const cellMatrices = generateCellVegetation(cellX, cellZ, terrain, vegetationTypeConfig, typeIndex, minTileSize, slopeEps, densityMultiplier)
 			for (let i = 0; i < cellMatrices.length; i++) {
 				matrices.push(cellMatrices[i])
 			}

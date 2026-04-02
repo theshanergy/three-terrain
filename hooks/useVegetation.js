@@ -13,41 +13,41 @@ const selectVegetation = (state) => state.vegetation
  * Each unique GLTF model is loaded only once and shared across all vegetation types that use it.
  * Returns an array of vegetation type objects, each containing:
  * - name: The vegetation type name
- * - config: The original vegetation config
+ * - definition: The original vegetation type definition
  * - lods: Object with LOD levels 0-3, each containing an array of mesh data
  *   (geometry and material pairs) that can be used for instanced rendering.
  *
  * @returns {Array|null} Array of vegetation type models, or null if not loaded
  */
 const useVegetation = () => {
-	const VEGETATION_TYPES = useTerrainStore(selectVegetation)
+	const vegetationTypes = useTerrainStore(selectVegetation)
 
 	// Extract unique GLTF models
-	const UNIQUE_MODELS = useMemo(() => {
+	const uniqueModels = useMemo(() => {
 		const models = new Set()
-		VEGETATION_TYPES.forEach((type) => {
+		vegetationTypes.forEach((type) => {
 			if (type.model && typeof type.model === 'string') {
 				models.add(type.model)
 			}
 		})
 		return Array.from(models)
-	}, [VEGETATION_TYPES])
+	}, [vegetationTypes])
 
 	// Load all unique GLTF models in a single call — drei's array form is natively supported
-	const gltfs = useGLTF(UNIQUE_MODELS)
+	const gltfs = useGLTF(uniqueModels)
 
 	return useMemo(() => {
 		// Check if all GLTF models are loaded
-		if (UNIQUE_MODELS.length > 0 && gltfs.some((gltf) => !gltf || !gltf.scene)) return null
+		if (uniqueModels.length > 0 && gltfs.some((gltf) => !gltf || !gltf.scene)) return null
 
 		// Create a map of model path to GLTF for quick lookup
 		const modelMap = new Map()
-		UNIQUE_MODELS.forEach((modelPath, index) => {
+		uniqueModels.forEach((modelPath, index) => {
 			modelMap.set(modelPath, gltfs[index])
 		})
 
 		// Process each vegetation type
-		const vegetationModels = VEGETATION_TYPES.map((type) => {
+		return vegetationTypes.map((type) => {
 			const lods = {}
 
 			// Handle GLTF model-based vegetation
@@ -84,11 +84,6 @@ const useVegetation = () => {
 				const meshes = []
 				vegetation.traverse((child) => {
 					if (child.isMesh) {
-						// If a specific mesh name is configured, filter by it
-						if (type.mesh && child.name !== type.mesh) {
-							return
-						}
-
 						// Check if spherical normals are enabled for this LOD
 						const useSphericalNormals = type.sphericalNormals?.[lodKey]
 
@@ -145,7 +140,7 @@ const useVegetation = () => {
 						}
 
 						meshes.push({
-							geometry: geometry,
+							geometry,
 							material: mat,
 							transform: meshTransform,
 						})
@@ -166,14 +161,12 @@ const useVegetation = () => {
 
 			return {
 				name: type.name,
-				config: type,
+				definition: type,
 				lods,
 				maxAvailableLod,
 			}
 		}).filter(Boolean)
-
-		return vegetationModels
-	}, [gltfs, VEGETATION_TYPES])
+	}, [gltfs, vegetationTypes])
 }
 
 export default useVegetation
