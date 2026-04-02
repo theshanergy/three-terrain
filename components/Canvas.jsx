@@ -1,4 +1,4 @@
-import { Suspense } from 'react'
+import { Suspense, lazy } from 'react'
 import { Canvas } from '@react-three/fiber'
 import { PerformanceMonitor } from '@react-three/drei'
 
@@ -9,7 +9,7 @@ import Camera from './Camera'
 import Loader from './Loader'
 
 // Dev-only performance monitor - completely excluded from production bundle
-const PerfMonitor = import.meta.env.DEV ? (await import('./PerformanceMonitor')).default : () => null
+const PerfMonitor = import.meta.env.DEV ? lazy(() => import('./PerformanceMonitor')) : null
 
 // Canvas component
 const ThreeCanvas = () => {
@@ -22,7 +22,11 @@ const ThreeCanvas = () => {
 
 			<Canvas shadows={{ enabled: !performanceDegraded }} dpr={performanceDegraded ? 1 : [1, 1.5]} className='pointer-events-auto'>
 				<PerformanceMonitor onDecline={() => setPerformanceDegraded(true)} />
-				<PerfMonitor />
+				{import.meta.env.DEV && (
+					<Suspense fallback={null}>
+						<PerfMonitor />
+					</Suspense>
+				)}
 
 				<TerrainProvider>
 					<Camera />
