@@ -1,6 +1,7 @@
 import { useControls, folder } from 'leva'
-import useTerrainStore, { normalizeDirection } from '../store/terrainStore'
+import useTerrainStore from '../store/terrainStore'
 import { DEFAULT_BIOME, getBiomePresetList } from '../config/biomes'
+import { normalizeDirection } from '../utils/math'
 
 const CONTROLS_CONFIG = {
 	Erosion: {

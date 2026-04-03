@@ -5,8 +5,6 @@ import { biomes, DEFAULT_BIOME, getBiomePresetList } from '../config/biomes'
 import { getGrassVegetation } from '../utils/terrain/layerUtils'
 import { normalizeDirection } from '../utils/math'
 
-export { normalizeDirection, getBiomePresetList }
-
 // Extract grass vegetation props from terrainLayers into flat store values.
 // This avoids mutating terrainLayers (which would recompile shaders) when
 // the user tweaks grass color or wind in the GUI.
