@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { TERRAIN_DEFAULTS } from '../config/terrain'
+import { TERRAIN_DEFAULTS, getGrassVegetation } from '../config/terrain'
 import { biomes } from '../config/biomes'
 
 export const normalizeDirection = (arr) => {
@@ -11,6 +11,18 @@ export function getBiomePresetList() {
 	return Object.entries(biomes).map(([id, b]) => ({ id, name: b.name }))
 }
 
+// Extract grass vegetation props from terrainLayers into flat store values.
+// This avoids mutating terrainLayers (which would recompile shaders) when
+// the user tweaks grass color or wind in the GUI.
+function extractGrassProps(layers) {
+	const gv = getGrassVegetation(layers)
+	return {
+		grassColor: gv?.color ?? [0.39, 0.54, 0.23],
+		grassWindIntensity: gv?.windIntensity ?? 1.5,
+		grassEnabled: gv !== null,
+	}
+}
+
 // Strip non-state keys (name, description) from merged biome defaults
 const { name: _, description: __, ...defaults } = { ...TERRAIN_DEFAULTS, ...biomes.mountain }
 
@@ -18,6 +30,8 @@ const useTerrainStore = create((set, get) => ({
 	// All terrain parameter defaults
 	...defaults,
 	sunDirection: normalizeDirection(defaults.sunDirection),
+	// Grass props extracted from terrainLayers for live editing
+	...extractGrassProps(defaults.terrainLayers),
 
 	// Generic setter for any store key (used by GUI controls)
 	setValue: (key, value) => set({ [key]: value }),
@@ -41,6 +55,8 @@ const useTerrainStore = create((set, get) => ({
 		const { name, description, sunDirection, ...rest } = { ...TERRAIN_DEFAULTS, ...preset }
 		const updates = { ...rest }
 		if (sunDirection !== undefined) updates.sunDirection = normalizeDirection(sunDirection)
+		// Extract grass props from the incoming terrainLayers
+		Object.assign(updates, extractGrassProps(updates.terrainLayers))
 		set(updates)
 	},
 

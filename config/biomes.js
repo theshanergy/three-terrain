@@ -1,56 +1,68 @@
 // All biome presets consolidated into a single module.
 // Each preset only specifies values that differ from TERRAIN_DEFAULTS.
 
+import { TERRAIN_DEFAULTS } from './terrain'
+
+// Helper: clone default terrainLayers, injecting vegetation into a named layer.
+function withLayerVegetation(overrides) {
+	return TERRAIN_DEFAULTS.terrainLayers.map((layer) => {
+		const veg = overrides[layer.name]
+		return veg ? { ...layer, vegetation: veg } : layer
+	})
+}
+
 export const biomes = {
 	mountain: {
 		name: 'Mountain',
 		description: 'Rugged alpine terrain with deep erosion gullies and snow-capped peaks.',
-		vegetation: [
-			{
-				name: 'pine_large',
-				model: '/assets/models/environment/pine_trees.glb',
-				meshes: { lod0: 'SM_Pine01', lod1: 'SM_Pine01_lod1', lod2: 'SM_Pine01_lod2', lod3: 'SM_Pine01_lod3' },
-				sphericalNormals: { lod3: true },
-				maxLod: 3,
-				scale: { min: 1.2, max: 2.2 },
-				slope: { min: 0, max: 0.15 },
-				height: { min: 1500, max: 2120 },
-				density: 150,
-			},
-			{
-				name: 'pine_large_02',
-				model: '/assets/models/environment/pine_trees.glb',
-				meshes: { lod0: 'SM_Pine02', lod1: 'SM_Pine02_lod1', lod2: 'SM_Pine02_lod2', lod3: 'SM_Pine02_lod3' },
-				sphericalNormals: { lod3: true },
-				maxLod: 3,
-				scale: { min: 1.2, max: 2.2 },
-				slope: { min: 0, max: 0.15 },
-				height: { min: 1500, max: 2050 },
-				density: 150,
-			},
-			{
-				name: 'pine_dead',
-				model: '/assets/models/environment/pine_trees.glb',
-				meshes: { lod0: 'SM_PineDead01', lod1: 'SM_PineDead01_lod1', lod2: 'SM_PineDead01_lod2', lod3: 'SM_PineDead01_lod3' },
-				sphericalNormals: { lod3: true },
-				maxLod: 3,
-				scale: { min: 1.0, max: 1.8 },
-				slope: { min: 0, max: 0.15 },
-				height: { min: 1536, max: 2080 },
-				density: 60,
-			},
-			{
-				name: 'pine_medium',
-				model: '/assets/models/environment/pine_trees.glb',
-				meshes: { lod0: 'SM_PineMedium01', lod1: 'SM_PineMedium01_lod1', lod2: 'SM_PineMedium01_lod2', lod3: 'SM_PineMedium01_lod3' },
-				sphericalNormals: { lod3: true },
-				maxLod: 3,
-				scale: { min: 1.0, max: 1.5 },
-				slope: { min: 0, max: 0.15 },
-				height: { min: 1490, max: 2120 },
-				density: 80,
-			},
-		],
+		terrainLayers: withLayerVegetation({
+			trees: [
+				{
+					name: 'pine_large',
+					model: '/assets/models/environment/pine_trees.glb',
+					meshes: { lod0: 'SM_Pine01', lod1: 'SM_Pine01_lod1', lod2: 'SM_Pine01_lod2', lod3: 'SM_Pine01_lod3' },
+					sphericalNormals: { lod3: true },
+					maxLod: 3,
+					scale: { min: 1.2, max: 2.2 },
+					slope: { min: 0, max: 0.15 },
+					height: { min: 1500, max: 2120 },
+					density: 150,
+				},
+				{
+					name: 'pine_large_02',
+					model: '/assets/models/environment/pine_trees.glb',
+					meshes: { lod0: 'SM_Pine02', lod1: 'SM_Pine02_lod1', lod2: 'SM_Pine02_lod2', lod3: 'SM_Pine02_lod3' },
+					sphericalNormals: { lod3: true },
+					maxLod: 3,
+					scale: { min: 1.2, max: 2.2 },
+					slope: { min: 0, max: 0.15 },
+					height: { min: 1500, max: 2050 },
+					density: 150,
+				},
+				{
+					name: 'pine_dead',
+					model: '/assets/models/environment/pine_trees.glb',
+					meshes: { lod0: 'SM_PineDead01', lod1: 'SM_PineDead01_lod1', lod2: 'SM_PineDead01_lod2', lod3: 'SM_PineDead01_lod3' },
+					sphericalNormals: { lod3: true },
+					maxLod: 3,
+					scale: { min: 1.0, max: 1.8 },
+					slope: { min: 0, max: 0.15 },
+					height: { min: 1536, max: 2080 },
+					density: 60,
+				},
+				{
+					name: 'pine_medium',
+					model: '/assets/models/environment/pine_trees.glb',
+					meshes: { lod0: 'SM_PineMedium01', lod1: 'SM_PineMedium01_lod1', lod2: 'SM_PineMedium01_lod2', lod3: 'SM_PineMedium01_lod3' },
+					sphericalNormals: { lod3: true },
+					maxLod: 3,
+					scale: { min: 1.0, max: 1.5 },
+					slope: { min: 0, max: 0.15 },
+					height: { min: 1490, max: 2120 },
+					density: 80,
+				},
+			],
+		}),
 		waterShorelineDepthThreshold: 17,
 		waterShallowDepthThreshold: 137,
 		waterMaxVisibleDepth: 55,
@@ -88,9 +100,8 @@ export const biomes = {
 		heightGain: 0.4,
 		waterHeight: 0.0,
 		grassHeight: 0.0,
-		grassColor: [0.45, 0.4, 0.22],
 		// Sand-only material — matches the original single-texture sand terrain
-		materialLayers: [
+		terrainLayers: [
 			{
 				name: 'sand',
 				tint: [0.85, 0.75, 0.55],
@@ -130,13 +141,10 @@ export const biomes = {
 		heightAmp: 0.11,
 		waterHeight: 0.34,
 		grassHeight: 0.42,
-		grassColor: [0.25, 0.28, 0.17],
-		vegetation: [],
 		vegetationEnabled: false,
-		vegetationDensity: 0.0,
 		waterMaxVisibleDepth: 12.0,
 		waterColor: [0.0, 0.05, 0.15],
-		materialLayers: [
+		terrainLayers: [
 			{
 				name: 'rock',
 				tint: [0.25, 0.25, 0.28],
@@ -187,6 +195,7 @@ export const biomes = {
 					{ input: 'height', range: [0.34, 0.40] },
 					{ input: 'slope', range: [0.2, 0.0], noise: 0.1 },
 				],
+				// No grass vegetation in winter — ground texture only
 			},
 		],
 	},

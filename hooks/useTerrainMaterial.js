@@ -100,14 +100,14 @@ function generateShader(layers) {
 // ---------------------------------------------------------------------------
 
 const selectParams = (state) => ({
-	materialLayers: state.materialLayers,
+	terrainLayers: state.terrainLayers,
 	terrainSize: state.terrainSize,
 	terrainHeightScale: state.terrainHeightScale,
 })
 
 /**
  * Creates a MeshStandardMaterial with config-driven terrain layer blending.
- * Shader code is generated dynamically from materialLayers so each biome
+ * Shader code is generated dynamically from terrainLayers so each biome
  * can specify entirely different textures and blend rules.
  */
 const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, coverageSize) => {
@@ -119,7 +119,7 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 	// Load all textures referenced by layers
 	const layerTextures = useMemo(() => {
 		const loader = new TextureLoader()
-		return params.materialLayers.map((layer) => {
+		return params.terrainLayers.map((layer) => {
 			const textures = {}
 			for (const [key, path] of Object.entries(layer.textures || {})) {
 				const tex = loader.load(path)
@@ -130,10 +130,10 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 			}
 			return textures
 		})
-	}, [params.materialLayers])
+	}, [params.terrainLayers])
 
 	// Pre-generate shader source from layer config
-	const shaderCode = useMemo(() => generateShader(params.materialLayers), [params.materialLayers])
+	const shaderCode = useMemo(() => generateShader(params.terrainLayers), [params.terrainLayers])
 
 	const material = useMemo(() => {
 		if (!heightmapTexture || !detailTexture) return null
@@ -156,7 +156,7 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 			shader.uniforms.uCoverageSize = { value: coverageSize }
 
 			// Per-layer uniforms
-			p.materialLayers.forEach((layer, i) => {
+			p.terrainLayers.forEach((layer, i) => {
 				const prefix = `uL${i}`
 				const tex = layerTextures[i]
 				if (tex.albedo) shader.uniforms[`${prefix}Albedo`] = { value: tex.albedo }

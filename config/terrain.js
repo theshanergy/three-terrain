@@ -47,18 +47,21 @@ export const TERRAIN_DEFAULTS = {
 	waterHeight: 0.36,
 	grassHeight: 0.465,
 
-	// Grass blades
-	grassWindIntensity: 1.5,
-	grassColor: [0.39, 0.54, 0.23],
+	// Global vegetation controls
+	vegetationEnabled: true,
+	vegetationDensity: 1.0,
 
-	// Config-driven terrain material layers — composited bottom-to-top.
+	// Config-driven terrain layers — composited bottom-to-top.
 	// Each layer has textures (full PBR), a tint, uvScale, and blend conditions.
 	// Blend conditions multiply together; each is a smoothstep on a shader input.
 	// Available inputs: height, slope, erosion, grassCoverage, trees.
 	// range: [a, b] → smoothstep(a, b, input). If a > b, transition is inverted.
 	// noise: adds breakup * noise to the input before smoothstep.
 	// opacity: caps the final blend weight (default 1.0).
-	materialLayers: [
+	// Layers may include an optional vegetation array. Vegetation types:
+	//   type: 'grass' — instanced grass blades (color, windIntensity)
+	//   (default)     — GLTF model instances (model, meshes, scale, slope, height, density)
+	terrainLayers: [
 		{
 			name: 'rock',
 			tint: [0.22, 0.2, 0.2],
@@ -115,6 +118,13 @@ export const TERRAIN_DEFAULTS = {
 				{ input: 'height', range: [0.36, 0.42] },
 				{ input: 'slope', range: [0.2, 0.0], noise: 0.1 },
 			],
+			vegetation: [
+				{
+					type: 'grass',
+					color: [0.39, 0.54, 0.23],
+					windIntensity: 1.5,
+				},
+			],
 		},
 		// Near-camera dirt: blends dirt over grass within the grass blade radius,
 		// so looking straight down you see dirt through the blades rather than the grass texture.
@@ -139,15 +149,37 @@ export const TERRAIN_DEFAULTS = {
 		},
 	],
 
-	// Vegetation
-	vegetation: [],
-	vegetationEnabled: true,
-	vegetationDensity: 1.0,
-
 	// Water
 	waterShorelineDepthThreshold: 2.5,
 	waterShallowDepthThreshold: 20.0,
 	waterMaxVisibleDepth: 8.0,
 	waterEdgeFadeDistance: 0.25,
 	waterColor: [0.0, 0.12, 0.06],
+}
+
+// ---------------------------------------------------------------------------
+// Terrain layer utilities — extract vegetation from terrainLayers
+// ---------------------------------------------------------------------------
+
+/** Collect all model-based (non-grass) vegetation entries from terrain layers. */
+export function getModelVegetation(layers) {
+	const result = []
+	for (const layer of layers) {
+		if (!layer.vegetation) continue
+		for (const veg of layer.vegetation) {
+			if (veg.type !== 'grass') result.push(veg)
+		}
+	}
+	return result
+}
+
+/** Find the grass vegetation entry from terrain layers (if any). */
+export function getGrassVegetation(layers) {
+	for (const layer of layers) {
+		if (!layer.vegetation) continue
+		for (const veg of layer.vegetation) {
+			if (veg.type === 'grass') return veg
+		}
+	}
+	return null
 }

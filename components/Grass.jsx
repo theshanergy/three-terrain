@@ -92,12 +92,14 @@ function initBladeVertexIndices(vindex) {
 const Grass = () => {
 	const terrain = useTerrainContext()
 
-	// Single subscription to avoid 7 separate re-renders when multiple values change
-	const { waterHeight, grassColor, grassWindIntensity, sunDirection, skyColorHorizon, viewRange, rootSize } = useTerrainStore(
+	// grassColor and grassWindIntensity are extracted from terrainLayers at preset
+	// application time and kept as top-level store values for performant live editing.
+	const { waterHeight, grassColor, grassWindIntensity, grassEnabled, sunDirection, skyColorHorizon, viewRange, rootSize } = useTerrainStore(
 		useShallow((s) => ({
 			waterHeight: s.waterHeight,
 			grassColor: s.grassColor,
 			grassWindIntensity: s.grassWindIntensity,
+			grassEnabled: s.vegetationEnabled && s.grassEnabled,
 			sunDirection: s.sunDirection,
 			skyColorHorizon: s.skyColorHorizon,
 			viewRange: s.viewRange,
@@ -232,7 +234,7 @@ const Grass = () => {
 		}
 	}, [geometry, material])
 
-	if (!geometry || !material) return null
+	if (!geometry || !material || !grassEnabled) return null
 
 	return <mesh geometry={geometry} material={material} frustumCulled={false} renderOrder={10} />
 }

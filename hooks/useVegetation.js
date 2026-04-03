@@ -3,8 +3,10 @@ import { Matrix4 } from 'three'
 import { useGLTF } from '@react-three/drei'
 
 import useTerrainStore from '../store/terrainStore'
+import { getModelVegetation } from '../config/terrain'
 
-const selectVegetation = (state) => state.vegetation
+// Extract model-based vegetation from terrainLayers (memoised by layer reference)
+const selectTerrainLayers = (state) => state.terrainLayers
 
 /**
  * useVegetation Hook
@@ -20,7 +22,10 @@ const selectVegetation = (state) => state.vegetation
  * @returns {Array|null} Array of vegetation type models, or null if not loaded
  */
 const useVegetation = () => {
-	const vegetationTypes = useTerrainStore(selectVegetation)
+	const terrainLayers = useTerrainStore(selectTerrainLayers)
+
+	// Derive model vegetation types from terrainLayers
+	const vegetationTypes = useMemo(() => getModelVegetation(terrainLayers), [terrainLayers])
 
 	// Extract unique GLTF models
 	const uniqueModels = useMemo(() => {
