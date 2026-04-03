@@ -42,12 +42,14 @@ function generateShader(layers) {
 		const hasNormal = !!layer.textures?.normal
 		const hasRoughness = !!layer.textures?.roughness
 
+		const hasTint = layer.tint !== undefined
+
 		// --- Uniform declarations ---
 		if (hasAlbedo) uniformDecls += `uniform sampler2D ${p}Albedo;\n`
 		if (hasNormal) uniformDecls += `uniform sampler2D ${p}Normal;\n`
 		if (hasRoughness) uniformDecls += `uniform sampler2D ${p}Roughness;\n`
 		uniformDecls += `uniform float ${p}UVScale;\n`
-		uniformDecls += `uniform vec3 ${p}Tint;\n`
+		if (hasTint) uniformDecls += `uniform vec3 ${p}Tint;\n`
 
 		// --- Blend weight ---
 		body += `float b${i} = ${buildBlendExpr(layer.blend)};\n`
@@ -56,9 +58,17 @@ function generateShader(layers) {
 		}
 
 		// --- Color sampling ---
-		if (hasAlbedo) {
+		if (!hasAlbedo && !hasTint) {
+			// No visual content — zero the blend so this layer is placement-only
+			body += `b${i} = 0.0;\n`
+			body += `vec3 c${i} = vec3(0.0);\n`
+		} else if (hasAlbedo) {
 			body += `vec2 uv${i} = vWorldPos.xz * ${p}UVScale;\n`
-			body += `vec3 c${i} = texture2D(${p}Albedo, uv${i}).rgb * ${p}Tint;\n`
+			if (hasTint) {
+				body += `vec3 c${i} = texture2D(${p}Albedo, uv${i}).rgb * ${p}Tint;\n`
+			} else {
+				body += `vec3 c${i} = texture2D(${p}Albedo, uv${i}).rgb;\n`
+			}
 		} else {
 			body += `vec3 c${i} = ${p}Tint;\n`
 		}
@@ -163,7 +173,7 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 				if (tex.normal) shader.uniforms[`${prefix}Normal`] = { value: tex.normal }
 				if (tex.roughness) shader.uniforms[`${prefix}Roughness`] = { value: tex.roughness }
 				shader.uniforms[`${prefix}UVScale`] = { value: layer.uvScale || 0.02 }
-				shader.uniforms[`${prefix}Tint`] = { value: [...(layer.tint || [1, 1, 1])] }
+				if (layer.tint !== undefined) shader.uniforms[`${prefix}Tint`] = { value: [...layer.tint] }
 			})
 
 			// ---- Vertex shader: pass world position ----

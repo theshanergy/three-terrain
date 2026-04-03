@@ -48,7 +48,7 @@ export const TERRAIN_DEFAULTS = {
 	vegetationDensity: 1.0,
 
 	// Config-driven terrain layers — composited bottom-to-top.
-	// Each layer has textures (full PBR), a tint, uvScale, and blend conditions.
+	// Each layer has textures (full PBR), an optional tint, uvScale, and blend conditions.
 	// Blend conditions multiply together; each is a smoothstep on a shader input.
 	// Available inputs: height, slope, erosion, grassCoverage, trees.
 	// range: [a, b] → smoothstep(a, b, input). If a > b, transition is inverted.
@@ -92,7 +92,6 @@ export const TERRAIN_DEFAULTS = {
 		},
 		{
 			name: 'trees',
-			tint: [0.12, 0.26, 0.1],
 			blend: [{ input: 'trees', range: [0.36, 0.82] }],
 			opacity: 0.6,
 		},
