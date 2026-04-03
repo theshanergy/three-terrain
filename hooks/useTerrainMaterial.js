@@ -4,76 +4,168 @@ import { useShallow } from 'zustand/react/shallow'
 import useTerrainStore from '../store/terrainStore'
 import { BUFFER_SIZE } from '../config/terrain'
 
-const selectMaterialParams = (state) => ({
-	waterHeight: state.waterHeight,
-	snowHeight: state.snowHeight,
-	cliffColor: state.cliffColor,
-	dirtColor: state.dirtColor,
-	grassColor: state.grassColor,
-	sandColor: state.sandColor,
-	snowColor: state.snowColor,
+// ---------------------------------------------------------------------------
+// Shader code generation from layer config
+// ---------------------------------------------------------------------------
+
+// Map blend condition input names to GLSL variable names
+const INPUT_VARS = {
+	height: 'normalizedHeight',
+	slope: 'slopeAmount',
+	erosion: 'erosion',
+	groundCoverage: 'groundCoverage',
+	trees: 'trees',
+}
+
+// Build a GLSL expression for a single blend factor from layer conditions
+function buildBlendExpr(conditions) {
+	if (!conditions || conditions.length === 0) return '1.0'
+	return conditions
+		.map((c) => {
+			const v = INPUT_VARS[c.input]
+			if (!c.range) return v
+			const noiseStr = c.noise ? ` + breakup * ${c.noise.toFixed(4)}` : ''
+			return `smoothstep(${c.range[0].toFixed(4)}, ${c.range[1].toFixed(4)}, ${v}${noiseStr})`
+		})
+		.join(' * ')
+}
+
+// Generate all dynamic GLSL: uniform declarations and the layer body
+function generateShader(layers) {
+	let uniformDecls = ''
+	let body = ''
+
+	layers.forEach((layer, i) => {
+		const p = `uL${i}`
+		const hasAlbedo = !!layer.textures?.albedo
+		const hasNormal = !!layer.textures?.normal
+		const hasRoughness = !!layer.textures?.roughness
+
+		// --- Uniform declarations ---
+		if (hasAlbedo) uniformDecls += `uniform sampler2D ${p}Albedo;\n`
+		if (hasNormal) uniformDecls += `uniform sampler2D ${p}Normal;\n`
+		if (hasRoughness) uniformDecls += `uniform sampler2D ${p}Roughness;\n`
+		uniformDecls += `uniform float ${p}UVScale;\n`
+		uniformDecls += `uniform vec3 ${p}Tint;\n`
+
+		// --- Blend weight ---
+		body += `float b${i} = ${buildBlendExpr(layer.blend)};\n`
+		if (layer.opacity !== undefined && layer.opacity !== 1.0) {
+			body += `b${i} *= ${layer.opacity.toFixed(4)};\n`
+		}
+
+		// --- Color sampling ---
+		if (hasAlbedo) {
+			body += `vec2 uv${i} = vWorldPos.xz * ${p}UVScale;\n`
+			body += `vec3 c${i} = texture2D(${p}Albedo, uv${i}).rgb * ${p}Tint;\n`
+		} else {
+			body += `vec3 c${i} = ${p}Tint;\n`
+		}
+
+		// --- Normal sampling ---
+		if (hasNormal) {
+			const uvRef = hasAlbedo ? `uv${i}` : `vWorldPos.xz * ${p}UVScale`
+			body += `vec3 ns${i} = texture2D(${p}Normal, ${uvRef}).xyz * 2.0 - 1.0;\n`
+			body += `vec3 n${i} = normalize(vec3(ns${i}.x + terrainNormal.x, abs(ns${i}.z) * terrainNormal.y, ns${i}.y + terrainNormal.z));\n`
+		} else {
+			body += `vec3 n${i} = terrainNormal;\n`
+		}
+
+		// --- Roughness ---
+		if (hasRoughness) {
+			const uvRef = hasAlbedo ? `uv${i}` : `vWorldPos.xz * ${p}UVScale`
+			body += `float r${i} = texture2D(${p}Roughness, ${uvRef}).r;\n`
+		} else {
+			body += `float r${i} = ${(layer.roughnessValue || 0.85).toFixed(4)};\n`
+		}
+
+		// --- Composite ---
+		if (i === 0) {
+			body += `vec3 fc = c0 * b0;\nvec3 fn = n0;\nfloat fr = r0;\n`
+		} else {
+			body += `fc = mix(fc, c${i}, b${i});\nfn = mix(fn, n${i}, b${i});\nfr = mix(fr, r${i}, b${i});\n`
+		}
+	})
+
+	// Detail breakup and output
+	body += `fc *= 1.0 + breakup * 0.15;\n`
+	body += `diffuseColor.rgb = fc;\nblendedNormal = fn;\nblendedRoughness = fr;\n`
+
+	return { uniformDecls, body }
+}
+
+// ---------------------------------------------------------------------------
+// Hook
+// ---------------------------------------------------------------------------
+
+const selectParams = (state) => ({
+	materialLayers: state.materialLayers,
 	terrainSize: state.terrainSize,
 	terrainHeightScale: state.terrainHeightScale,
 })
+
 /**
- * Creates a MeshStandardMaterial with procedural terrain coloring.
- * Uses onBeforeCompile to inject:
- *   - Heightmap + detail noise texture sampling in fragment shader
- *   - Procedural color blending based on height, slope, and erosion data
- *
- * @param {THREE.Texture} heightmapTexture - GPU erosion heightmap (RGBA float)
- * @param {THREE.Texture} detailTexture - Detail noise texture
- * @param {number[]} coverageOrigin - [x, z] world origin of heightmap coverage
- * @param {number} coverageSize - World size of heightmap coverage
+ * Creates a MeshStandardMaterial with config-driven terrain layer blending.
+ * Shader code is generated dynamically from materialLayers so each biome
+ * can specify entirely different textures and blend rules.
  */
 const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, coverageSize) => {
-	const matParams = useTerrainStore(useShallow(selectMaterialParams))
+	const params = useTerrainStore(useShallow(selectParams))
 	const shaderRef = useRef(null)
-	const matParamsRef = useRef(matParams)
-	matParamsRef.current = matParams
+	const paramsRef = useRef(params)
+	paramsRef.current = params
 
-	// Load tiling ground textures once (grass meadow + sand/dirt)
-	const groundTextures = useMemo(() => {
+	// Load all textures referenced by layers
+	const layerTextures = useMemo(() => {
 		const loader = new TextureLoader()
-		const grass = loader.load('/assets/images/ground/terrain_grass.jpg')
-		grass.wrapS = grass.wrapT = RepeatWrapping
-		grass.colorSpace = SRGBColorSpace
-		grass.anisotropy = 8
-		const sand = loader.load('/assets/images/ground/terrain_sand.jpg')
-		sand.wrapS = sand.wrapT = RepeatWrapping
-		sand.colorSpace = SRGBColorSpace
-		sand.anisotropy = 8
-		return { grass, sand }
-	}, [])
+		return params.materialLayers.map((layer) => {
+			const textures = {}
+			for (const [key, path] of Object.entries(layer.textures || {})) {
+				const tex = loader.load(path)
+				tex.wrapS = tex.wrapT = RepeatWrapping
+				if (key === 'albedo') tex.colorSpace = SRGBColorSpace
+				tex.anisotropy = 8
+				textures[key] = tex
+			}
+			return textures
+		})
+	}, [params.materialLayers])
+
+	// Pre-generate shader source from layer config
+	const shaderCode = useMemo(() => generateShader(params.materialLayers), [params.materialLayers])
 
 	const material = useMemo(() => {
 		if (!heightmapTexture || !detailTexture) return null
 		shaderRef.current = null
 
 		const mat = new MeshStandardMaterial({
-			// Need normalMap reference to trigger USE_NORMALMAP define
+			// normalMap reference triggers USE_NORMALMAP define in the standard shader
 			normalMap: detailTexture,
 		})
+
 		mat.onBeforeCompile = (shader) => {
-			// Add custom uniforms
-			const p = matParamsRef.current
+			const p = paramsRef.current
+
+			// Core uniforms
 			shader.uniforms.uHeightmap = { value: heightmapTexture }
 			shader.uniforms.uDetailNoise = { value: detailTexture }
 			shader.uniforms.uTerrainSize = { value: p.terrainSize }
 			shader.uniforms.uTerrainHeightScale = { value: p.terrainHeightScale }
-			shader.uniforms.uWaterHeight = { value: p.waterHeight }
-			shader.uniforms.uSnowHeight = { value: p.snowHeight }
-			shader.uniforms.uCliffColor = { value: p.cliffColor }
-			shader.uniforms.uDirtColor = { value: p.dirtColor }
-			shader.uniforms.uGrassColor = { value: p.grassColor }
-			shader.uniforms.uSandColor = { value: p.sandColor }
-			shader.uniforms.uSnowColor = { value: p.snowColor }
-			shader.uniforms.uGroundGrass = { value: groundTextures.grass }
-			shader.uniforms.uGroundSand = { value: groundTextures.sand }
-			// Coverage uniforms for non-tiling heightmap lookup
 			shader.uniforms.uCoverageOrigin = { value: new Vector2(coverageOrigin[0], coverageOrigin[1]) }
 			shader.uniforms.uCoverageSize = { value: coverageSize }
-			// Vertex shader: pass world position
+
+			// Per-layer uniforms
+			p.materialLayers.forEach((layer, i) => {
+				const prefix = `uL${i}`
+				const tex = layerTextures[i]
+				if (tex.albedo) shader.uniforms[`${prefix}Albedo`] = { value: tex.albedo }
+				if (tex.normal) shader.uniforms[`${prefix}Normal`] = { value: tex.normal }
+				if (tex.roughness) shader.uniforms[`${prefix}Roughness`] = { value: tex.roughness }
+				shader.uniforms[`${prefix}UVScale`] = { value: layer.uvScale || 0.02 }
+				shader.uniforms[`${prefix}Tint`] = { value: [...(layer.tint || [1, 1, 1])] }
+			})
+
+			// ---- Vertex shader: pass world position ----
 			shader.vertexShader = shader.vertexShader.replace(
 				'#include <common>',
 				`#include <common>
@@ -85,7 +177,7 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 				vWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;`
 			)
 
-			// Fragment shader: procedural terrain coloring
+			// ---- Fragment shader: declarations ----
 			shader.fragmentShader = shader.fragmentShader.replace(
 				'#include <common>',
 				`#include <common>
@@ -95,17 +187,14 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 				uniform sampler2D uDetailNoise;
 				uniform float uTerrainSize;
 				uniform float uTerrainHeightScale;
-				uniform float uWaterHeight;
-				uniform float uSnowHeight;
-				uniform vec3 uCliffColor;
-				uniform vec3 uDirtColor;
-				uniform vec3 uGrassColor;
-				uniform vec3 uSandColor;
-				uniform vec3 uSnowColor;
-				uniform sampler2D uGroundGrass;
-				uniform sampler2D uGroundSand;
 				uniform vec2 uCoverageOrigin;
 				uniform float uCoverageSize;
+
+				${shaderCode.uniformDecls}
+
+				// Globals written by layer compositing, read by later includes
+				vec3 blendedNormal = vec3(0.0, 1.0, 0.0);
+				float blendedRoughness = 0.85;
 
 				// Derive surface normal from the heightmap — continuous across LOD tile boundaries.
 				vec3 getTerrainNormal(vec2 hmUV) {
@@ -124,7 +213,7 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 				`
 			)
 
-			// Replace diffuse color with procedural terrain color
+			// ---- Fragment shader: layer blending in map_fragment ----
 			shader.fragmentShader = shader.fragmentShader.replace(
 				'#include <map_fragment>',
 				`#include <map_fragment>
@@ -132,113 +221,42 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 					// Compute terrain UV from world position relative to coverage window
 					vec2 terrainUV = clamp((vWorldPos.xz - uCoverageOrigin) / uCoverageSize, 0.0, 1.0);
 
-					// Detail noise uses tiling UV (imperceptible repeat at terrainSize)
-					vec2 detailUV = fract(vWorldPos.xz / uTerrainSize + 0.5);
-
-					// Sample erosion data from heightmap texture
-					// R = height, G = erosion occlusion, B = grass coverage, A = trees
+					// Sample erosion data: R=height, G=erosionOcclusion, B=grassCoverage, A=trees
 					vec4 hmData = texture2D(uHeightmap, terrainUV);
-					float erosionOcclusion = hmData.g * 2.0 - 1.0;
+					float erosion = clamp(hmData.g * 2.0 - 1.0 + 0.5, 0.0, 1.0);
+					float groundCoverage = hmData.b;
 					float trees = hmData.a * 2.0 - 1.0;
-					float occlusion = clamp(erosionOcclusion + 0.5, 0.0, 1.0);
 
-					// Sample detail noise for surface breakup
-					float breakup = texture2D(uDetailNoise, detailUV).x;
+					// Detail noise for surface breakup (tiles at terrainSize)
+					float breakup = texture2D(uDetailNoise, fract(vWorldPos.xz / uTerrainSize + 0.5)).x;
 
-					// Normalized height for threshold comparisons
+					// Normalized height and slope from heightmap-derived normal
 					float normalizedHeight = vWorldPos.y / uTerrainHeightScale;
+					vec3 terrainNormal = getTerrainNormal(terrainUV);
+					float slopeAmount = 1.0 - terrainNormal.y;
 
-					// Slope from heightmap-derived normal (continuous across LOD seams)
-					vec3 surfaceNormal = getTerrainNormal(terrainUV);
-					float slopeAmount = 1.0 - surfaceNormal.y;
-
-					// ----------------------------------------------------------
-					// Ground textures: altitude blend grass ↔ sand.
-					// Textures are SRGBColorSpace so the GPU linearizes on
-					// sample — we get correct linear values for PBR.
-					// ----------------------------------------------------------
-					vec2 groundUV = vWorldPos.xz / 48.0;
-
-					// Sand: texture * sandColor tint
-					vec3 sandTex = texture2D(uGroundSand, groundUV).rgb * uSandColor;
-
-					// Grass: texture * grassColor tint with noise variation (±15%)
-					vec3 grassTexRaw = texture2D(uGroundGrass, groundUV).rgb;
-					float variation = 0.85 + breakup * 0.3;
-					vec3 grassTex = grassTexRaw * uGrassColor * variation;
-
-					// Transition band between sand (waterHeight) and grass (grassHeight)
-					float transitionNoise = breakup * 0.015 - 0.0075;
-					float noisyHeight = normalizedHeight + transitionNoise;
-					float grassAmount = smoothstep(uWaterHeight, uWaterHeight + 0.06, noisyHeight);
-
-					// Also attenuate grass on steep slopes
-					grassAmount *= smoothstep(0.2, 0.0, slopeAmount + breakup * 0.1);
-
-					vec3 groundColor = mix(sandTex, grassTex, grassAmount);
-
-					// Where grass blades will cover the surface close-up, show dirt
-					// underneath instead of the grass texture (terra dirt-under-grass).
-					float camDist = length(vWorldPos.xyz - cameraPosition);
-					float grassFogFar = 200.0;
-					float dirtFactor = 1.0 - smoothstep(grassFogFar * 0.2, grassFogFar * 0.65, camDist);
-					dirtFactor *= grassAmount;
-					float dirtLuma = (groundColor.r + groundColor.g + groundColor.b) / 3.0;
-					groundColor = mix(groundColor, vec3(0.77, 0.67, 0.45) * dirtLuma, dirtFactor);
-
-					// ----------------------------------------------------------
-					// High-altitude procedural colours (cliff / dirt / snow / trees)
-					// ----------------------------------------------------------
-					vec3 highColor = uCliffColor * smoothstep(0.3, 0.42, normalizedHeight);
-
-					// Dirt in eroded areas
-					highColor = mix(highColor, uDirtColor,
-						smoothstep(0.6, 0.0, occlusion + breakup * 1.5));
-
-					// Snow at high elevations
-					highColor = mix(highColor, uSnowColor,
-						smoothstep(uSnowHeight - 0.04, uSnowHeight + 0.04,
-						normalizedHeight + breakup * 0.02));
-
-					// Tree coloring (green tint where trees grow)
-					vec3 treeColor = vec3(0.12, 0.26, 0.1) * pow(max(0.0, trees), 8.0);
-					highColor = mix(highColor, treeColor,
-						clamp(trees * 2.2 - 0.8, 0.0, 1.0) * 0.6);
-
-					// ----------------------------------------------------------
-					// Blend ground textures (low) ↔ procedural colours (high)
-					// Ground textures dominate below grassHeight; procedural above.
-					// ----------------------------------------------------------
-					// Grass coverage baked in erosion pass (B channel)
-					float groundBlend = hmData.b;
-					groundBlend *= smoothstep(0.25, 0.0, slopeAmount + breakup * 0.1);
-
-					vec3 terrainColor = mix(highColor, groundColor, groundBlend);
-
-					// Detail texture breakup for surface variation
-					terrainColor *= 1.0 + breakup * 0.15;
-
-					diffuseColor.rgb = terrainColor;
+					// --- Generated layer blend, sample, and composite ---
+					${shaderCode.body}
 				}
 				`
 			)
 
-			// Derive lighting normal from heightmap for seamless shading across LOD boundaries
+			// ---- Roughness from layer blending ----
 			shader.fragmentShader = shader.fragmentShader.replace(
-				'#include <normal_fragment_maps>',
-				`{
-					vec2 hmUV = clamp((vWorldPos.xz - uCoverageOrigin) / uCoverageSize, 0.0, 1.0);
-					normal = normalize((viewMatrix * vec4(getTerrainNormal(hmUV), 0.0)).xyz);
-				}`
+				'#include <roughnessmap_fragment>',
+				`float roughnessFactor = blendedRoughness;`
 			)
 
-			// Replace built-in fog with analytical height fog + aerial perspective
+			// ---- Normal from layer blending ----
+			shader.fragmentShader = shader.fragmentShader.replace(
+				'#include <normal_fragment_maps>',
+				`normal = normalize((viewMatrix * vec4(blendedNormal, 0.0)).xyz);`
+			)
+
+			// ---- Analytical height fog + aerial perspective ----
 			shader.fragmentShader = shader.fragmentShader.replace(
 				'#include <fog_fragment>',
 				`{
-					// Analytical exponential height fog.
-					// Density decays with altitude so valleys fill with haze,
-					// peaks stay clearer - no flat silhouette band.
 					float camHeight  = cameraPosition.y;
 					float fragHeight = vWorldPos.y;
 					float dist       = length(vWorldPos.xyz - cameraPosition);
@@ -246,10 +264,9 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 
 					// Height falloff: density halves every half-terrain-height
 					float heightFalloff = 2.0 / uTerrainHeightScale;
-					// Use fogDensity (from scene fogExp2) scaled up for height fog
 					float baseDensity = fogDensity * 3.5;
 
-					// Integrate density = baseDensity * exp(-heightFalloff * y) along ray.
+					// Integrate density along ray
 					float fogIntegral;
 					if (abs(dh) < 0.01) {
 						fogIntegral = baseDensity * exp(-heightFalloff * camHeight) * dist;
@@ -263,7 +280,6 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 
 					// Aerial perspective: slight blue shift at distance
 					vec3 aerialColor = fogColor + vec3(-0.04, 0.02, 0.06) * fogFactor * 0.5;
-
 					gl_FragColor.rgb = mix(gl_FragColor.rgb, aerialColor, fogFactor);
 				}`
 			)
@@ -274,24 +290,17 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 		mat.fog = true
 		mat.needsUpdate = true
 		return mat
-	}, [heightmapTexture, detailTexture])
+	}, [heightmapTexture, detailTexture, layerTextures, shaderCode])
 
-	// Update only uniform values when material params or coverage change — no shader recompilation needed
+	// Update only dynamic uniforms — no shader recompilation needed
 	useEffect(() => {
 		const shader = shaderRef.current
 		if (!shader) return
-		shader.uniforms.uTerrainSize.value = matParams.terrainSize
-		shader.uniforms.uTerrainHeightScale.value = matParams.terrainHeightScale
-		shader.uniforms.uWaterHeight.value = matParams.waterHeight
-		shader.uniforms.uSnowHeight.value = matParams.snowHeight
-		shader.uniforms.uCliffColor.value = matParams.cliffColor
-		shader.uniforms.uDirtColor.value = matParams.dirtColor
-		shader.uniforms.uGrassColor.value = matParams.grassColor
-		shader.uniforms.uSandColor.value = matParams.sandColor
-		shader.uniforms.uSnowColor.value = matParams.snowColor
+		shader.uniforms.uTerrainSize.value = params.terrainSize
+		shader.uniforms.uTerrainHeightScale.value = params.terrainHeightScale
 		shader.uniforms.uCoverageOrigin.value.set(coverageOrigin[0], coverageOrigin[1])
 		shader.uniforms.uCoverageSize.value = coverageSize
-	}, [matParams, coverageOrigin, coverageSize])
+	}, [params, coverageOrigin, coverageSize])
 
 	useEffect(() => {
 		const currentMaterial = material

@@ -86,12 +86,36 @@ export const biomes = {
 		heightGain: 0.15,
 		waterHeight: 0.0,
 		grassHeight: 0.0,
-		snowHeight: 0.8,
-		cliffColor: [0.35, 0.25, 0.18],
-		dirtColor: [0.65, 0.55, 0.4],
 		grassColor: [0.45, 0.4, 0.22],
-		sandColor: [0.85, 0.75, 0.55],
-		snowColor: [1.0, 0.98, 0.95],
+		materialLayers: [
+			{
+				name: 'sand',
+				tint: [0.85, 0.75, 0.55],
+				textures: {
+					albedo: '/assets/images/ground/sand.jpg',
+					normal: '/assets/images/ground/sand_normal.jpg',
+				},
+				uvScale: 0.04,
+				blend: [],
+			},
+			{
+				name: 'rock',
+				tint: [0.35, 0.25, 0.18],
+				textures: { albedo: '/assets/images/ground/desert_cliff.jpg' },
+				uvScale: 0.02,
+				blend: [{ input: 'height', range: [0.3, 0.42] }],
+			},
+			{
+				name: 'dirt',
+				tint: [0.65, 0.55, 0.4],
+				textures: {
+					albedo: '/assets/images/ground/brown_mud_dry_diff_1k.jpg',
+					normal: '/assets/images/ground/brown_mud_dry_nor_gl_1k.jpg',
+				},
+				uvScale: 0.04,
+				blend: [{ input: 'erosion', range: [0.6, 0.0], noise: 1.5 }],
+			},
+		],
 	},
 
 	winter: {
@@ -120,17 +144,65 @@ export const biomes = {
 		heightAmp: 0.11,
 		waterHeight: 0.34,
 		grassHeight: 0.42,
-		snowHeight: 0.40,
-		cliffColor: [0.25, 0.25, 0.28],
-		dirtColor: [0.5, 0.48, 0.45],
 		grassColor: [0.25, 0.28, 0.17],
-		sandColor: [0.7, 0.68, 0.6],
-		snowColor: [0.95, 0.97, 1.0],
 		vegetation: [],
 		vegetationEnabled: false,
 		vegetationDensity: 0.0,
 		waterMaxVisibleDepth: 12.0,
 		waterColor: [0.0, 0.05, 0.15],
+		materialLayers: [
+			{
+				name: 'rock',
+				tint: [0.25, 0.25, 0.28],
+				textures: {
+					albedo: '/assets/images/ground/dark_rough_rock_albedo.jpg',
+					normal: '/assets/images/ground/dark_rough_rock_normal.jpg',
+				},
+				uvScale: 0.02,
+				blend: [{ input: 'height', range: [0.3, 0.42] }],
+			},
+			{
+				name: 'dirt',
+				tint: [0.5, 0.48, 0.45],
+				textures: {
+					albedo: '/assets/images/ground/brown_mud_dry_diff_1k.jpg',
+					normal: '/assets/images/ground/brown_mud_dry_nor_gl_1k.jpg',
+				},
+				uvScale: 0.04,
+				blend: [{ input: 'erosion', range: [0.6, 0.0], noise: 1.5 }],
+			},
+			{
+				name: 'snow',
+				tint: [0.95, 0.97, 1.0],
+				textures: {
+					albedo: '/assets/images/ground/snow.jpg',
+					normal: '/assets/images/ground/snow_normal.jpg',
+				},
+				uvScale: 0.04,
+				blend: [{ input: 'height', range: [0.36, 0.44], noise: 0.02 }],
+			},
+			{
+				name: 'sand',
+				tint: [0.7, 0.68, 0.6],
+				textures: { albedo: '/assets/images/ground/terrain_sand.jpg' },
+				uvScale: 0.021,
+				blend: [
+					{ input: 'groundCoverage' },
+					{ input: 'slope', range: [0.25, 0.0], noise: 0.1 },
+				],
+			},
+			{
+				name: 'grass',
+				tint: [0.25, 0.28, 0.17],
+				textures: { albedo: '/assets/images/ground/terrain_grass.jpg' },
+				uvScale: 0.021,
+				blend: [
+					{ input: 'groundCoverage' },
+					{ input: 'height', range: [0.34, 0.40] },
+					{ input: 'slope', range: [0.2, 0.0], noise: 0.1 },
+				],
+			},
+		],
 	},
 
 	subtleErosion: {

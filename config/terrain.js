@@ -43,20 +43,80 @@ export const TERRAIN_DEFAULTS = {
 	terrainSize: 4096,
 	terrainHeightScale: 4096,
 
-	// Material thresholds
+	// Material thresholds (used by erosion compute + water/grass systems)
 	waterHeight: 0.36,
-	snowHeight: 0.53,
-
-	// Terrain colors
-	cliffColor: [0.22, 0.2, 0.2],
-	dirtColor: [0.6, 0.5, 0.4],
-	sandColor: [0.76, 0.7, 0.5],
-	snowColor: [1.0, 1.0, 1.0],
-
-	// Grass
 	grassHeight: 0.465,
+
+	// Grass blades
 	grassWindIntensity: 1.5,
 	grassColor: [0.39, 0.54, 0.23],
+
+	// Config-driven terrain material layers — composited bottom-to-top.
+	// Each layer has textures (full PBR), a tint, uvScale, and blend conditions.
+	// Blend conditions multiply together; each is a smoothstep on a shader input.
+	// Available inputs: height, slope, erosion, groundCoverage, trees.
+	// range: [a, b] → smoothstep(a, b, input). If a > b, transition is inverted.
+	// noise: adds breakup * noise to the input before smoothstep.
+	// opacity: caps the final blend weight (default 1.0).
+	materialLayers: [
+		{
+			name: 'rock',
+			tint: [0.22, 0.2, 0.2],
+			textures: {
+				albedo: '/assets/images/ground/dark_rough_rock_albedo.jpg',
+				normal: '/assets/images/ground/dark_rough_rock_normal.jpg',
+			},
+			uvScale: 0.02,
+			blend: [{ input: 'height', range: [0.3, 0.42] }],
+		},
+		{
+			name: 'dirt',
+			tint: [0.6, 0.5, 0.4],
+			textures: {
+				albedo: '/assets/images/ground/brown_mud_dry_diff_1k.jpg',
+				normal: '/assets/images/ground/brown_mud_dry_nor_gl_1k.jpg',
+			},
+			uvScale: 0.04,
+			blend: [{ input: 'erosion', range: [0.6, 0.0], noise: 1.5 }],
+		},
+		{
+			name: 'snow',
+			tint: [1.0, 1.0, 1.0],
+			textures: {
+				albedo: '/assets/images/ground/snow.jpg',
+				normal: '/assets/images/ground/snow_normal.jpg',
+			},
+			uvScale: 0.04,
+			blend: [{ input: 'height', range: [0.49, 0.57], noise: 0.02 }],
+		},
+		{
+			name: 'trees',
+			tint: [0.12, 0.26, 0.1],
+			blend: [{ input: 'trees', range: [0.36, 0.82] }],
+			opacity: 0.6,
+		},
+		{
+			name: 'sand',
+			tint: [0.76, 0.7, 0.5],
+			textures: { albedo: '/assets/images/ground/terrain_sand.jpg' },
+			uvScale: 0.021,
+			blend: [
+				{ input: 'groundCoverage' },
+				{ input: 'slope', range: [0.25, 0.0], noise: 0.1 },
+			],
+		},
+		{
+			name: 'grass',
+			tint: [0.39, 0.54, 0.23],
+			textures: { albedo: '/assets/images/ground/terrain_grass.jpg' },
+			uvScale: 0.021,
+			blend: [
+				{ input: 'groundCoverage' },
+				{ input: 'height', range: [0.36, 0.42] },
+				{ input: 'slope', range: [0.2, 0.0], noise: 0.1 },
+			],
+		},
+	],
 
 	// Vegetation
 	vegetation: [],

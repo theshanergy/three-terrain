@@ -64,7 +64,6 @@ const CONTROLS_CONFIG = {
 	},
 	Rendering: {
 		waterHeight: { key: 'waterHeight', min: 0.0, max: 0.6, step: 0.005 },
-		snowHeight: { key: 'snowHeight', min: 0.0, max: 0.8, step: 0.005 },
 		terrainScale: {
 			type: 'folder',
 			collapsed: true,
