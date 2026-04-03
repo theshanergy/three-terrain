@@ -211,8 +211,9 @@ const useErosionCompute = () => {
 	// CPU height sampling with bilinear interpolation.
 	// Reads origin/size from cpuDataHolder (set in the same effect as the pixel data)
 	// so the UV mapping always matches the current buffer contents.
-	const sampleHeight = useCallback(
-		(worldX, worldZ) => {
+	// Samples any RGBA channel: 0=height, 1=erosion, 2=grassCoverage, 3=trees.
+	const sampleChannel = useCallback(
+		(worldX, worldZ, channelIndex) => {
 			const { data, origin, size } = cpuDataRef.current
 			if (!data || !origin) return 0
 
@@ -232,37 +233,6 @@ const useErosionCompute = () => {
 			const ix1 = Math.min(ix + 1, BUFFER_SIZE - 1)
 			const iy1 = Math.min(iy + 1, BUFFER_SIZE - 1)
 
-			// Height is in R channel (index 0), 4 floats per pixel (RGBA)
-			const h00 = data[(iy * BUFFER_SIZE + ix) * 4]
-			const h10 = data[(iy * BUFFER_SIZE + ix1) * 4]
-			const h01 = data[(iy1 * BUFFER_SIZE + ix) * 4]
-			const h11 = data[(iy1 * BUFFER_SIZE + ix1) * 4]
-
-			return h00 * (1 - fx) * (1 - fy) + h10 * fx * (1 - fy) + h01 * (1 - fx) * fy + h11 * fx * fy
-		},
-		[] // eslint-disable-line react-hooks/exhaustive-deps
-	)
-
-	// Generic channel sampler — same bilinear interpolation as sampleHeight
-	// but reads any RGBA channel (0=height, 1=erosion, 2=grassCoverage, 3=trees).
-	const sampleChannel = useCallback(
-		(worldX, worldZ, channelIndex) => {
-			const { data, origin, size } = cpuDataRef.current
-			if (!data || !origin) return 0
-
-			const u = Math.max(0, Math.min(1, (worldX - origin[0]) / size))
-			const v = Math.max(0, Math.min(1, (worldZ - origin[1]) / size))
-
-			const px = u * (BUFFER_SIZE - 1)
-			const py = v * (BUFFER_SIZE - 1)
-
-			const ix = Math.floor(px)
-			const iy = Math.floor(py)
-			const fx = px - ix
-			const fy = py - iy
-			const ix1 = Math.min(ix + 1, BUFFER_SIZE - 1)
-			const iy1 = Math.min(iy + 1, BUFFER_SIZE - 1)
-
 			const c = channelIndex
 			const h00 = data[(iy * BUFFER_SIZE + ix) * 4 + c]
 			const h10 = data[(iy * BUFFER_SIZE + ix1) * 4 + c]
@@ -272,6 +242,12 @@ const useErosionCompute = () => {
 			return h00 * (1 - fx) * (1 - fy) + h10 * fx * (1 - fy) + h01 * (1 - fx) * fy + h11 * fx * fy
 		},
 		[] // eslint-disable-line react-hooks/exhaustive-deps
+	)
+
+	// Convenience wrapper — most callers only need height (channel 0).
+	const sampleHeight = useCallback(
+		(worldX, worldZ) => sampleChannel(worldX, worldZ, 0),
+		[sampleChannel]
 	)
 
 	return {
