@@ -173,7 +173,7 @@ export const biomes = {
 				textures: { albedo: '/assets/images/ground/terrain_sand.jpg' },
 				uvScale: 0.021,
 				blend: [
-					{ input: 'groundCoverage' },
+					{ input: 'grassCoverage' },
 					{ input: 'slope', range: [0.25, 0.0], noise: 0.1 },
 				],
 			},
@@ -183,7 +183,7 @@ export const biomes = {
 				textures: { albedo: '/assets/images/ground/terrain_grass.jpg' },
 				uvScale: 0.021,
 				blend: [
-					{ input: 'groundCoverage' },
+					{ input: 'grassCoverage' },
 					{ input: 'height', range: [0.34, 0.40] },
 					{ input: 'slope', range: [0.2, 0.0], noise: 0.1 },
 				],

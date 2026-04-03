@@ -13,7 +13,7 @@ const INPUT_VARS = {
 	height: 'normalizedHeight',
 	slope: 'slopeAmount',
 	erosion: 'erosion',
-	groundCoverage: 'groundCoverage',
+	grassCoverage: 'grassCoverage',
 	trees: 'trees',
 	cameraDistance: 'cameraHorizDist',
 }
@@ -225,7 +225,7 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 					// Sample erosion data: R=height, G=erosionOcclusion, B=grassCoverage, A=trees
 					vec4 hmData = texture2D(uHeightmap, terrainUV);
 					float erosion = clamp(hmData.g * 2.0 - 1.0 + 0.5, 0.0, 1.0);
-					float groundCoverage = hmData.b;
+					float grassCoverage = hmData.b;
 					float trees = hmData.a * 2.0 - 1.0;
 
 					// Detail noise for surface breakup (tiles at terrainSize)

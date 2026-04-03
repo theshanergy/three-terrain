@@ -54,7 +54,7 @@ export const TERRAIN_DEFAULTS = {
 	// Config-driven terrain material layers — composited bottom-to-top.
 	// Each layer has textures (full PBR), a tint, uvScale, and blend conditions.
 	// Blend conditions multiply together; each is a smoothstep on a shader input.
-	// Available inputs: height, slope, erosion, groundCoverage, trees.
+	// Available inputs: height, slope, erosion, grassCoverage, trees.
 	// range: [a, b] → smoothstep(a, b, input). If a > b, transition is inverted.
 	// noise: adds breakup * noise to the input before smoothstep.
 	// opacity: caps the final blend weight (default 1.0).
@@ -101,7 +101,7 @@ export const TERRAIN_DEFAULTS = {
 			textures: { albedo: '/assets/images/ground/terrain_sand.jpg' },
 			uvScale: 0.021,
 			blend: [
-				{ input: 'groundCoverage' },
+				{ input: 'grassCoverage' },
 				{ input: 'slope', range: [0.25, 0.0], noise: 0.1 },
 			],
 		},
@@ -111,7 +111,7 @@ export const TERRAIN_DEFAULTS = {
 			textures: { albedo: '/assets/images/ground/terrain_grass.jpg' },
 			uvScale: 0.021,
 			blend: [
-				{ input: 'groundCoverage' },
+				{ input: 'grassCoverage' },
 				{ input: 'height', range: [0.36, 0.42] },
 				{ input: 'slope', range: [0.2, 0.0], noise: 0.1 },
 			],
@@ -131,7 +131,7 @@ export const TERRAIN_DEFAULTS = {
 			roughnessValue: 1.0,
 			opacity: 0.85,
 			blend: [
-				{ input: 'groundCoverage' },
+				{ input: 'grassCoverage' },
 				{ input: 'height', range: [0.36, 0.42] },
 				{ input: 'slope', range: [0.2, 0.0], noise: 0.1 },
 				{ input: 'cameraDistance', range: [150, 0] },
