@@ -1,26 +1,20 @@
-import React, { useEffect, useRef } from 'react'
+import React from 'react'
 import { DefaultLoadingManager } from 'three'
 import useTerrainStore from '../store/terrainStore'
 
+// Set up loading manager callbacks at module level to avoid race conditions.
+// When inside a useEffect, React.StrictMode's mount/cleanup/remount cycle can
+// nullify callbacks while Three.js loading is in flight, and cached assets can
+// finish loading before the effect even runs — both leave sceneLoaded stuck false.
+DefaultLoadingManager.onStart = () => {
+	useTerrainStore.getState().setSceneLoaded(false)
+}
+DefaultLoadingManager.onLoad = () => {
+	useTerrainStore.getState().setSceneLoaded(true)
+}
+
 export default function Loader() {
 	const sceneLoaded = useTerrainStore((state) => state.sceneLoaded)
-	const setSceneLoaded = useTerrainStore((state) => state.setSceneLoaded)
-
-	// Inline loading manager (replaces useLoadingManager hook)
-	const isLoading = useRef(false)
-	useEffect(() => {
-		DefaultLoadingManager.onStart = () => {
-			isLoading.current = true
-			setTimeout(() => isLoading.current && setSceneLoaded(false), 0)
-		}
-		DefaultLoadingManager.onLoad = () => {
-			isLoading.current = false
-			setSceneLoaded(true)
-		}
-		return () => {
-			DefaultLoadingManager.onStart = DefaultLoadingManager.onLoad = null
-		}
-	}, [setSceneLoaded])
 
 	return (
 		<>
