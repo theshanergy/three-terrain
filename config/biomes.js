@@ -22,7 +22,7 @@ export const biomes = {
 						sphericalNormals: { lod3: true },
 						maxLod: 3,
 						scale: { min: 1.2, max: 2.2 },
-						density: 150,
+						density: 600,
 					},
 					{
 						name: 'pine_large_02',
@@ -31,7 +31,7 @@ export const biomes = {
 						sphericalNormals: { lod3: true },
 						maxLod: 3,
 						scale: { min: 1.2, max: 2.2 },
-						density: 150,
+						density: 600,
 					},
 					{
 						name: 'pine_dead',
@@ -40,7 +40,7 @@ export const biomes = {
 						sphericalNormals: { lod3: true },
 						maxLod: 3,
 						scale: { min: 1.0, max: 1.8 },
-						density: 60,
+						density: 40,
 					},
 					{
 						name: 'pine_medium',
