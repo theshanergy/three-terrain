@@ -6,10 +6,12 @@ import { useTerrainContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
 import { useShallow } from 'zustand/react/shallow'
 import { BUFFER_SIZE } from '../config/renderer'
+import { setVec3, computeFogDensity } from '../utils/uniforms'
 import simplex from '../utils/simplex'
 
 import grassVert from '../shaders/grass/grass.vert.glsl?raw'
 import grassFrag from '../shaders/grass/grass.frag.glsl?raw'
+import terrainNormalGlsl from '../shaders/terrain/terrain_normal.glsl?raw'
 
 // Blade mesh constants (match terra)
 const BLADE_SEGS = 4
@@ -143,12 +145,13 @@ const Grass = () => {
 			.replace('%%BLADE_SEGS%%', BLADE_SEGS.toFixed(1))
 			.replace('%%PATCH_SIZE%%', PATCH_SIZE.toFixed(1))
 			.replace('%%HEIGHTMAP_SIZE%%', BUFFER_SIZE.toFixed(1))
+			.replace('%%TERRAIN_NORMAL%%', terrainNormalGlsl)
 
 		// Light direction (halve the Y component for more contrast on blades)
 		const ld = [0, 0, 0]
 		writeLightDir(sunDirection, ld)
 
-		const fogDensity = 1.0 / (viewRange * rootSize)
+		const fogDensity = computeFogDensity(viewRange, rootSize)
 
 		const mat = new RawShaderMaterial({
 			uniforms: {
@@ -156,12 +159,12 @@ const Grass = () => {
 				lightDir: { value: ld },
 				time: { value: 0.0 },
 				map: { value: bladeTexture },
-				heightMap: { value: heightmapTexture },
-				detailNoise: { value: detailTexture },
-				coverageOrigin: { value: [coverageOrigin[0], coverageOrigin[1]] },
-				coverageSize: { value: coverageSize },
-				terrainSize: { value: terrainSize },
-				terrainHeightScale: { value: terrainHeightScale },
+				uHeightmap: { value: heightmapTexture },
+				uDetailNoise: { value: detailTexture },
+				uCoverageOrigin: { value: [coverageOrigin[0], coverageOrigin[1]] },
+				uCoverageSize: { value: coverageSize },
+				uTerrainSize: { value: terrainSize },
+				uTerrainHeightScale: { value: terrainHeightScale },
 				camDir: { value: [1.0, 0.0, 0.0] },
 				drawPos: { value: [0.0, 0.0] },
 				fogColor: { value: [...skyColorHorizon] },
@@ -187,16 +190,10 @@ const Grass = () => {
 		u.waterHeight.value = waterHeight
 		u.windIntensity.value = grassWindIntensity
 		writeLightDir(sunDirection, u.lightDir.value)
-		u.sunColor.value[0] = sunColor[0]
-		u.sunColor.value[1] = sunColor[1]
-		u.sunColor.value[2] = sunColor[2]
-		u.grassColor.value[0] = grassColor[0]
-		u.grassColor.value[1] = grassColor[1]
-		u.grassColor.value[2] = grassColor[2]
-		u.fogColor.value[0] = skyColorHorizon[0]
-		u.fogColor.value[1] = skyColorHorizon[1]
-		u.fogColor.value[2] = skyColorHorizon[2]
-		u.fogDensity.value = 1.0 / (viewRange * rootSize)
+		setVec3(u.sunColor, sunColor)
+		setVec3(u.grassColor, grassColor)
+		setVec3(u.fogColor, skyColorHorizon)
+		u.fogDensity.value = computeFogDensity(viewRange, rootSize)
 	}, [material, waterHeight, grassColor, grassWindIntensity, sunDirection, sunColor, skyColorHorizon, viewRange, rootSize])
 
 	// Refs to track last-assigned terrain textures so we only update on change
@@ -218,15 +215,15 @@ const Grass = () => {
 		u.drawPos.value[1] = camera.position.z
 
 		// Keep coverage in sync (slides as camera moves)
-		u.coverageOrigin.value[0] = terrain.coverageOrigin[0]
-		u.coverageOrigin.value[1] = terrain.coverageOrigin[1]
-		u.coverageSize.value = terrain.coverageSize
+		u.uCoverageOrigin.value[0] = terrain.coverageOrigin[0]
+		u.uCoverageOrigin.value[1] = terrain.coverageOrigin[1]
+		u.uCoverageSize.value = terrain.coverageSize
 		if (terrain.heightmapTexture !== _prevHeightMap.current) {
-			u.heightMap.value = terrain.heightmapTexture
+			u.uHeightmap.value = terrain.heightmapTexture
 			_prevHeightMap.current = terrain.heightmapTexture
 		}
 		if (terrain.detailTexture !== _prevDetailNoise.current) {
-			u.detailNoise.value = terrain.detailTexture
+			u.uDetailNoise.value = terrain.detailTexture
 			_prevDetailNoise.current = terrain.detailTexture
 		}
 	})

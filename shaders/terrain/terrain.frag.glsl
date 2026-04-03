@@ -39,21 +39,7 @@ float heightBlend(float hA, float hB, float blend, float contrast) {
 	return bb / max(ba + bb, 0.001);
 }
 
-// Derive surface normal from the heightmap (central differences).
-// Matches the grass vertex shader's getTerrainNormal exactly.
-vec3 getTerrainNormal(vec2 hmUV) {
-	float texelSize = 1.0 / HEIGHTMAP_SIZE;
-	float worldStep = texelSize * uCoverageSize;
-	float hL = texture2D(uHeightmap, hmUV + vec2(-texelSize, 0.0)).r * uTerrainHeightScale;
-	float hR = texture2D(uHeightmap, hmUV + vec2( texelSize, 0.0)).r * uTerrainHeightScale;
-	float hD = texture2D(uHeightmap, hmUV + vec2(0.0, -texelSize)).r * uTerrainHeightScale;
-	float hU = texture2D(uHeightmap, hmUV + vec2(0.0,  texelSize)).r * uTerrainHeightScale;
-	return normalize(vec3(
-		-(hR - hL) / (2.0 * worldStep),
-		1.0,
-		-(hU - hD) / (2.0 * worldStep)
-	));
-}
+%%TERRAIN_NORMAL%%
 
 void main() {
 	// Compute terrain UV from world position relative to coverage window

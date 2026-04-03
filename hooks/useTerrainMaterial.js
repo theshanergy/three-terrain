@@ -1,12 +1,14 @@
 import { useMemo, useEffect, useRef } from 'react'
-import { RawShaderMaterial, TextureLoader, RepeatWrapping, Vector3 } from 'three'
+import { RawShaderMaterial, TextureLoader, RepeatWrapping } from 'three'
 import { useFrame } from '@react-three/fiber'
 import { useShallow } from 'zustand/react/shallow'
 import useTerrainStore from '../store/terrainStore'
 import { BUFFER_SIZE } from '../config/renderer'
+import { setVec3, computeFogDensity } from '../utils/uniforms'
 
 import terrainVert from '../shaders/terrain/terrain.vert.glsl?raw'
 import terrainFrag from '../shaders/terrain/terrain.frag.glsl?raw'
+import terrainNormalGlsl from '../shaders/terrain/terrain_normal.glsl?raw'
 
 // ---------------------------------------------------------------------------
 // Shader code generation from layer config
@@ -148,11 +150,12 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 	const material = useMemo(() => {
 		if (!heightmapTexture || !detailTexture) return null
 
-		const fogDensity = 1.0 / (params.viewRange * params.rootSize)
+		const fogDensity = computeFogDensity(params.viewRange, params.rootSize)
 
 		// Build fragment shader from template
 		let fragSrc = terrainFrag
 			.replace('%%HEIGHTMAP_SIZE%%', BUFFER_SIZE.toFixed(1))
+			.replace('%%TERRAIN_NORMAL%%', terrainNormalGlsl)
 			.replace('%%LAYER_UNIFORMS%%', shaderCode.uniformDecls)
 			.replace('%%LAYER_BODY%%', shaderCode.body)
 
@@ -200,16 +203,10 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 		u.uCoverageOrigin.value[0] = coverageOrigin[0]
 		u.uCoverageOrigin.value[1] = coverageOrigin[1]
 		u.uCoverageSize.value = coverageSize
-		u.sunColor.value[0] = params.sunColor[0]
-		u.sunColor.value[1] = params.sunColor[1]
-		u.sunColor.value[2] = params.sunColor[2]
-		u.lightDir.value[0] = params.sunDirection[0]
-		u.lightDir.value[1] = params.sunDirection[1]
-		u.lightDir.value[2] = params.sunDirection[2]
-		u.fogColor.value[0] = params.skyColorHorizon[0]
-		u.fogColor.value[1] = params.skyColorHorizon[1]
-		u.fogColor.value[2] = params.skyColorHorizon[2]
-		u.fogDensity.value = 1.0 / (params.viewRange * params.rootSize)
+		setVec3(u.sunColor, params.sunColor)
+		setVec3(u.lightDir, params.sunDirection)
+		setVec3(u.fogColor, params.skyColorHorizon)
+		u.fogDensity.value = computeFogDensity(params.viewRange, params.rootSize)
 	}, [params, coverageOrigin, coverageSize])
 
 	// Per-frame: update camera position uniform

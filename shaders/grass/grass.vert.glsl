@@ -24,12 +24,12 @@ uniform vec3 lightDir;
 uniform vec3 camDir;
 uniform vec2 drawPos;       // camera XZ position
 uniform float time;
-uniform sampler2D heightMap;
-uniform sampler2D detailNoise;
-uniform vec2 coverageOrigin; // heightmap coverage origin (world XZ)
-uniform float coverageSize;  // heightmap coverage extent (world units)
-uniform float terrainSize;
-uniform float terrainHeightScale;
+uniform sampler2D uHeightmap;
+uniform sampler2D uDetailNoise;
+uniform vec2 uCoverageOrigin; // heightmap coverage origin (world XZ)
+uniform float uCoverageSize;  // heightmap coverage extent (world units)
+uniform float uTerrainSize;
+uniform float uTerrainHeightScale;
 uniform float waterHeight;   // normalised height: lower grass bound
 uniform vec3 grassColor;
 uniform float windIntensity;
@@ -51,20 +51,7 @@ vec2 rotate(float x, float y, vec2 r) {
 	return vec2(x * r.x - y * r.y, x * r.y + y * r.x);
 }
 
-// Central-difference normal — mirrors getTerrainNormal() in useTerrainMaterial.js.
-vec3 getTerrainNormal(vec2 samplePos) {
-	float texelSize = 1.0 / HEIGHTMAP_SIZE;
-	float worldStep = texelSize * coverageSize;
-	float hL = texture2D(heightMap, samplePos + vec2(-texelSize, 0.0)).r * terrainHeightScale;
-	float hR = texture2D(heightMap, samplePos + vec2( texelSize, 0.0)).r * terrainHeightScale;
-	float hD = texture2D(heightMap, samplePos + vec2(0.0, -texelSize)).r * terrainHeightScale;
-	float hU = texture2D(heightMap, samplePos + vec2(0.0,  texelSize)).r * terrainHeightScale;
-	return normalize(vec3(
-		-(hR - hL) / (2.0 * worldStep),
-		1.0,
-		-(hU - hD) / (2.0 * worldStep)
-	));
-}
+%%TERRAIN_NORMAL%%
 
 void main() {
 	float vi = mod(vindex, BLADE_VERTS);
@@ -108,7 +95,7 @@ void main() {
 	vec2 bladePos = offset.xy + gridOffset;
 
 	// Heightmap UV from coverage window
-	vec2 samplePos = (bladePos - coverageOrigin) / coverageSize;
+	vec2 samplePos = (bladePos - uCoverageOrigin) / uCoverageSize;
 
 	// Circular distance falloff — shrink blades near the patch edge
 	// so there's no visible hard boundary as the camera moves.
@@ -122,7 +109,7 @@ void main() {
 		samplePos.x - time / 2500.0,
 		samplePos.y - time / 200.0
 	) * 6.0;
-	float wind = texture2D(detailNoise, windUV).r;
+	float wind = texture2D(uDetailNoise, windUV).r;
 	wind = (clamp(wind, 0.25, 1.0) - 0.25) * (1.0 / 0.75);
 	wind = wind * wind * windIntensity;
 	wind *= hpct;
@@ -140,14 +127,14 @@ void main() {
 	// logic exactly so blades appear where the ground texture is green.
 	// ---------------------------------------------------------------
 
-	// Sample heightfield: R=height, G=erosion occlusion, B=ridgemap, A=trees
-	vec4 hdata = texture2D(heightMap, samplePos);
+	// Sample heightfield: R=height, G=erosionOcclusion, B=grassCoverage, A=trees
+	vec4 hdata = texture2D(uHeightmap, samplePos);
 	float normalizedHeight = hdata.r;
-	float altitude = normalizedHeight * terrainHeightScale;
+	float altitude = normalizedHeight * uTerrainHeightScale;
 
 	// Detail noise breakup (tiling UV, same as terrain material)
-	vec2 detailUV = fract(bladePos / terrainSize + vec2(0.5));
-	float breakup = texture2D(detailNoise, detailUV).x;
+	vec2 detailUV = fract(bladePos / uTerrainSize + vec2(0.5));
+	float breakup = texture2D(uDetailNoise, detailUV).x;
 
 	// Slope via heightmap-derived normal (matches terrain material's getTerrainNormal)
 	vec3 surfNormal = getTerrainNormal(samplePos);
@@ -194,10 +181,9 @@ void main() {
 	vColor.rgb = vColor.rgb * sunColor * color;
 	vColor.rgb = min(vColor.rgb + specular, 1.0);
 
-	// Terrain surface lighting — approximate baked lightmap by computing
-	// NdotL from the heightmap-derived terrain normal and the sun direction.
-	// This darkens grass in valleys facing away from the sun and brightens
-	// sun-facing slopes, similar to terra's precomputed lightmap.
+	// Terrain surface lighting — compute NdotL from the heightmap-derived
+	// terrain normal and the sun direction. Darkens grass in valleys facing
+	// away from the sun and brightens sun-facing slopes.
 	float terrainLight = max(dot(surfNormal, lightDir), 0.0) * 0.5 + 0.5;
 	vColor.rgb *= terrainLight;
 
