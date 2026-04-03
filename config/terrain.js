@@ -116,6 +116,27 @@ export const TERRAIN_DEFAULTS = {
 				{ input: 'slope', range: [0.2, 0.0], noise: 0.1 },
 			],
 		},
+		// Near-camera dirt: blends dirt over grass within the grass blade radius,
+		// so looking straight down you see dirt through the blades rather than the grass texture.
+		// cameraDistance range [150, 0] → 0 weight at 150 world units, 1 weight at the camera.
+		// The other conditions mirror the grass layer so it only activates where grass would appear.
+		{
+			name: 'grassDirt',
+			tint: [0.22, 0.17, 0.12],
+			textures: {
+				albedo: '/assets/images/ground/brown_mud_dry_diff_1k.jpg',
+				normal: '/assets/images/ground/brown_mud_dry_nor_gl_1k.jpg',
+			},
+			uvScale: 0.04,
+			roughnessValue: 1.0,
+			opacity: 0.85,
+			blend: [
+				{ input: 'groundCoverage' },
+				{ input: 'height', range: [0.36, 0.42] },
+				{ input: 'slope', range: [0.2, 0.0], noise: 0.1 },
+				{ input: 'cameraDistance', range: [150, 0] },
+			],
+		},
 	],
 
 	// Vegetation

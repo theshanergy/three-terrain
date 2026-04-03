@@ -15,6 +15,7 @@ const INPUT_VARS = {
 	erosion: 'erosion',
 	groundCoverage: 'groundCoverage',
 	trees: 'trees',
+	cameraDistance: 'cameraHorizDist',
 }
 
 // Build a GLSL expression for a single blend factor from layer conditions
@@ -234,6 +235,9 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 					float normalizedHeight = vWorldPos.y / uTerrainHeightScale;
 					vec3 terrainNormal = getTerrainNormal(terrainUV);
 					float slopeAmount = 1.0 - terrainNormal.y;
+
+					// Horizontal distance from camera (world units) for near-camera layer blending
+					float cameraHorizDist = length(vWorldPos.xz - cameraPosition.xz);
 
 					// --- Generated layer blend, sample, and composite ---
 					${shaderCode.body}
