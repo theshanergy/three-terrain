@@ -1,30 +1,27 @@
 import { create } from 'zustand'
-import { TERRAIN_DEFAULTS, getGrassVegetation } from '../config/terrain'
-import { biomes } from '../config/biomes'
+import { TERRAIN_DEFAULTS } from '../config/terrain'
+import { LOD_DEFAULTS } from '../config/renderer'
+import { biomes, DEFAULT_BIOME, getBiomePresetList } from '../config/biomes'
+import { getGrassVegetation } from '../utils/terrain/layerUtils'
+import { normalizeDirection } from '../utils/math'
 
-export const normalizeDirection = (arr) => {
-	const len = Math.sqrt(arr[0] * arr[0] + arr[1] * arr[1] + arr[2] * arr[2])
-	return len > 0 ? [arr[0] / len, arr[1] / len, arr[2] / len] : [0, 1, 0]
-}
-
-export function getBiomePresetList() {
-	return Object.entries(biomes).map(([id, b]) => ({ id, name: b.name }))
-}
+export { normalizeDirection, getBiomePresetList }
 
 // Extract grass vegetation props from terrainLayers into flat store values.
 // This avoids mutating terrainLayers (which would recompile shaders) when
 // the user tweaks grass color or wind in the GUI.
+const _defaultGrass = getGrassVegetation(TERRAIN_DEFAULTS.terrainLayers)
 function extractGrassProps(layers) {
 	const gv = getGrassVegetation(layers)
 	return {
-		grassColor: gv?.color ?? [0.39, 0.54, 0.23],
-		grassWindIntensity: gv?.windIntensity ?? 1.5,
+		grassColor: gv?.color ?? _defaultGrass?.color,
+		grassWindIntensity: gv?.windIntensity ?? _defaultGrass?.windIntensity,
 		grassEnabled: gv !== null,
 	}
 }
 
 // Strip non-state keys (name, description) from merged biome defaults
-const { name: _, description: __, ...defaults } = { ...TERRAIN_DEFAULTS, ...biomes.mountain }
+const { name: _, description: __, ...defaults } = { ...TERRAIN_DEFAULTS, ...LOD_DEFAULTS, ...biomes[DEFAULT_BIOME] }
 
 const useTerrainStore = create((set, get) => ({
 	// All terrain parameter defaults
@@ -41,14 +38,6 @@ const useTerrainStore = create((set, get) => ({
 	setSceneLoaded: (v) => set({ sceneLoaded: v }),
 	performanceDegraded: false,
 	setPerformanceDegraded: (v) => set({ performanceDegraded: v }),
-
-	// LOD / Quadtree
-	tileResolution: 32,
-	minTileSize: 32,
-	rootSize: 2048,
-	viewRange: 5,
-	lodSplitFactor: 2.5,
-	lodHysteresis: 1.3,
 
 	// Preset application
 	applyPreset: (preset) => {

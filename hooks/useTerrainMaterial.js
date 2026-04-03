@@ -2,7 +2,7 @@ import { useMemo, useEffect, useRef } from 'react'
 import { MeshStandardMaterial, Vector2, TextureLoader, RepeatWrapping, SRGBColorSpace } from 'three'
 import { useShallow } from 'zustand/react/shallow'
 import useTerrainStore from '../store/terrainStore'
-import { BUFFER_SIZE } from '../config/terrain'
+import { BUFFER_SIZE } from '../config/renderer'
 
 // ---------------------------------------------------------------------------
 // Shader code generation from layer config

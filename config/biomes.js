@@ -3,6 +3,12 @@
 
 import { TERRAIN_DEFAULTS } from './terrain'
 
+export const DEFAULT_BIOME = 'mountain'
+
+export function getBiomePresetList() {
+	return Object.entries(biomes).map(([id, b]) => ({ id, name: b.name }))
+}
+
 // Helper: clone default terrainLayers, injecting vegetation into a named layer.
 function withLayerVegetation(overrides) {
 	return TERRAIN_DEFAULTS.terrainLayers.map((layer) => {

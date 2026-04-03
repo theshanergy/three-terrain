@@ -5,7 +5,7 @@ import { InstancedBufferGeometry, InstancedBufferAttribute, BufferAttribute, Raw
 import { useTerrainContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
 import { useShallow } from 'zustand/react/shallow'
-import { BUFFER_SIZE } from '../config/terrain'
+import { BUFFER_SIZE } from '../config/renderer'
 import simplex from '../utils/simplex'
 
 import grassVert from '../shaders/grass/grass.vert.glsl?raw'

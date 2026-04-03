@@ -18,7 +18,8 @@ import {
 } from 'three'
 
 import useTerrainStore from '../store/terrainStore'
-import { BUFFER_SIZE, TERRAIN_DEFAULTS } from '../config/terrain'
+import { BUFFER_SIZE } from '../config/renderer'
+import { TERRAIN_DEFAULTS } from '../config/terrain'
 import commonGlsl from '../shaders/erosion/common.glsl?raw'
 import heightmapFrag from '../shaders/erosion/heightmap.frag.glsl?raw'
 import detailFrag from '../shaders/erosion/detail.frag.glsl?raw'

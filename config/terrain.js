@@ -1,7 +1,3 @@
-// GPU compute configuration shared between useErosionCompute and useTerrainMaterial.
-// Both the render target size and the GLSL texelSize constant must use this value.
-export const BUFFER_SIZE = 1024
-
 export const TERRAIN_DEFAULTS = {
 	// Environment
 	sunDirection: [0.545, 0.365, 0.4],
@@ -123,7 +119,7 @@ export const TERRAIN_DEFAULTS = {
 			vegetation: [
 				{
 					type: 'grass',
-					color: [0.39, 0.54, 0.23],
+					color: [0.467, 0.541, 0.231],
 					windIntensity: 1.5,
 				},
 			],
@@ -157,62 +153,4 @@ export const TERRAIN_DEFAULTS = {
 	waterMaxVisibleDepth: 8.0,
 	waterEdgeFadeDistance: 0.25,
 	waterColor: [0.0, 0.12, 0.06],
-}
-
-// ---------------------------------------------------------------------------
-// Blend channel mapping — bridges GPU heightmap channels to CPU blend evaluation.
-// The heightmap stores vec4(height, erosionOcclusion, grassCoverage, trees).
-// These constants let vegetation placement evaluate layer blend conditions on CPU
-// using the same data the material shader uses on GPU.
-// ---------------------------------------------------------------------------
-
-// Maps blend input names to RGBA channel indices in the heightmap texture.
-export const BLEND_CHANNEL_MAP = {
-	height: 0,
-	erosion: 1,
-	grassCoverage: 2,
-	trees: 3,
-}
-
-// Remap raw [0,1] channel values to match the material shader's interpretation.
-// Must stay in sync with useTerrainMaterial's hmData decode.
-export const BLEND_CHANNEL_REMAP = {
-	// height: identity — normalizedHeight ≈ raw R channel
-	erosion: (v) => Math.max(0, Math.min(1, v * 2 - 0.5)),
-	trees: (v) => v * 2 - 1,
-	// grassCoverage: identity — raw B channel
-}
-
-// ---------------------------------------------------------------------------
-// Terrain layer utilities — extract vegetation from terrainLayers
-// ---------------------------------------------------------------------------
-
-/** Collect all model-based (non-grass) vegetation entries from terrain layers.
- *  Each entry is augmented with the parent layer's blend conditions so vegetation
- *  placement can use the layer as the single source of truth. */
-export function getModelVegetation(layers) {
-	const result = []
-	for (const layer of layers) {
-		if (!layer.vegetation) continue
-		for (const veg of layer.vegetation) {
-			if (veg.type !== 'grass') {
-				result.push({
-					...veg,
-					layerBlend: layer.blend || [],
-				})
-			}
-		}
-	}
-	return result
-}
-
-/** Find the grass vegetation entry from terrain layers (if any). */
-export function getGrassVegetation(layers) {
-	for (const layer of layers) {
-		if (!layer.vegetation) continue
-		for (const veg of layer.vegetation) {
-			if (veg.type === 'grass') return veg
-		}
-	}
-	return null
 }

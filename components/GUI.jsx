@@ -1,5 +1,6 @@
 import { useControls, folder } from 'leva'
-import useTerrainStore, { getBiomePresetList, normalizeDirection } from '../store/terrainStore'
+import useTerrainStore, { normalizeDirection } from '../store/terrainStore'
+import { DEFAULT_BIOME, getBiomePresetList } from '../config/biomes'
 
 const CONTROLS_CONFIG = {
 	Erosion: {
@@ -170,7 +171,7 @@ const GUI = () => {
 
 	useControls('Biome Presets', {
 		preset: {
-			value: 'mountain',
+			value: DEFAULT_BIOME,
 			options: biomePresetOptions,
 			onChange: (v) => useTerrainStore.getState().applyPresetById(v),
 		},

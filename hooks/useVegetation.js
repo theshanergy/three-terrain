@@ -3,7 +3,7 @@ import { Matrix4 } from 'three'
 import { useGLTF } from '@react-three/drei'
 
 import useTerrainStore from '../store/terrainStore'
-import { getModelVegetation } from '../config/terrain'
+import { getModelVegetation } from '../utils/terrain/layerUtils'
 
 // Extract model-based vegetation from terrainLayers (memoised by layer reference)
 const selectTerrainLayers = (state) => state.terrainLayers

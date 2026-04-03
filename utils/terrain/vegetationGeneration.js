@@ -1,6 +1,6 @@
 import { Object3D, Matrix4 } from 'three'
 import { createSeededRandom, hashCoords } from '../seededRandom'
-import { BLEND_CHANNEL_MAP, BLEND_CHANNEL_REMAP } from '../../config/terrain'
+import { BLEND_CHANNEL_MAP, BLEND_CHANNEL_REMAP } from './layerUtils'
 
 /**
  * Vegetation Generation Utilities
