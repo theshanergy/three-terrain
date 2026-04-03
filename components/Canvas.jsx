@@ -1,4 +1,4 @@
-import { Suspense, lazy } from 'react'
+import { Suspense, useEffect, lazy } from 'react'
 import { Canvas } from '@react-three/fiber'
 import { PerformanceMonitor } from '@react-three/drei'
 
@@ -12,6 +12,15 @@ import Loader from './Loader'
 
 // Dev-only performance monitor - completely excluded from production bundle
 const PerfMonitor = import.meta.env.DEV ? lazy(() => import('./PerformanceMonitor')) : null
+
+// Signals sceneLoaded=true once the Suspense boundary commits (all assets resolved).
+function SceneReady() {
+	const setSceneLoaded = useTerrainStore((s) => s.setSceneLoaded)
+	useEffect(() => {
+		setSceneLoaded(true)
+	}, [setSceneLoaded])
+	return null
+}
 
 // Canvas component
 const ThreeCanvas = () => {
@@ -37,6 +46,7 @@ const ThreeCanvas = () => {
 						<Sun />
 						<Sky />
 						<Terrain />
+						<SceneReady />
 					</Suspense>
 				</TerrainProvider>
 			</Canvas>
