@@ -47,7 +47,7 @@ function acquireMatrix() {
  * @returns {Array} Array of matrices for this cell
  */
 const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTileSize, slopeEps, densityMultiplier) => {
-	const { sampleHeight, terrainHeightScale } = terrain
+	const { sampleHeight, terrainHeightScale, waterHeight } = terrain
 	const { scale, slope, height, density } = config
 
 	const matrices = []
@@ -101,7 +101,9 @@ const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTil
 		const vegX = minX + random() * minTileSize
 		const vegZ = minZ + random() * minTileSize
 
-		const vegY = sampleHeight(vegX, vegZ) * terrainHeightScale
+		const normalizedHeight = sampleHeight(vegX, vegZ)
+		if (normalizedHeight <= waterHeight) continue
+		const vegY = normalizedHeight * terrainHeightScale
 		if (vegY < height.min || vegY > height.max) continue
 
 		// Slope check (inlined to avoid getNormal overhead)
