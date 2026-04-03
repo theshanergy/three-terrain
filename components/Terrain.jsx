@@ -8,6 +8,7 @@ import useTerrainMaterial from '../hooks/useTerrainMaterial'
 import useWaterMaterial from '../hooks/useWaterMaterial'
 import TerrainTile from './TerrainTile'
 import Vegetation from './Vegetation'
+import Grass from './Grass'
 
 /**
  * Terrain - Camera-driven infinite LOD terrain using a grid of quadtree roots.
@@ -128,6 +129,7 @@ const Terrain = () => {
 				/>
 			))}
 			<Vegetation leafTiles={leafTiles} />
+			<Grass />
 		</group>
 	)
 }

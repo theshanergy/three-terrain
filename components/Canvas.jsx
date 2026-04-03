@@ -7,7 +7,6 @@ import { TerrainProvider } from '../context/TerrainContext'
 import Sun from './Sun'
 import Sky from './Sky'
 import Terrain from './Terrain'
-import Grass from './Grass'
 import Camera from './Camera'
 import Loader from './Loader'
 
@@ -38,7 +37,6 @@ const ThreeCanvas = () => {
 						<Sun />
 						<Sky />
 						<Terrain />
-						<Grass />
 					</Suspense>
 				</TerrainProvider>
 			</Canvas>
