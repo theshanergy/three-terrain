@@ -1,5 +1,6 @@
 import { Object3D, Matrix4 } from 'three'
 import { createSeededRandom, hashCoords } from '../seededRandom'
+import { BLEND_CHANNEL_MAP, BLEND_CHANNEL_REMAP } from '../../config/terrain'
 
 /**
  * Vegetation Generation Utilities
@@ -34,21 +35,59 @@ function acquireMatrix() {
 	return _matrixPool[_matrixPoolIndex++]
 }
 
+// GLSL-equivalent smoothstep for CPU blend evaluation
+function smoothstep(a, b, x) {
+	if (a === b) return x >= a ? 1 : 0
+	const t = Math.max(0, Math.min(1, (x - a) / (b - a)))
+	return t * t * (3 - 2 * t)
+}
+
+// Evaluate a layer's blend weight at a world position, mirroring the GPU material shader.
+// Multiplies all blend conditions; returns 0–1.
+function computeLayerBlendWeight(worldX, worldZ, layerBlend, sampleChannel, slopeAmount) {
+	let weight = 1.0
+	for (const cond of layerBlend) {
+		let value
+		const channel = BLEND_CHANNEL_MAP[cond.input]
+		if (channel !== undefined) {
+			const raw = sampleChannel(worldX, worldZ, channel)
+			const remap = BLEND_CHANNEL_REMAP[cond.input]
+			value = remap ? remap(raw) : raw
+		} else if (cond.input === 'slope') {
+			value = slopeAmount
+		} else {
+			// Skip view-dependent inputs (cameraDistance) and unknowns
+			continue
+		}
+		if (cond.range) {
+			weight *= smoothstep(cond.range[0], cond.range[1], value)
+		} else {
+			weight *= value
+		}
+	}
+	return weight
+}
+
 /**
  * Generate vegetation for a single minimum-size cell.
  * This is the atomic unit - positions within a cell never change.
  *
+ * Placement is governed by the parent terrain layer's blend weight (evaluated
+ * on CPU from the same heightmap channels the GPU material shader uses).
+ * The blend weight acts as a probabilistic gate: 0 → reject, 1 → accept,
+ * intermediate values scale acceptance probability for natural density falloff.
+ *
  * @param {number} cellX - Cell center X (world coordinates)
  * @param {number} cellZ - Cell center Z (world coordinates)
  * @param {Object} terrain - Terrain query functions from context
- * @param {Object} config - Vegetation type config
+ * @param {Object} config - Vegetation type config (includes layerBlend from parent layer)
  * @param {number} typeIndex - Vegetation type index for seeding
  * @param {number} densityMultiplier - Global density scale factor
  * @returns {Array} Array of matrices for this cell
  */
 const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTileSize, slopeEps, densityMultiplier) => {
-	const { sampleHeight, terrainHeightScale, waterHeight } = terrain
-	const { scale, slope, height, density } = config
+	const { sampleHeight, sampleChannel, terrainHeightScale, waterHeight } = terrain
+	const { scale, density, layerBlend = [] } = config
 
 	const matrices = []
 
@@ -63,13 +102,9 @@ const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTil
 	const cellSeed = hashCoords(gridX, gridZ, 88888 + typeIndex * 1000)
 	const random = createSeededRandom(cellSeed)
 
-	// Convert slope range to normal Y threshold
-	const slopeMinNormalY = 1 - slope.max
-	const slopeMaxNormalY = 1 - slope.min
-
-	// Pre-compute scaled inverse for normal calculation:
-	// folds terrainHeightScale into the constant so slope samples skip the per-sample multiply
-	const scaledInv2Eps = terrainHeightScale / (2 * slopeEps)
+	// Only compute slope derivatives if a blend condition actually uses slope
+	const needsSlope = layerBlend.some((c) => c.input === 'slope')
+	const scaledInv2Eps = needsSlope ? terrainHeightScale / (2 * slopeEps) : 0
 
 	// Calculate expected count for this cell
 	// density = items per square kilometer (1,000,000 sq m)
@@ -104,17 +139,24 @@ const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTil
 		const normalizedHeight = sampleHeight(vegX, vegZ)
 		if (normalizedHeight <= waterHeight) continue
 		const vegY = normalizedHeight * terrainHeightScale
-		if (vegY < height.min || vegY > height.max) continue
 
-		// Slope check (inlined to avoid getNormal overhead)
-		const hL = sampleHeight(vegX - slopeEps, vegZ)
-		const hR = sampleHeight(vegX + slopeEps, vegZ)
-		const hD = sampleHeight(vegX, vegZ - slopeEps)
-		const hU = sampleHeight(vegX, vegZ + slopeEps)
-		const nx = -(hR - hL) * scaledInv2Eps
-		const nz = -(hU - hD) * scaledInv2Eps
-		const normalY = 1 / Math.sqrt(nx * nx + 1 + nz * nz)
-		if (normalY < slopeMinNormalY || normalY > slopeMaxNormalY) continue
+		// Compute slope only if a blend condition needs it
+		let slopeAmount = 0
+		if (needsSlope) {
+			const hL = sampleHeight(vegX - slopeEps, vegZ)
+			const hR = sampleHeight(vegX + slopeEps, vegZ)
+			const hD = sampleHeight(vegX, vegZ - slopeEps)
+			const hU = sampleHeight(vegX, vegZ + slopeEps)
+			const nx = -(hR - hL) * scaledInv2Eps
+			const nz = -(hU - hD) * scaledInv2Eps
+			const normalY = 1 / Math.sqrt(nx * nx + 1 + nz * nz)
+			slopeAmount = 1 - normalY
+		}
+
+		// Evaluate parent layer's blend weight — single source of truth for placement.
+		// The blend weight mirrors the GPU material shader's layer compositing.
+		const blendWeight = computeLayerBlendWeight(vegX, vegZ, layerBlend, sampleChannel, slopeAmount)
+		if (blendWeight <= 0 || random() > blendWeight) continue
 
 		// Random scale and rotation
 		const vegScale = scale.min + random() * (scale.max - scale.min)

@@ -24,8 +24,6 @@ export const biomes = {
 					sphericalNormals: { lod3: true },
 					maxLod: 3,
 					scale: { min: 1.2, max: 2.2 },
-					slope: { min: 0, max: 0.15 },
-					height: { min: 1500, max: 2120 },
 					density: 150,
 				},
 				{
@@ -35,8 +33,6 @@ export const biomes = {
 					sphericalNormals: { lod3: true },
 					maxLod: 3,
 					scale: { min: 1.2, max: 2.2 },
-					slope: { min: 0, max: 0.15 },
-					height: { min: 1500, max: 2050 },
 					density: 150,
 				},
 				{
@@ -46,8 +42,6 @@ export const biomes = {
 					sphericalNormals: { lod3: true },
 					maxLod: 3,
 					scale: { min: 1.0, max: 1.8 },
-					slope: { min: 0, max: 0.15 },
-					height: { min: 1536, max: 2080 },
 					density: 60,
 				},
 				{
@@ -57,8 +51,6 @@ export const biomes = {
 					sphericalNormals: { lod3: true },
 					maxLod: 3,
 					scale: { min: 1.0, max: 1.5 },
-					slope: { min: 0, max: 0.15 },
-					height: { min: 1490, max: 2120 },
 					density: 80,
 				},
 			],
