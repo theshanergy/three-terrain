@@ -91,11 +91,6 @@ export const TERRAIN_DEFAULTS = {
 			blend: [{ input: 'height', range: [0.49, 0.57], noise: 0.02 }],
 		},
 		{
-			name: 'trees',
-			blend: [{ input: 'trees', range: [0.36, 0.82] }],
-			opacity: 0.6,
-		},
-		{
 			name: 'sand',
 			tint: [0.76, 0.7, 0.5],
 			textures: { albedo: '/assets/images/ground/terrain_sand.jpg' },

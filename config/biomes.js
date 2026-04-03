@@ -5,58 +5,55 @@ import { TERRAIN_DEFAULTS } from './terrain'
 
 export const DEFAULT_BIOME = 'mountain'
 
-// Helper: clone default terrainLayers, injecting vegetation into a named layer.
-function withLayerVegetation(overrides) {
-	return TERRAIN_DEFAULTS.terrainLayers.map((layer) => {
-		const veg = overrides[layer.name]
-		return veg ? { ...layer, vegetation: veg } : layer
-	})
-}
-
 export const biomes = {
 	mountain: {
 		name: 'Mountain',
 		description: 'Rugged alpine terrain with deep erosion gullies and snow-capped peaks.',
-		terrainLayers: withLayerVegetation({
-			trees: [
-				{
-					name: 'pine_large',
-					model: '/assets/models/environment/pine_trees.glb',
-					meshes: { lod0: 'SM_Pine01', lod1: 'SM_Pine01_lod1', lod2: 'SM_Pine01_lod2', lod3: 'SM_Pine01_lod3' },
-					sphericalNormals: { lod3: true },
-					maxLod: 3,
-					scale: { min: 1.2, max: 2.2 },
-					density: 150,
-				},
-				{
-					name: 'pine_large_02',
-					model: '/assets/models/environment/pine_trees.glb',
-					meshes: { lod0: 'SM_Pine02', lod1: 'SM_Pine02_lod1', lod2: 'SM_Pine02_lod2', lod3: 'SM_Pine02_lod3' },
-					sphericalNormals: { lod3: true },
-					maxLod: 3,
-					scale: { min: 1.2, max: 2.2 },
-					density: 150,
-				},
-				{
-					name: 'pine_dead',
-					model: '/assets/models/environment/pine_trees.glb',
-					meshes: { lod0: 'SM_PineDead01', lod1: 'SM_PineDead01_lod1', lod2: 'SM_PineDead01_lod2', lod3: 'SM_PineDead01_lod3' },
-					sphericalNormals: { lod3: true },
-					maxLod: 3,
-					scale: { min: 1.0, max: 1.8 },
-					density: 60,
-				},
-				{
-					name: 'pine_medium',
-					model: '/assets/models/environment/pine_trees.glb',
-					meshes: { lod0: 'SM_PineMedium01', lod1: 'SM_PineMedium01_lod1', lod2: 'SM_PineMedium01_lod2', lod3: 'SM_PineMedium01_lod3' },
-					sphericalNormals: { lod3: true },
-					maxLod: 3,
-					scale: { min: 1.0, max: 1.5 },
-					density: 80,
-				},
-			],
-		}),
+		terrainLayers: [
+			...TERRAIN_DEFAULTS.terrainLayers,
+			{
+				name: 'trees',
+				blend: [{ input: 'trees', range: [0.36, 0.82] }],
+				vegetation: [
+					{
+						name: 'pine_large',
+						model: '/assets/models/environment/pine_trees.glb',
+						meshes: { lod0: 'SM_Pine01', lod1: 'SM_Pine01_lod1', lod2: 'SM_Pine01_lod2', lod3: 'SM_Pine01_lod3' },
+						sphericalNormals: { lod3: true },
+						maxLod: 3,
+						scale: { min: 1.2, max: 2.2 },
+						density: 150,
+					},
+					{
+						name: 'pine_large_02',
+						model: '/assets/models/environment/pine_trees.glb',
+						meshes: { lod0: 'SM_Pine02', lod1: 'SM_Pine02_lod1', lod2: 'SM_Pine02_lod2', lod3: 'SM_Pine02_lod3' },
+						sphericalNormals: { lod3: true },
+						maxLod: 3,
+						scale: { min: 1.2, max: 2.2 },
+						density: 150,
+					},
+					{
+						name: 'pine_dead',
+						model: '/assets/models/environment/pine_trees.glb',
+						meshes: { lod0: 'SM_PineDead01', lod1: 'SM_PineDead01_lod1', lod2: 'SM_PineDead01_lod2', lod3: 'SM_PineDead01_lod3' },
+						sphericalNormals: { lod3: true },
+						maxLod: 3,
+						scale: { min: 1.0, max: 1.8 },
+						density: 60,
+					},
+					{
+						name: 'pine_medium',
+						model: '/assets/models/environment/pine_trees.glb',
+						meshes: { lod0: 'SM_PineMedium01', lod1: 'SM_PineMedium01_lod1', lod2: 'SM_PineMedium01_lod2', lod3: 'SM_PineMedium01_lod3' },
+						sphericalNormals: { lod3: true },
+						maxLod: 3,
+						scale: { min: 1.0, max: 1.5 },
+						density: 80,
+					},
+				],
+			},
+		],
 		waterShorelineDepthThreshold: 17,
 		waterShallowDepthThreshold: 137,
 		waterMaxVisibleDepth: 55,
@@ -66,7 +63,7 @@ export const biomes = {
 		name: 'Desert',
 		description: 'Flat arid sandy terrain with gentle rolling dunes.',
 		sunDirection: [0.6, 0.3, 0.35],
-		sunColor: [0.820, 0.686, 0.286],
+		sunColor: [0.82, 0.686, 0.286],
 		skyColorZenith: [0.35, 0.55, 0.8],
 		skyColorHorizon: [0.8, 0.78, 0.7],
 		// Very gentle erosion — smooth rounded dune shapes, no canyon carving
@@ -174,21 +171,14 @@ export const biomes = {
 				tint: [0.7, 0.68, 0.6],
 				textures: { albedo: '/assets/images/ground/terrain_sand.jpg' },
 				uvScale: 0.021,
-				blend: [
-					{ input: 'grassCoverage' },
-					{ input: 'slope', range: [0.25, 0.0], noise: 0.1 },
-				],
+				blend: [{ input: 'grassCoverage' }, { input: 'slope', range: [0.25, 0.0], noise: 0.1 }],
 			},
 			{
 				name: 'grass',
 				tint: [0.25, 0.28, 0.17],
 				textures: { albedo: '/assets/images/ground/terrain_grass.jpg' },
 				uvScale: 0.021,
-				blend: [
-					{ input: 'grassCoverage' },
-					{ input: 'height', range: [0.34, 0.40] },
-					{ input: 'slope', range: [0.2, 0.0], noise: 0.1 },
-				],
+				blend: [{ input: 'grassCoverage' }, { input: 'height', range: [0.34, 0.4] }, { input: 'slope', range: [0.2, 0.0], noise: 0.1 }],
 				// No grass vegetation in winter — ground texture only
 			},
 		],
@@ -203,7 +193,7 @@ export const biomes = {
 	moderateErosion: {
 		name: 'Moderate Erosion',
 		description: 'Clearly visible erosion gullies at moderate strength.',
-		erosionStrength: 0.10,
+		erosionStrength: 0.1,
 	},
 
 	fineGullies: {
