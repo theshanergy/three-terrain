@@ -15,11 +15,11 @@ precision highp float;
 #define BLADE_DIVS (BLADE_SEGS + 1.0)
 #define BLADE_VERTS (BLADE_DIVS * 2.0)
 
-const vec3 LIGHT_COLOR = vec3(1.0, 1.0, 0.99);
 const vec3 SPECULAR_COLOR = vec3(1.0, 1.0, 0.0);
 
 uniform mat4 modelViewMatrix;
 uniform mat4 projectionMatrix;
+uniform vec3 sunColor;
 uniform vec3 lightDir;
 uniform vec3 camDir;
 uniform vec2 drawPos;       // camera XZ position
@@ -172,8 +172,8 @@ void main() {
 
 	vpos *= degenerate;
 
-	// Lighting — slight boost to compensate for blade self-shadowing
-	vec3 color = grassColor * 1.1;
+	// Lighting — per-channel boost matching terra's warm grass tint
+	vec3 color = min(vec3(grassColor.r * 1.25, grassColor.g * 1.25, grassColor.b * 0.95), 1.0);
 
 	float diffuse = abs(dot(normal, lightDir));
 	float specMag = max(-dot(normal, lightDir), 0.0) * max(-dot(normal, camDir), 0.0);
@@ -191,8 +191,15 @@ void main() {
 		light * 0.95 + sin(offset.x * 99.0) * 0.05,
 		1.0
 	);
-	vColor.rgb = vColor.rgb * LIGHT_COLOR * color;
+	vColor.rgb = vColor.rgb * sunColor * color;
 	vColor.rgb = min(vColor.rgb + specular, 1.0);
+
+	// Terrain surface lighting — approximate baked lightmap by computing
+	// NdotL from the heightmap-derived terrain normal and the sun direction.
+	// This darkens grass in valleys facing away from the sun and brightens
+	// sun-facing slopes, similar to terra's precomputed lightmap.
+	float terrainLight = max(dot(surfNormal, lightDir), 0.0) * 0.5 + 0.5;
+	vColor.rgb *= terrainLight;
 
 	// Blade texture UV
 	vUv = vec2(bedge, di * 2.0);

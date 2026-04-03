@@ -31,7 +31,7 @@ const TerrainTile = memo(({ node, edgeStitchInfo, terrainMaterial, waterMaterial
 
 	return (
 		<group position={position}>
-			{terrainMaterial && <mesh geometry={terrainGeometry} material={terrainMaterial} receiveShadow />}
+			{terrainMaterial && <mesh geometry={terrainGeometry} material={terrainMaterial} />}
 			{waterMaterial && waterGeometry && <mesh geometry={waterGeometry} material={waterMaterial} />}
 		</group>
 	)

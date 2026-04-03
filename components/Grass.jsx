@@ -94,13 +94,14 @@ const Grass = () => {
 
 	// grassColor and grassWindIntensity are extracted from terrainLayers at preset
 	// application time and kept as top-level store values for performant live editing.
-	const { waterHeight, grassColor, grassWindIntensity, grassEnabled, sunDirection, skyColorHorizon, viewRange, rootSize } = useTerrainStore(
+	const { waterHeight, grassColor, grassWindIntensity, grassEnabled, sunDirection, sunColor, skyColorHorizon, viewRange, rootSize } = useTerrainStore(
 		useShallow((s) => ({
 			waterHeight: s.waterHeight,
 			grassColor: s.grassColor,
 			grassWindIntensity: s.grassWindIntensity,
 			grassEnabled: s.vegetationEnabled && s.grassEnabled,
 			sunDirection: s.sunDirection,
+			sunColor: s.sunColor,
 			skyColorHorizon: s.skyColorHorizon,
 			viewRange: s.viewRange,
 			rootSize: s.rootSize,
@@ -151,6 +152,7 @@ const Grass = () => {
 
 		const mat = new RawShaderMaterial({
 			uniforms: {
+				sunColor: { value: [...sunColor] },
 				lightDir: { value: ld },
 				time: { value: 0.0 },
 				map: { value: bladeTexture },
@@ -185,6 +187,9 @@ const Grass = () => {
 		u.waterHeight.value = waterHeight
 		u.windIntensity.value = grassWindIntensity
 		writeLightDir(sunDirection, u.lightDir.value)
+		u.sunColor.value[0] = sunColor[0]
+		u.sunColor.value[1] = sunColor[1]
+		u.sunColor.value[2] = sunColor[2]
 		u.grassColor.value[0] = grassColor[0]
 		u.grassColor.value[1] = grassColor[1]
 		u.grassColor.value[2] = grassColor[2]
@@ -192,7 +197,7 @@ const Grass = () => {
 		u.fogColor.value[1] = skyColorHorizon[1]
 		u.fogColor.value[2] = skyColorHorizon[2]
 		u.fogDensity.value = 1.0 / (viewRange * rootSize)
-	}, [material, waterHeight, grassColor, grassWindIntensity, sunDirection, skyColorHorizon, viewRange, rootSize])
+	}, [material, waterHeight, grassColor, grassWindIntensity, sunDirection, sunColor, skyColorHorizon, viewRange, rootSize])
 
 	// Refs to track last-assigned terrain textures so we only update on change
 	const _prevHeightMap = useRef(null)

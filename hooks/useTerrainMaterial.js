@@ -1,8 +1,12 @@
 import { useMemo, useEffect, useRef } from 'react'
-import { MeshStandardMaterial, Vector2, TextureLoader, RepeatWrapping, SRGBColorSpace } from 'three'
+import { RawShaderMaterial, TextureLoader, RepeatWrapping, Vector3 } from 'three'
+import { useFrame } from '@react-three/fiber'
 import { useShallow } from 'zustand/react/shallow'
 import useTerrainStore from '../store/terrainStore'
 import { BUFFER_SIZE } from '../config/renderer'
+
+import terrainVert from '../shaders/terrain/terrain.vert.glsl?raw'
+import terrainFrag from '../shaders/terrain/terrain.frag.glsl?raw'
 
 // ---------------------------------------------------------------------------
 // Shader code generation from layer config
@@ -40,14 +44,11 @@ function generateShader(layers) {
 		const p = `uL${i}`
 		const hasAlbedo = !!layer.textures?.albedo
 		const hasNormal = !!layer.textures?.normal
-		const hasRoughness = !!layer.textures?.roughness
-
 		const hasTint = layer.tint !== undefined
 
 		// --- Uniform declarations ---
 		if (hasAlbedo) uniformDecls += `uniform sampler2D ${p}Albedo;\n`
 		if (hasNormal) uniformDecls += `uniform sampler2D ${p}Normal;\n`
-		if (hasRoughness) uniformDecls += `uniform sampler2D ${p}Roughness;\n`
 		uniformDecls += `uniform float ${p}UVScale;\n`
 		if (hasTint) uniformDecls += `uniform vec3 ${p}Tint;\n`
 
@@ -59,7 +60,6 @@ function generateShader(layers) {
 
 		// --- Color sampling ---
 		if (!hasAlbedo && !hasTint) {
-			// No visual content — zero the blend so this layer is placement-only
 			body += `b${i} = 0.0;\n`
 			body += `vec3 c${i} = vec3(0.0);\n`
 		} else if (hasAlbedo) {
@@ -82,25 +82,20 @@ function generateShader(layers) {
 			body += `vec3 n${i} = terrainNormal;\n`
 		}
 
-		// --- Roughness ---
-		if (hasRoughness) {
-			const uvRef = hasAlbedo ? `uv${i}` : `vWorldPos.xz * ${p}UVScale`
-			body += `float r${i} = texture2D(${p}Roughness, ${uvRef}).r;\n`
-		} else {
-			body += `float r${i} = ${(layer.roughnessValue || 0.85).toFixed(4)};\n`
-		}
-
 		// --- Composite ---
 		if (i === 0) {
-			body += `vec3 fc = c0 * b0;\nvec3 fn = n0;\nfloat fr = r0;\n`
+			body += `vec3 fc = c0 * b0;\nvec3 fn = n0;\n`
+			body += `float fh = dot(c0, vec3(0.299, 0.587, 0.114));\n`
 		} else {
-			body += `fc = mix(fc, c${i}, b${i});\nfn = mix(fn, n${i}, b${i});\nfr = mix(fr, r${i}, b${i});\n`
+			body += `float h${i} = dot(c${i}, vec3(0.299, 0.587, 0.114));\n`
+			body += `float hb${i} = heightBlend(fh, h${i}, b${i}, 0.2);\n`
+			body += `fc = mix(fc, c${i}, hb${i});\nfn = mix(fn, n${i}, hb${i});\n`
+			body += `fh = mix(fh, h${i}, hb${i});\n`
 		}
 	})
 
-	// Detail breakup and output
+	// Detail breakup
 	body += `fc *= 1.0 + breakup * 0.15;\n`
-	body += `diffuseColor.rgb = fc;\nblendedNormal = fn;\nblendedRoughness = fr;\n`
 
 	return { uniformDecls, body }
 }
@@ -113,30 +108,35 @@ const selectParams = (state) => ({
 	terrainLayers: state.terrainLayers,
 	terrainSize: state.terrainSize,
 	terrainHeightScale: state.terrainHeightScale,
+	sunDirection: state.sunDirection,
+	sunColor: state.sunColor,
+	skyColorHorizon: state.skyColorHorizon,
+	viewRange: state.viewRange,
+	rootSize: state.rootSize,
 })
 
 /**
- * Creates a MeshStandardMaterial with config-driven terrain layer blending.
- * Shader code is generated dynamically from terrainLayers so each biome
- * can specify entirely different textures and blend rules.
+ * Creates a RawShaderMaterial with config-driven terrain layer blending.
+ * Uses the same simple diffuse lighting model as the grass shader so both
+ * blend seamlessly at their boundary.
  */
 const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, coverageSize) => {
 	const params = useTerrainStore(useShallow(selectParams))
-	const shaderRef = useRef(null)
-	const paramsRef = useRef(params)
-	paramsRef.current = params
+	const materialRef = useRef(null)
 
-	// Load all textures referenced by layers
+	// Load albedo and normal textures referenced by layers
 	const layerTextures = useMemo(() => {
 		const loader = new TextureLoader()
 		return params.terrainLayers.map((layer) => {
 			const textures = {}
-			for (const [key, path] of Object.entries(layer.textures || {})) {
-				const tex = loader.load(path)
-				tex.wrapS = tex.wrapT = RepeatWrapping
-				if (key === 'albedo') tex.colorSpace = SRGBColorSpace
-				tex.anisotropy = 8
-				textures[key] = tex
+			for (const key of ['albedo', 'normal']) {
+				const path = layer.textures?.[key]
+				if (path) {
+					const tex = loader.load(path)
+					tex.wrapS = tex.wrapT = RepeatWrapping
+					tex.anisotropy = 8
+					textures[key] = tex
+				}
 			}
 			return textures
 		})
@@ -147,174 +147,79 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 
 	const material = useMemo(() => {
 		if (!heightmapTexture || !detailTexture) return null
-		shaderRef.current = null
 
-		const mat = new MeshStandardMaterial({
-			// normalMap reference triggers USE_NORMALMAP define in the standard shader
-			normalMap: detailTexture,
-		})
+		const fogDensity = 1.0 / (params.viewRange * params.rootSize)
 
-		mat.onBeforeCompile = (shader) => {
-			const p = paramsRef.current
+		// Build fragment shader from template
+		let fragSrc = terrainFrag
+			.replace('%%HEIGHTMAP_SIZE%%', BUFFER_SIZE.toFixed(1))
+			.replace('%%LAYER_UNIFORMS%%', shaderCode.uniformDecls)
+			.replace('%%LAYER_BODY%%', shaderCode.body)
 
-			// Core uniforms
-			shader.uniforms.uHeightmap = { value: heightmapTexture }
-			shader.uniforms.uDetailNoise = { value: detailTexture }
-			shader.uniforms.uTerrainSize = { value: p.terrainSize }
-			shader.uniforms.uTerrainHeightScale = { value: p.terrainHeightScale }
-			shader.uniforms.uCoverageOrigin = { value: new Vector2(coverageOrigin[0], coverageOrigin[1]) }
-			shader.uniforms.uCoverageSize = { value: coverageSize }
-
-			// Per-layer uniforms
-			p.terrainLayers.forEach((layer, i) => {
-				const prefix = `uL${i}`
-				const tex = layerTextures[i]
-				if (tex.albedo) shader.uniforms[`${prefix}Albedo`] = { value: tex.albedo }
-				if (tex.normal) shader.uniforms[`${prefix}Normal`] = { value: tex.normal }
-				if (tex.roughness) shader.uniforms[`${prefix}Roughness`] = { value: tex.roughness }
-				shader.uniforms[`${prefix}UVScale`] = { value: layer.uvScale || 0.02 }
-				if (layer.tint !== undefined) shader.uniforms[`${prefix}Tint`] = { value: [...layer.tint] }
-			})
-
-			// ---- Vertex shader: pass world position ----
-			shader.vertexShader = shader.vertexShader.replace(
-				'#include <common>',
-				`#include <common>
-				varying vec3 vWorldPos;`
-			)
-			shader.vertexShader = shader.vertexShader.replace(
-				'#include <worldpos_vertex>',
-				`#include <worldpos_vertex>
-				vWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;`
-			)
-
-			// ---- Fragment shader: declarations ----
-			shader.fragmentShader = shader.fragmentShader.replace(
-				'#include <common>',
-				`#include <common>
-				varying vec3 vWorldPos;
-
-				uniform sampler2D uHeightmap;
-				uniform sampler2D uDetailNoise;
-				uniform float uTerrainSize;
-				uniform float uTerrainHeightScale;
-				uniform vec2 uCoverageOrigin;
-				uniform float uCoverageSize;
-
-				${shaderCode.uniformDecls}
-
-				// Globals written by layer compositing, read by later includes
-				vec3 blendedNormal = vec3(0.0, 1.0, 0.0);
-				float blendedRoughness = 0.85;
-
-				// Derive surface normal from the heightmap — continuous across LOD tile boundaries.
-				vec3 getTerrainNormal(vec2 hmUV) {
-					float texelSize = 1.0 / ${BUFFER_SIZE}.0;
-					float worldStep = texelSize * uCoverageSize;
-					float hL = texture2D(uHeightmap, hmUV + vec2(-texelSize, 0.0)).r * uTerrainHeightScale;
-					float hR = texture2D(uHeightmap, hmUV + vec2( texelSize, 0.0)).r * uTerrainHeightScale;
-					float hD = texture2D(uHeightmap, hmUV + vec2(0.0, -texelSize)).r * uTerrainHeightScale;
-					float hU = texture2D(uHeightmap, hmUV + vec2(0.0,  texelSize)).r * uTerrainHeightScale;
-					return normalize(vec3(
-						-(hR - hL) / (2.0 * worldStep),
-						1.0,
-						-(hU - hD) / (2.0 * worldStep)
-					));
-				}
-				`
-			)
-
-			// ---- Fragment shader: layer blending in map_fragment ----
-			shader.fragmentShader = shader.fragmentShader.replace(
-				'#include <map_fragment>',
-				`#include <map_fragment>
-				{
-					// Compute terrain UV from world position relative to coverage window
-					vec2 terrainUV = clamp((vWorldPos.xz - uCoverageOrigin) / uCoverageSize, 0.0, 1.0);
-
-					// Sample erosion data: R=height, G=erosionOcclusion, B=grassCoverage, A=trees
-					vec4 hmData = texture2D(uHeightmap, terrainUV);
-					float erosion = clamp(hmData.g * 2.0 - 1.0 + 0.5, 0.0, 1.0);
-					float grassCoverage = hmData.b;
-					float trees = hmData.a * 2.0 - 1.0;
-
-					// Detail noise for surface breakup (tiles at terrainSize)
-					float breakup = texture2D(uDetailNoise, fract(vWorldPos.xz / uTerrainSize + 0.5)).x;
-
-					// Normalized height and slope from heightmap-derived normal
-					float normalizedHeight = vWorldPos.y / uTerrainHeightScale;
-					vec3 terrainNormal = getTerrainNormal(terrainUV);
-					float slopeAmount = 1.0 - terrainNormal.y;
-
-					// Horizontal distance from camera (world units) for near-camera layer blending
-					float cameraHorizDist = length(vWorldPos.xz - cameraPosition.xz);
-
-					// --- Generated layer blend, sample, and composite ---
-					${shaderCode.body}
-				}
-				`
-			)
-
-			// ---- Roughness from layer blending ----
-			shader.fragmentShader = shader.fragmentShader.replace(
-				'#include <roughnessmap_fragment>',
-				`float roughnessFactor = blendedRoughness;`
-			)
-
-			// ---- Normal from layer blending ----
-			shader.fragmentShader = shader.fragmentShader.replace(
-				'#include <normal_fragment_maps>',
-				`normal = normalize((viewMatrix * vec4(blendedNormal, 0.0)).xyz);`
-			)
-
-			// ---- Analytical height fog + aerial perspective ----
-			shader.fragmentShader = shader.fragmentShader.replace(
-				'#include <fog_fragment>',
-				`{
-					float camHeight  = cameraPosition.y;
-					float fragHeight = vWorldPos.y;
-					float dist       = length(vWorldPos.xyz - cameraPosition);
-					float dh         = fragHeight - camHeight;
-
-					// Height falloff: density halves every half-terrain-height
-					float heightFalloff = 2.0 / uTerrainHeightScale;
-					float baseDensity = fogDensity * 3.5;
-
-					// Integrate density along ray
-					float fogIntegral;
-					if (abs(dh) < 0.01) {
-						fogIntegral = baseDensity * exp(-heightFalloff * camHeight) * dist;
-					} else {
-						fogIntegral = baseDensity * exp(-heightFalloff * camHeight)
-							* (1.0 - exp(-heightFalloff * dh))
-							/ (heightFalloff * dh) * dist;
-					}
-
-					float fogFactor = clamp(1.0 - exp(-(fogIntegral * fogIntegral)), 0.0, 1.0);
-
-					// Aerial perspective: slight blue shift at distance
-					vec3 aerialColor = fogColor + vec3(-0.04, 0.02, 0.06) * fogFactor * 0.5;
-					gl_FragColor.rgb = mix(gl_FragColor.rgb, aerialColor, fogFactor);
-				}`
-			)
-
-			shaderRef.current = shader
+		// Build uniforms
+		const uniforms = {
+			sunColor: { value: [...params.sunColor] },
+			lightDir: { value: [...params.sunDirection] },
+			fogColor: { value: [...params.skyColorHorizon] },
+			fogDensity: { value: fogDensity },
+			uHeightmap: { value: heightmapTexture },
+			uDetailNoise: { value: detailTexture },
+			uTerrainSize: { value: params.terrainSize },
+			uTerrainHeightScale: { value: params.terrainHeightScale },
+			uCoverageOrigin: { value: [coverageOrigin[0], coverageOrigin[1]] },
+			uCoverageSize: { value: coverageSize },
+			uCameraPos: { value: [0.0, 0.0, 0.0] },
 		}
 
-		mat.fog = true
-		mat.needsUpdate = true
+		// Per-layer uniforms
+		params.terrainLayers.forEach((layer, i) => {
+			const prefix = `uL${i}`
+			const tex = layerTextures[i]
+			if (tex.albedo) uniforms[`${prefix}Albedo`] = { value: tex.albedo }
+			if (tex.normal) uniforms[`${prefix}Normal`] = { value: tex.normal }
+			uniforms[`${prefix}UVScale`] = { value: layer.uvScale || 0.02 }
+			if (layer.tint !== undefined) uniforms[`${prefix}Tint`] = { value: [...layer.tint] }
+		})
+
+		const mat = new RawShaderMaterial({
+			uniforms,
+			vertexShader: terrainVert,
+			fragmentShader: fragSrc,
+		})
+
+		materialRef.current = mat
 		return mat
 	}, [heightmapTexture, detailTexture, layerTextures, shaderCode])
 
-	// Update only dynamic uniforms — no shader recompilation needed
+	// Keep uniforms in sync with store changes
 	useEffect(() => {
-		const shader = shaderRef.current
-		if (!shader) return
-		shader.uniforms.uTerrainSize.value = params.terrainSize
-		shader.uniforms.uTerrainHeightScale.value = params.terrainHeightScale
-		shader.uniforms.uCoverageOrigin.value.set(coverageOrigin[0], coverageOrigin[1])
-		shader.uniforms.uCoverageSize.value = coverageSize
+		if (!materialRef.current) return
+		const u = materialRef.current.uniforms
+		u.uTerrainSize.value = params.terrainSize
+		u.uTerrainHeightScale.value = params.terrainHeightScale
+		u.uCoverageOrigin.value[0] = coverageOrigin[0]
+		u.uCoverageOrigin.value[1] = coverageOrigin[1]
+		u.uCoverageSize.value = coverageSize
+		u.sunColor.value[0] = params.sunColor[0]
+		u.sunColor.value[1] = params.sunColor[1]
+		u.sunColor.value[2] = params.sunColor[2]
+		u.lightDir.value[0] = params.sunDirection[0]
+		u.lightDir.value[1] = params.sunDirection[1]
+		u.lightDir.value[2] = params.sunDirection[2]
+		u.fogColor.value[0] = params.skyColorHorizon[0]
+		u.fogColor.value[1] = params.skyColorHorizon[1]
+		u.fogColor.value[2] = params.skyColorHorizon[2]
+		u.fogDensity.value = 1.0 / (params.viewRange * params.rootSize)
 	}, [params, coverageOrigin, coverageSize])
+
+	// Per-frame: update camera position uniform
+	useFrame(({ camera }) => {
+		if (!materialRef.current) return
+		const u = materialRef.current.uniforms
+		u.uCameraPos.value[0] = camera.position.x
+		u.uCameraPos.value[1] = camera.position.y
+		u.uCameraPos.value[2] = camera.position.z
+	})
 
 	useEffect(() => {
 		const currentMaterial = material
