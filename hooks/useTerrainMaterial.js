@@ -1,5 +1,5 @@
 import { useMemo, useEffect, useRef } from 'react'
-import { RawShaderMaterial, TextureLoader, RepeatWrapping } from 'three'
+import { ShaderMaterial, TextureLoader, RepeatWrapping } from 'three'
 import { useShallow } from 'zustand/react/shallow'
 import useTerrainStore from '../store/terrainStore'
 import { BUFFER_SIZE } from '../config/renderer'
@@ -183,7 +183,7 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 			if (layer.tint !== undefined) uniforms[`${prefix}Tint`] = { value: hexToFloat3(layer.tint) }
 		})
 
-		const mat = new RawShaderMaterial({
+		const mat = new ShaderMaterial({
 			uniforms,
 			vertexShader: terrainVert,
 			fragmentShader: fragSrc,

@@ -1,4 +1,4 @@
-// Shared helpers for RawShaderMaterial uniform updates.
+// Shared helpers for ShaderMaterial uniform updates.
 
 // Copy a 3-element array into a uniform's value array in-place (avoids allocation).
 export function setVec3(uniform, src) {

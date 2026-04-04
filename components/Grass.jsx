@@ -1,6 +1,6 @@
 import { useRef, useMemo, useEffect } from 'react'
 import { useFrame, useLoader } from '@react-three/fiber'
-import { InstancedBufferGeometry, InstancedBufferAttribute, BufferAttribute, RawShaderMaterial, Vector3, TextureLoader, RepeatWrapping } from 'three'
+import { InstancedBufferGeometry, InstancedBufferAttribute, BufferAttribute, ShaderMaterial, Vector3, TextureLoader, RepeatWrapping } from 'three'
 
 import { useTerrainContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
@@ -154,7 +154,7 @@ const Grass = () => {
 
 		const fogDensity = computeFogDensity(viewRange, rootSize)
 
-		const mat = new RawShaderMaterial({
+		const mat = new ShaderMaterial({
 			uniforms: {
 				sunColor: { value: hexToFloat3(sunColor) },
 				lightDir: { value: ld },

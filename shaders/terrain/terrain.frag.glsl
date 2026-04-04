@@ -1,9 +1,6 @@
 // Terrain tile fragment shader.
 // Uses the same simple diffuse lighting model as the grass shader so both
-// blend seamlessly where they meet. No PBR, no tone mapping, no IBL —
-// everything output in the same linear space as the grass blades.
-
-precision highp float;
+// blend seamlessly where they meet.
 
 #define HEIGHTMAP_SIZE (%%HEIGHTMAP_SIZE%%)
 
@@ -18,8 +15,6 @@ uniform float uTerrainSize;
 uniform float uTerrainHeightScale;
 uniform vec2 uCoverageOrigin;
 uniform float uCoverageSize;
-uniform vec3 cameraPosition;
-
 %%LAYER_UNIFORMS%%
 
 varying vec3 vWorldPos;
@@ -82,4 +77,6 @@ void main() {
 	finalColor = mix(finalColor, fogColor, clamp(fogFactor, 0.0, 1.0));
 
 	gl_FragColor = vec4(finalColor, 1.0);
+
+	#include <tonemapping_fragment>
 }

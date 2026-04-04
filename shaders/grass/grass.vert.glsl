@@ -3,8 +3,6 @@
 // Each blade is built from a vertex index; position, shape, and offset are
 // per-instance attributes. The patch tiles infinitely around drawPos.
 
-precision highp float;
-
 #define PI 3.141592654
 
 #define PATCH_SIZE (%%PATCH_SIZE%%)
@@ -17,8 +15,6 @@ precision highp float;
 
 const vec3 SPECULAR_COLOR = vec3(1.0, 1.0, 0.0);
 
-uniform mat4 modelViewMatrix;
-uniform mat4 projectionMatrix;
 uniform vec3 sunColor;
 uniform vec3 lightDir;
 uniform vec3 camDir;

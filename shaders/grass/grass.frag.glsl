@@ -2,8 +2,6 @@
 // Adapted from terra (MIT, Mike Linkovich 2017).
 // Applies blade texture, distance-based alpha fade, and exponential fog.
 
-precision highp float;
-
 uniform sampler2D map;
 uniform vec3 fogColor;
 uniform float fogDensity;
@@ -28,4 +26,6 @@ void main() {
 	color.rgb = mix(color.rgb, fogColor, clamp(fogFactor, 0.0, 1.0));
 
 	gl_FragColor = color;
+
+	#include <tonemapping_fragment>
 }
