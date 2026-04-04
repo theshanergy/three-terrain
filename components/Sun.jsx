@@ -21,7 +21,7 @@ const Sun = () => {
 		const { sunDirection, sunColor } = useTerrainStore.getState()
 
 		// Update sun color
-		sunColorObj.setRGB(sunColor[0], sunColor[1], sunColor[2])
+		sunColorObj.set(sunColor)
 		sun.color.copy(sunColorObj)
 
 		// Position sun based on sun direction relative to camera position

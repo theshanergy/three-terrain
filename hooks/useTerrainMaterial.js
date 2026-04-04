@@ -4,7 +4,8 @@ import { useFrame } from '@react-three/fiber'
 import { useShallow } from 'zustand/react/shallow'
 import useTerrainStore from '../store/terrainStore'
 import { BUFFER_SIZE } from '../config/renderer'
-import { setVec3, computeFogDensity } from '../utils/uniforms'
+import { setVec3, setColorHex, computeFogDensity } from '../utils/uniforms'
+import { hexToFloat3 } from '../utils/math'
 
 import terrainVert from '../shaders/terrain/terrain.vert.glsl?raw'
 import terrainFrag from '../shaders/terrain/terrain.frag.glsl?raw'
@@ -161,9 +162,9 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 
 		// Build uniforms
 		const uniforms = {
-			sunColor: { value: [...params.sunColor] },
+			sunColor: { value: hexToFloat3(params.sunColor) },
 			lightDir: { value: [...params.sunDirection] },
-			fogColor: { value: [...params.skyColorHorizon] },
+			fogColor: { value: hexToFloat3(params.skyColorHorizon) },
 			fogDensity: { value: fogDensity },
 			uHeightmap: { value: heightmapTexture },
 			uDetailNoise: { value: detailTexture },
@@ -181,7 +182,7 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 			if (tex.albedo) uniforms[`${prefix}Albedo`] = { value: tex.albedo }
 			if (tex.normal) uniforms[`${prefix}Normal`] = { value: tex.normal }
 			uniforms[`${prefix}UVScale`] = { value: layer.uvScale || 0.02 }
-			if (layer.tint !== undefined) uniforms[`${prefix}Tint`] = { value: [...layer.tint] }
+			if (layer.tint !== undefined) uniforms[`${prefix}Tint`] = { value: hexToFloat3(layer.tint) }
 		})
 
 		const mat = new RawShaderMaterial({
@@ -203,9 +204,9 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 		u.uCoverageOrigin.value[0] = coverageOrigin[0]
 		u.uCoverageOrigin.value[1] = coverageOrigin[1]
 		u.uCoverageSize.value = coverageSize
-		setVec3(u.sunColor, params.sunColor)
+		setColorHex(u.sunColor, params.sunColor)
 		setVec3(u.lightDir, params.sunDirection)
-		setVec3(u.fogColor, params.skyColorHorizon)
+		setColorHex(u.fogColor, params.skyColorHorizon)
 		u.fogDensity.value = computeFogDensity(params.viewRange, params.rootSize)
 	}, [params, coverageOrigin, coverageSize])
 

@@ -20,9 +20,8 @@ import waterWorldposVertex from '../shaders/water/worldpos_vertex.glsl?raw'
 import waterNormalFragmentMaps from '../shaders/water/normal_fragment_maps.glsl?raw'
 import waterOpaqueFragment from '../shaders/water/opaque_fragment.glsl?raw'
 
-// Deep equality check for waterColor array
+// Hex strings compare with ===, no custom equality needed
 const selectWaterColor = (state) => state.waterColor
-const waterColorEqual = (a, b) => a && b && a[0] === b[0] && a[1] === b[1] && a[2] === b[2]
 
 /**
  * Custom hook to create and manage water material with reflections.
@@ -39,7 +38,7 @@ const useWaterMaterial = () => {
 	const shallowDepthThreshold = useTerrainStore((state) => state.waterShallowDepthThreshold)
 	const maxVisibleDepth = useTerrainStore((state) => state.waterMaxVisibleDepth)
 	const edgeFadeDistance = useTerrainStore((state) => state.waterEdgeFadeDistance)
-	const waterColor = useTerrainStore(selectWaterColor, waterColorEqual)
+	const waterColor = useTerrainStore(selectWaterColor)
 	const waterLevel = useTerrainStore((state) => state.waterHeight * state.terrainHeightScale)
 	// Note: sunDirection, sunColor, skyColors are now updated in useFrame to avoid rerenders
 
@@ -79,7 +78,7 @@ const useWaterMaterial = () => {
 	const waterMaterial = useMemo(() => {
 		const refs = reflectionRefs.current
 		const material = new MeshStandardMaterial({
-			color: new Color(waterColor[0], waterColor[1], waterColor[2]),
+			color: new Color(waterColor),
 			roughness: 0.15,
 			metalness: 0.05,
 			side: FrontSide,
@@ -97,7 +96,7 @@ const useWaterMaterial = () => {
 			shader.uniforms.sunColor = { value: new Color() }
 			shader.uniforms.sunDirection = { value: new Vector3() }
 			shader.uniforms.eye = { value: new Vector3() }
-			shader.uniforms.waterColor = { value: new Color(waterColor[0], waterColor[1], waterColor[2]) }
+			shader.uniforms.waterColor = { value: new Color(waterColor) }
 			shader.uniforms.skyColor = { value: new Color() }
 			shader.uniforms.skyHorizonColor = { value: new Color() }
 			shader.uniforms.waveA = { value: waveUniform(WAVES[0]) }
@@ -161,9 +160,9 @@ const useWaterMaterial = () => {
 
 		// Update environment uniforms
 		shader.uniforms.sunDirection.value.set(sunDirection[0], sunDirection[1], sunDirection[2])
-		shader.uniforms.sunColor.value.setRGB(sunColor[0], sunColor[1], sunColor[2])
-		shader.uniforms.skyColor.value.setRGB(skyColorZenith[0], skyColorZenith[1], skyColorZenith[2])
-		shader.uniforms.skyHorizonColor.value.setRGB(skyColorHorizon[0], skyColorHorizon[1], skyColorHorizon[2])
+		shader.uniforms.sunColor.value.set(sunColor)
+		shader.uniforms.skyColor.value.set(skyColorZenith)
+		shader.uniforms.skyHorizonColor.value.set(skyColorHorizon)
 
 		// Update time uniform (always needed for wave animation)
 		shader.uniforms.time.value += delta

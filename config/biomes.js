@@ -63,9 +63,9 @@ export const biomes = {
 		name: 'Desert',
 		description: 'Flat arid sandy terrain with gentle rolling dunes.',
 		sunDirection: [0.6, 0.3, 0.35],
-		sunColor: [0.82, 0.686, 0.286],
-		skyColorZenith: [0.35, 0.55, 0.8],
-		skyColorHorizon: [0.8, 0.78, 0.7],
+		sunColor: '#d1af49',
+		skyColorZenith: '#598ccc',
+		skyColorHorizon: '#ccc7b3',
 		// Very gentle erosion — smooth rounded dune shapes, no canyon carving
 		erosionScale: 0.05,
 		erosionStrength: 0.05,
@@ -95,7 +95,7 @@ export const biomes = {
 		terrainLayers: [
 			{
 				name: 'sand',
-				tint: [0.85, 0.75, 0.55],
+				tint: '#d9bf8c',
 				textures: {
 					albedo: '/assets/images/ground/sand.jpg',
 					normal: '/assets/images/ground/sand_normal.jpg',
@@ -110,9 +110,9 @@ export const biomes = {
 		name: 'Winter',
 		description: 'Snow-covered terrain with cold, crisp atmosphere and rounded peaks.',
 		sunDirection: [0.3, 0.25, 0.5],
-		sunColor: [0.935, 0.956, 0.965],
-		skyColorZenith: [0.3, 0.508, 0.7],
-		skyColorHorizon: [0.896, 0.9296, 0.944],
+		sunColor: '#eef4f6',
+		skyColorZenith: '#4d82b3',
+		skyColorHorizon: '#e4edf1',
 		erosionScale: 0.13,
 		erosionStrength: 0.18,
 		erosionGullyWeight: 0.4,
@@ -134,11 +134,11 @@ export const biomes = {
 		grassHeight: 0.42,
 		vegetationEnabled: false,
 		waterMaxVisibleDepth: 12.0,
-		waterColor: [0.0, 0.05, 0.15],
+		waterColor: '#000d26',
 		terrainLayers: [
 			{
 				name: 'rock',
-				tint: [0.25, 0.25, 0.28],
+				tint: '#404047',
 				textures: {
 					albedo: '/assets/images/ground/dark_rough_rock_albedo.jpg',
 					normal: '/assets/images/ground/dark_rough_rock_normal.jpg',
@@ -148,7 +148,7 @@ export const biomes = {
 			},
 			{
 				name: 'dirt',
-				tint: [0.5, 0.48, 0.45],
+				tint: '#807a73',
 				textures: {
 					albedo: '/assets/images/ground/brown_mud_dry_diff_1k.jpg',
 					normal: '/assets/images/ground/brown_mud_dry_nor_gl_1k.jpg',
@@ -158,7 +158,7 @@ export const biomes = {
 			},
 			{
 				name: 'snow',
-				tint: [0.95, 0.97, 1.0],
+				tint: '#f2f7ff',
 				textures: {
 					albedo: '/assets/images/ground/snow.jpg',
 					normal: '/assets/images/ground/snow_normal.jpg',
@@ -168,14 +168,14 @@ export const biomes = {
 			},
 			{
 				name: 'sand',
-				tint: [0.7, 0.68, 0.6],
+				tint: '#b3ad99',
 				textures: { albedo: '/assets/images/ground/terrain_sand.jpg' },
 				uvScale: 0.021,
 				blend: [{ input: 'grassCoverage' }, { input: 'slope', range: [0.25, 0.0], noise: 0.1 }],
 			},
 			{
 				name: 'grass',
-				tint: [0.25, 0.28, 0.17],
+				tint: '#40472b',
 				textures: { albedo: '/assets/images/ground/terrain_grass.jpg' },
 				uvScale: 0.021,
 				blend: [{ input: 'grassCoverage' }, { input: 'height', range: [0.34, 0.4] }, { input: 'slope', range: [0.2, 0.0], noise: 0.1 }],

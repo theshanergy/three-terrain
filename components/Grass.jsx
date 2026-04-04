@@ -6,7 +6,8 @@ import { useTerrainContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
 import { useShallow } from 'zustand/react/shallow'
 import { BUFFER_SIZE } from '../config/renderer'
-import { setVec3, computeFogDensity } from '../utils/uniforms'
+import { setColorHex, computeFogDensity } from '../utils/uniforms'
+import { hexToFloat3 } from '../utils/math'
 import simplex from '../utils/simplex'
 
 import grassVert from '../shaders/grass/grass.vert.glsl?raw'
@@ -155,7 +156,7 @@ const Grass = () => {
 
 		const mat = new RawShaderMaterial({
 			uniforms: {
-				sunColor: { value: [...sunColor] },
+				sunColor: { value: hexToFloat3(sunColor) },
 				lightDir: { value: ld },
 				time: { value: 0.0 },
 				map: { value: bladeTexture },
@@ -167,10 +168,10 @@ const Grass = () => {
 				uTerrainHeightScale: { value: terrainHeightScale },
 				camDir: { value: [1.0, 0.0, 0.0] },
 				drawPos: { value: [0.0, 0.0] },
-				fogColor: { value: [...skyColorHorizon] },
+				fogColor: { value: hexToFloat3(skyColorHorizon) },
 				fogDensity: { value: fogDensity },
 				grassFogFar: { value: PATCH_SIZE },
-				grassColor: { value: [...grassColor] },
+				grassColor: { value: hexToFloat3(grassColor) },
 				waterHeight: { value: waterHeight },
 				windIntensity: { value: grassWindIntensity },
 			},
@@ -190,9 +191,9 @@ const Grass = () => {
 		u.waterHeight.value = waterHeight
 		u.windIntensity.value = grassWindIntensity
 		writeLightDir(sunDirection, u.lightDir.value)
-		setVec3(u.sunColor, sunColor)
-		setVec3(u.grassColor, grassColor)
-		setVec3(u.fogColor, skyColorHorizon)
+		setColorHex(u.sunColor, sunColor)
+		setColorHex(u.grassColor, grassColor)
+		setColorHex(u.fogColor, skyColorHorizon)
 		u.fogDensity.value = computeFogDensity(viewRange, rootSize)
 	}, [material, waterHeight, grassColor, grassWindIntensity, sunDirection, sunColor, skyColorHorizon, viewRange, rootSize])
 

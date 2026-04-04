@@ -129,10 +129,9 @@ const createControl = (config, initialState, setValue) => {
 	}
 
 	if (config.type === 'color') {
-		const rgb = initialState[config.key]
 		return {
-			value: { r: Math.round(rgb[0] * 255), g: Math.round(rgb[1] * 255), b: Math.round(rgb[2] * 255) },
-			onChange: (v) => setValue(config.key, [v.r / 255, v.g / 255, v.b / 255]),
+			value: initialState[config.key],
+			onChange: (v) => setValue(config.key, v),
 		}
 	}
 

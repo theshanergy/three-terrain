@@ -1,9 +1,9 @@
 export const TERRAIN_DEFAULTS = {
 	// Environment
 	sunDirection: [0.545, 0.365, 0.4],
-	sunColor: [1.0, 0.944, 0.86],
-	skyColorZenith: [0.3563, 0.5993, 0.8237],
-	skyColorHorizon: [0.7495, 0.854, 0.9505],
+	sunColor: '#fff1db',
+	skyColorZenith: '#5b99d2',
+	skyColorHorizon: '#bfdaf2',
 
 	// Erosion
 	erosionScale: 0.15,
@@ -62,7 +62,7 @@ export const TERRAIN_DEFAULTS = {
 	terrainLayers: [
 		{
 			name: 'rock',
-			tint: [0.22, 0.2, 0.2],
+			tint: '#383333',
 			textures: {
 				albedo: '/assets/images/ground/dark_rough_rock_albedo.jpg',
 				normal: '/assets/images/ground/dark_rough_rock_normal.jpg',
@@ -72,7 +72,7 @@ export const TERRAIN_DEFAULTS = {
 		},
 		{
 			name: 'dirt',
-			tint: [0.6, 0.5, 0.4],
+			tint: '#998066',
 			textures: {
 				albedo: '/assets/images/ground/brown_mud_dry_diff_1k.jpg',
 				normal: '/assets/images/ground/brown_mud_dry_nor_gl_1k.jpg',
@@ -82,7 +82,7 @@ export const TERRAIN_DEFAULTS = {
 		},
 		{
 			name: 'snow',
-			tint: [1.0, 1.0, 1.0],
+			tint: '#ffffff',
 			textures: {
 				albedo: '/assets/images/ground/snow.jpg',
 				normal: '/assets/images/ground/snow_normal.jpg',
@@ -92,7 +92,7 @@ export const TERRAIN_DEFAULTS = {
 		},
 		{
 			name: 'sand',
-			tint: [0.76, 0.7, 0.5],
+			tint: '#c2b380',
 			textures: { albedo: '/assets/images/ground/terrain_sand.jpg' },
 			uvScale: 0.021,
 			blend: [
@@ -102,7 +102,7 @@ export const TERRAIN_DEFAULTS = {
 		},
 		{
 			name: 'grass',
-			tint: [0.39, 0.54, 0.23],
+			tint: '#638a3b',
 			textures: { albedo: '/assets/images/ground/terrain_grass.jpg' },
 			uvScale: 0.021,
 			blend: [
@@ -113,7 +113,7 @@ export const TERRAIN_DEFAULTS = {
 			vegetation: [
 				{
 					type: 'grass',
-					color: [0.45, 0.46, 0.19],
+					color: '#737530',
 					windIntensity: 1.5,
 				},
 			],
@@ -124,7 +124,7 @@ export const TERRAIN_DEFAULTS = {
 		// The other conditions mirror the grass layer so it only activates where grass would appear.
 		{
 			name: 'grassDirt',
-			tint: [0.22, 0.17, 0.12],
+			tint: '#382b1f',
 			textures: {
 				albedo: '/assets/images/ground/brown_mud_dry_diff_1k.jpg',
 				normal: '/assets/images/ground/brown_mud_dry_nor_gl_1k.jpg',
@@ -146,5 +146,5 @@ export const TERRAIN_DEFAULTS = {
 	waterShallowDepthThreshold: 20.0,
 	waterMaxVisibleDepth: 8.0,
 	waterEdgeFadeDistance: 0.25,
-	waterColor: [0.0, 0.12, 0.06],
+	waterColor: '#001f0f',
 }

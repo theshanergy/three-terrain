@@ -43,7 +43,7 @@ const AtmosphericSky = () => {
 	useEffect(() => {
 		if (!fogRef.current) return
 		const renderExtent = viewRange * rootSize
-		fogRef.current.color.setRGB(skyColorHorizon[0], skyColorHorizon[1], skyColorHorizon[2])
+		fogRef.current.color.set(skyColorHorizon)
 		fogRef.current.density = 1.0 / renderExtent
 	}, [skyColorHorizon, viewRange, rootSize])
 
@@ -59,13 +59,13 @@ const AtmosphericSky = () => {
 			const u = materialRef.current.uniforms
 			u.uTime.value = state.clock.elapsedTime
 			u.uSunDirection.value.set(sunDirection[0], sunDirection[1], sunDirection[2])
-			u.uSunColor.value.setRGB(sunColor[0], sunColor[1], sunColor[2])
-			u.uSkyColor.value.setRGB(skyColorZenith[0], skyColorZenith[1], skyColorZenith[2])
-			u.uSkyHorizonColor.value.setRGB(skyColorHorizon[0], skyColorHorizon[1], skyColorHorizon[2])
+			u.uSunColor.value.set(sunColor)
+			u.uSkyColor.value.set(skyColorZenith)
+			u.uSkyHorizonColor.value.set(skyColorHorizon)
 		}
 
 		// Update ambient light color
-		ambientColor.setRGB(skyColorZenith[0], skyColorZenith[1], skyColorZenith[2])
+		ambientColor.set(skyColorZenith)
 	})
 
 	return (
