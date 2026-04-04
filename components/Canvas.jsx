@@ -1,6 +1,7 @@
 import { Suspense, useEffect, lazy } from 'react'
 import { Canvas } from '@react-three/fiber'
 import { PerformanceMonitor } from '@react-three/drei'
+import { PCFSoftShadowMap } from 'three'
 
 import useTerrainStore from '../store/terrainStore'
 import { TerrainProvider } from '../context/TerrainContext'
@@ -31,7 +32,7 @@ const ThreeCanvas = () => {
 		<div id='canvas' className='absolute inset-0 overflow-hidden pointer-events-none'>
 			<Loader />
 
-			<Canvas shadows={{ enabled: !performanceDegraded }} dpr={performanceDegraded ? 1 : [1, 1.5]} className='pointer-events-auto'>
+			<Canvas shadows={{ enabled: !performanceDegraded, type: PCFSoftShadowMap }} dpr={performanceDegraded ? 1 : [1, 1.5]} className='pointer-events-auto'>
 				<PerformanceMonitor onDecline={() => setPerformanceDegraded(true)} />
 				{import.meta.env.DEV && (
 					<Suspense fallback={null}>

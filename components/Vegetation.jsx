@@ -1,10 +1,12 @@
 import { useRef, useMemo, useEffect } from 'react'
 import { InstancedMesh, Matrix4 } from 'three'
+import { useFrame } from '@react-three/fiber'
 
 import useVegetation from '../hooks/useVegetation'
 import { useTerrainContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
 import { generateVegetationForType } from '../utils/terrain/vegetationGeneration'
+import { getCSM } from './Sun'
 
 /**
  * Returns the LOD index to use for a given quadtree node and vegetation type,
@@ -99,7 +101,7 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 
 			const mesh = new InstancedMesh(meshData.geometry, meshData.material, total)
 			mesh.castShadow = true
-			mesh.receiveShadow = false
+			mesh.receiveShadow = true
 			// Frustum culling at the mesh level is inaccurate for a mesh spanning the
 			// whole visible terrain — disable it so instances near the edges aren't clipped.
 			mesh.frustumCulled = false
@@ -127,6 +129,20 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 			instances.forEach(({ mesh }) => mesh.dispose())
 		}
 	}, [instances])
+
+	// Set up vegetation materials with CSM for cascaded shadow receiving.
+	// Runs once per instance set change; idempotent for already-setup materials.
+	const csmSetupDone = useRef(new WeakSet())
+	useFrame(() => {
+		const csm = getCSM()
+		if (!csm || !instances.length) return
+		for (const { mesh } of instances) {
+			if (!csmSetupDone.current.has(mesh.material)) {
+				csm.setupMaterial(mesh.material)
+				csmSetupDone.current.add(mesh.material)
+			}
+		}
+	})
 
 	if (!instances.length) return null
 

@@ -1,14 +1,27 @@
 import { useMemo, useEffect, useRef } from 'react'
-import { ShaderMaterial, TextureLoader, RepeatWrapping } from 'three'
+import { ShaderMaterial, TextureLoader, RepeatWrapping, UniformsLib, UniformsUtils } from 'three'
+import { useFrame } from '@react-three/fiber'
 import { useShallow } from 'zustand/react/shallow'
 import useTerrainStore from '../store/terrainStore'
 import { BUFFER_SIZE } from '../config/renderer'
-import { setVec3, setColorHex, computeFogDensity } from '../utils/uniforms'
+import { setColorHex, computeFogDensity } from '../utils/uniforms'
 import { hexToFloat3 } from '../utils/math'
+import { getCSM } from '../components/Sun'
 
 import terrainVert from '../shaders/terrain/terrain.vert.glsl?raw'
 import terrainFrag from '../shaders/terrain/terrain.frag.glsl?raw'
 import terrainNormalGlsl from '../shaders/terrain/terrain_normal.glsl?raw'
+
+// Copies light uniform entries into an existing uniforms object without cloning
+// textures (avoids the render-target clone bug in UniformsUtils.merge).
+function assignLightUniforms(target) {
+	for (const key in UniformsLib.lights) {
+		if (!(key in target)) {
+			target[key] = UniformsUtils.clone({ [key]: UniformsLib.lights[key] })[key]
+		}
+	}
+	return target
+}
 
 // ---------------------------------------------------------------------------
 // Shader code generation from layer config
@@ -110,7 +123,6 @@ const selectParams = (state) => ({
 	terrainLayers: state.terrainLayers,
 	terrainSize: state.terrainSize,
 	terrainHeightScale: state.terrainHeightScale,
-	sunDirection: state.sunDirection,
 	sunColor: state.sunColor,
 	skyColorHorizon: state.skyColorHorizon,
 	viewRange: state.viewRange,
@@ -118,9 +130,8 @@ const selectParams = (state) => ({
 })
 
 /**
- * Creates a RawShaderMaterial with config-driven terrain layer blending.
- * Uses the same simple diffuse lighting model as the grass shader so both
- * blend seamlessly at their boundary.
+ * Creates a ShaderMaterial with config-driven terrain layer blending.
+ * Uses Three.js standard Lambert lighting with CSM cascade shadow maps.
  */
 const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, coverageSize) => {
 	const params = useTerrainStore(useShallow(selectParams))
@@ -162,7 +173,6 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 		// Build uniforms
 		const uniforms = {
 			sunColor: { value: hexToFloat3(params.sunColor) },
-			lightDir: { value: [...params.sunDirection] },
 			fogColor: { value: hexToFloat3(params.skyColorHorizon) },
 			fogDensity: { value: fogDensity },
 			uHeightmap: { value: heightmapTexture },
@@ -184,9 +194,10 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 		})
 
 		const mat = new ShaderMaterial({
-			uniforms,
+			uniforms: assignLightUniforms(uniforms),
 			vertexShader: terrainVert,
 			fragmentShader: fragSrc,
+			lights: true,
 		})
 
 		materialRef.current = mat
@@ -203,10 +214,22 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 		u.uCoverageOrigin.value[1] = coverageOrigin[1]
 		u.uCoverageSize.value = coverageSize
 		setColorHex(u.sunColor, params.sunColor)
-		setVec3(u.lightDir, params.sunDirection)
 		setColorHex(u.fogColor, params.skyColorHorizon)
 		u.fogDensity.value = computeFogDensity(params.viewRange, params.rootSize)
 	}, [params, coverageOrigin, coverageSize])
+
+	// Register terrain material with CSM when available
+	const csmMaterial = useRef(null)
+	useFrame(() => {
+		const mat = materialRef.current
+		if (!mat || mat === csmMaterial.current) return
+		const csm = getCSM()
+		if (csm) {
+			csm.setupMaterial(mat)
+			mat.needsUpdate = true
+			csmMaterial.current = mat
+		}
+	})
 
 	useEffect(() => {
 		const currentMaterial = material

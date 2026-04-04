@@ -1,11 +1,16 @@
 // Terrain tile fragment shader.
-// Uses the same simple diffuse lighting model as the grass shader so both
-// blend seamlessly where they meet.
+// Uses Three.js standard Lambert lighting with CSM cascade shadow maps.
 
 #define HEIGHTMAP_SIZE (%%HEIGHTMAP_SIZE%%)
 
+#include <common>
+#include <packing>
+#include <bsdfs>
+#include <lights_pars_begin>
+#include <shadowmap_pars_fragment>
+#include <lights_lambert_pars_fragment>
+
 uniform vec3 sunColor;
-uniform vec3 lightDir;
 uniform vec3 fogColor;
 uniform float fogDensity;
 
@@ -61,13 +66,21 @@ void main() {
 	%%LAYER_BODY%%
 
 	// ---------------------------------------------------------------
-	// Lighting — matches the grass shader's model exactly
+	// Lighting — Three.js Lambert pipeline with CSM cascade shadows
 	// ---------------------------------------------------------------
+	// Transform blended world-space normal to view space for Three.js lighting
+	vec3 normal = normalize(mat3(viewMatrix) * normalize(fn));
 
-	// Use blended per-layer normal for lighting (includes texture detail)
-	vec3 shadingNormal = normalize(fn);
-	float diffuse = max(dot(shadingNormal, lightDir), 0.0);
-	vec3 finalColor = fc * sunColor * (diffuse + 0.45);
+	LambertMaterial material;
+	material.diffuseColor = fc;
+	material.specularStrength = 0.0;
+
+	ReflectedLight reflectedLight = ReflectedLight(vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0));
+
+	#include <lights_fragment_begin>
+	#include <lights_fragment_end>
+
+	vec3 finalColor = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + fc * sunColor * 0.45;
 
 	// ---------------------------------------------------------------
 	// Fog — exponential-squared, same formula as grass fragment shader
