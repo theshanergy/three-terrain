@@ -53,9 +53,9 @@ const CONTROLS_CONFIG = {
 				strength: { key: 'erosionStrength', min: 0.0, max: 0.5, step: 0.01 },
 				gullyWeight: { key: 'erosionGullyWeight', min: 0.0, max: 1.0, step: 0.01 },
 				detail: { key: 'erosionDetail', min: 0.5, max: 4.0, step: 0.1 },
-				octaves: { key: 'erosionOctaves', min: 1, max: 8, step: 1 },
-				lacunarity: { key: 'erosionLacunarity', min: 1.0, max: 4.0, step: 0.1 },
-				gain: { key: 'erosionGain', min: 0.1, max: 1.0, step: 0.01 },
+				ero_octaves: { label: 'octaves', key: 'erosionOctaves', min: 1, max: 8, step: 1 },
+				ero_lacunarity: { label: 'lacunarity', key: 'erosionLacunarity', min: 1.0, max: 4.0, step: 0.1 },
+				ero_gain: { label: 'gain', key: 'erosionGain', min: 0.1, max: 1.0, step: 0.01 },
 				rounding: {
 					type: 'folder',
 					collapsed: true,
@@ -174,6 +174,7 @@ const createControl = (config, initialState, setValue) => {
 	}
 
 	return {
+		...(config.label && { label: config.label }),
 		value: initialState[config.key],
 		min: config.min,
 		max: config.max,
