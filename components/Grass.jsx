@@ -1,6 +1,6 @@
 import { useRef, useMemo, useEffect } from 'react'
 import { useFrame, useLoader } from '@react-three/fiber'
-import { InstancedBufferGeometry, InstancedBufferAttribute, BufferAttribute, ShaderMaterial, Vector3, TextureLoader, RepeatWrapping } from 'three'
+import { InstancedBufferGeometry, InstancedBufferAttribute, BufferAttribute, ShaderMaterial, TextureLoader, RepeatWrapping, UniformsLib, UniformsUtils } from 'three'
 
 import { useTerrainContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
@@ -13,6 +13,7 @@ import simplex from '../utils/simplex'
 import grassVert from '../shaders/grass/grass.vert.glsl?raw'
 import grassFrag from '../shaders/grass/grass.frag.glsl?raw'
 import terrainNormalGlsl from '../shaders/terrain/terrain_normal.glsl?raw'
+import { getCSM } from './Sun'
 
 // Blade mesh constants (match terra)
 const BLADE_SEGS = 4
@@ -27,18 +28,6 @@ const PATCH_RADIUS = 150.0
 const PATCH_SIZE = PATCH_RADIUS * 2.0
 
 const nrand = () => Math.random() * 2.0 - 1.0
-
-// Halve the Y component so blades get more lateral contrast, then re-normalize.
-// Writes result into `out` in-place to avoid allocations.
-function writeLightDir(src, out) {
-	out[0] = src[0]
-	out[1] = src[1] * 0.5
-	out[2] = src[2]
-	const l = Math.hypot(out[0], out[1], out[2])
-	out[0] /= l
-	out[1] /= l
-	out[2] /= l
-}
 
 // ---------- buffer builders (straight port from terra) ----------
 
@@ -97,13 +86,12 @@ const Grass = () => {
 
 	// grassColor and grassWindIntensity are extracted from terrainLayers at preset
 	// application time and kept as top-level store values for performant live editing.
-	const { waterHeight, grassColor, grassWindIntensity, grassEnabled, sunDirection, sunColor, skyColorHorizon, viewRange, rootSize } = useTerrainStore(
+	const { waterHeight, grassColor, grassWindIntensity, grassEnabled, sunColor, skyColorHorizon, viewRange, rootSize } = useTerrainStore(
 		useShallow((s) => ({
 			waterHeight: s.waterHeight,
 			grassColor: s.grassColor,
 			grassWindIntensity: s.grassWindIntensity,
 			grassEnabled: s.vegetationEnabled && s.grassEnabled,
-			sunDirection: s.sunDirection,
 			sunColor: s.sunColor,
 			skyColorHorizon: s.skyColorHorizon,
 			viewRange: s.viewRange,
@@ -142,43 +130,47 @@ const Grass = () => {
 
 		// Prepare vertex shader defines
 		const vertSrc = grassVert
-			.replace('%%BLADE_HEIGHT_TALL%%', (BLADE_HEIGHT_MAX * 1.5).toFixed(1))
 			.replace('%%BLADE_SEGS%%', BLADE_SEGS.toFixed(1))
 			.replace('%%PATCH_SIZE%%', PATCH_SIZE.toFixed(1))
 			.replace('%%HEIGHTMAP_SIZE%%', BUFFER_SIZE.toFixed(1))
 			.replace('%%TERRAIN_NORMAL%%', terrainNormalGlsl)
 
-		// Light direction (halve the Y component for more contrast on blades)
-		const ld = [0, 0, 0]
-		writeLightDir(sunDirection, ld)
-
 		const fogDensity = computeFogDensity(viewRange, rootSize)
 
+		// Build uniforms and merge Three.js light uniforms for CSM shadows
+		const uniforms = {
+			sunColor: { value: hexToFloat3(sunColor) },
+			time: { value: 0.0 },
+			map: { value: bladeTexture },
+			uHeightmap: { value: heightmapTexture },
+			uDetailNoise: { value: detailTexture },
+			uCoverageOrigin: { value: [coverageOrigin[0], coverageOrigin[1]] },
+			uCoverageSize: { value: coverageSize },
+			uTerrainSize: { value: terrainSize },
+			uTerrainHeightScale: { value: terrainHeightScale },
+			drawPos: { value: [0.0, 0.0] },
+			fogColor: { value: hexToFloat3(skyColorHorizon) },
+			fogDensity: { value: fogDensity },
+			grassFogFar: { value: PATCH_SIZE },
+			grassColor: { value: hexToFloat3(grassColor) },
+			waterHeight: { value: waterHeight },
+			windIntensity: { value: grassWindIntensity },
+		}
+
+		// Add Three.js light uniforms for Lambert pipeline
+		for (const key in UniformsLib.lights) {
+			if (!(key in uniforms)) {
+				uniforms[key] = UniformsUtils.clone({ [key]: UniformsLib.lights[key] })[key]
+			}
+		}
+
 		const mat = new ShaderMaterial({
-			uniforms: {
-				sunColor: { value: hexToFloat3(sunColor) },
-				lightDir: { value: ld },
-				time: { value: 0.0 },
-				map: { value: bladeTexture },
-				uHeightmap: { value: heightmapTexture },
-				uDetailNoise: { value: detailTexture },
-				uCoverageOrigin: { value: [coverageOrigin[0], coverageOrigin[1]] },
-				uCoverageSize: { value: coverageSize },
-				uTerrainSize: { value: terrainSize },
-				uTerrainHeightScale: { value: terrainHeightScale },
-				camDir: { value: [1.0, 0.0, 0.0] },
-				drawPos: { value: [0.0, 0.0] },
-				fogColor: { value: hexToFloat3(skyColorHorizon) },
-				fogDensity: { value: fogDensity },
-				grassFogFar: { value: PATCH_SIZE },
-				grassColor: { value: hexToFloat3(grassColor) },
-				waterHeight: { value: waterHeight },
-				windIntensity: { value: grassWindIntensity },
-			},
+			uniforms,
 			vertexShader: vertSrc,
 			fragmentShader: grassFrag,
 			transparent: true,
 			depthWrite: true,
+			lights: true,
 		})
 
 		return { geometry: geo, material: mat }
@@ -190,28 +182,36 @@ const Grass = () => {
 		const u = material.uniforms
 		u.waterHeight.value = waterHeight
 		u.windIntensity.value = grassWindIntensity
-		writeLightDir(sunDirection, u.lightDir.value)
 		setColorHex(u.sunColor, sunColor)
 		setColorHex(u.grassColor, grassColor)
 		setColorHex(u.fogColor, skyColorHorizon)
 		u.fogDensity.value = computeFogDensity(viewRange, rootSize)
-	}, [material, waterHeight, grassColor, grassWindIntensity, sunDirection, sunColor, skyColorHorizon, viewRange, rootSize])
+	}, [material, waterHeight, grassColor, grassWindIntensity, sunColor, skyColorHorizon, viewRange, rootSize])
 
 	// Refs to track last-assigned terrain textures so we only update on change
 	const _prevHeightMap = useRef(null)
 	const _prevDetailNoise = useRef(null)
 
+	// Register material with CSM when available
+	const csmMaterial = useRef(null)
+
 	// Per-frame uniform updates
-	const _dir = useMemo(() => new Vector3(), [])
 	useFrame(({ camera, clock }) => {
 		if (!material) return
+
+		// Register grass material with CSM for shadow reception
+		if (material !== csmMaterial.current) {
+			const csm = getCSM()
+			if (csm) {
+				csm.setupMaterial(material)
+				material.needsUpdate = true
+				csmMaterial.current = material
+			}
+		}
+
 		const u = material.uniforms
 
 		u.time.value = clock.getElapsedTime()
-		camera.getWorldDirection(_dir)
-		u.camDir.value[0] = _dir.x
-		u.camDir.value[1] = _dir.y
-		u.camDir.value[2] = _dir.z
 		u.drawPos.value[0] = camera.position.x
 		u.drawPos.value[1] = camera.position.z
 
@@ -239,7 +239,7 @@ const Grass = () => {
 
 	if (!geometry || !material || !grassEnabled) return null
 
-	return <mesh geometry={geometry} material={material} frustumCulled={false} renderOrder={10} />
+	return <mesh geometry={geometry} material={material} frustumCulled={false} renderOrder={10} receiveShadow />
 }
 
 export default Grass

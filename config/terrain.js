@@ -112,7 +112,7 @@ export const TERRAIN_DEFAULTS = {
 			vegetation: [
 				{
 					type: 'grass',
-					color: '#737530',
+					color: '#556c0b',
 					windIntensity: 1.5,
 				},
 			],

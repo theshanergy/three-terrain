@@ -2,22 +2,17 @@
 // Adapted from terra (MIT, Mike Linkovich 2017) for Y-up coordinate system.
 // Each blade is built from a vertex index; position, shape, and offset are
 // per-instance attributes. The patch tiles infinitely around drawPos.
+// Uses Three.js Lambert lighting with CSM cascade shadow maps.
 
-#define PI 3.141592654
+#include <shadowmap_pars_vertex>
 
 #define PATCH_SIZE (%%PATCH_SIZE%%)
 #define BLADE_SEGS (%%BLADE_SEGS%%)
-#define BLADE_HEIGHT_TALL (%%BLADE_HEIGHT_TALL%%)
 #define HEIGHTMAP_SIZE (%%HEIGHTMAP_SIZE%%)
 
 #define BLADE_DIVS (BLADE_SEGS + 1.0)
 #define BLADE_VERTS (BLADE_DIVS * 2.0)
 
-const vec3 SPECULAR_COLOR = vec3(1.0, 1.0, 0.0);
-
-uniform vec3 sunColor;
-uniform vec3 lightDir;
-uniform vec3 camDir;
 uniform vec2 drawPos;       // camera XZ position
 uniform float time;
 uniform sampler2D uHeightmap;
@@ -34,7 +29,9 @@ attribute float vindex;
 attribute vec4 offset; // x, y = ground-plane position; z = unused; w = rotation
 attribute vec4 shape;  // x = width, y = height, z = lean, w = curve
 
-varying vec4 vColor;
+varying vec3 vGrassColor;
+varying vec3 vWorldNormal;
+varying vec3 vViewPosition;
 varying vec2 vUv;
 
 vec2 rotate(float x, float y, float r) {
@@ -82,6 +79,7 @@ void main() {
 	// Rotate blade around Y axis (yaw on ground plane)
 	rotv = vec2(cos(offset.w), sin(offset.w));
 	vpos.xz = rotate(vpos.x, vpos.z, rotv);
+	normal.xz = rotate(normal.x, normal.z, rotv);
 
 	// Grid tiling: decide which tile this blade belongs to
 	vec2 gridOffset = vec2(
@@ -155,33 +153,21 @@ void main() {
 
 	vpos *= degenerate;
 
-	// Lighting — per-channel boost matching terra's warm grass tint
+	// Per-blade colour variation (lighting handled in fragment via Lambert pipeline)
 	vec3 color = min(vec3(grassColor.r * 1.25, grassColor.g * 1.25, grassColor.b * 0.95), 1.0);
 
-	float diffuse = abs(dot(normal, lightDir));
-	float specMag = max(-dot(normal, lightDir), 0.0) * max(-dot(normal, camDir), 0.0);
-	specMag = pow(specMag, 1.5);
-	vec3 specular = specMag * SPECULAR_COLOR * 0.4;
-
-	float light = 0.35 * diffuse + 0.65;
 	float heightLight = 1.0 - hpct;
 	heightLight = heightLight * heightLight;
-	light = max(light - heightLight * 0.5, 0.0);
+	float base = max(1.0 - heightLight * 0.5, 0.0);
 
-	vColor = vec4(
-		light * 0.75 + cos(offset.x * 80.0) * 0.1,
-		light * 0.95 + sin(offset.y * 140.0) * 0.05,
-		light * 0.95 + sin(offset.x * 99.0) * 0.05,
-		1.0
-	);
-	vColor.rgb = vColor.rgb * sunColor * color;
-	vColor.rgb = min(vColor.rgb + specular, 1.0);
+	vGrassColor = vec3(
+		base * 0.75 + cos(offset.x * 80.0) * 0.1,
+		base * 0.95 + sin(offset.y * 140.0) * 0.05,
+		base * 0.95 + sin(offset.x * 99.0) * 0.05
+	) * color;
 
-	// Terrain surface lighting — compute NdotL from the heightmap-derived
-	// terrain normal and the sun direction. Darkens grass in valleys facing
-	// away from the sun and brightens sun-facing slopes.
-	float terrainLight = max(dot(surfNormal, lightDir), 0.0) * 0.5 + 0.5;
-	vColor.rgb *= terrainLight;
+	// Blend blade normal with terrain surface normal for smooth macro lighting
+	vWorldNormal = normalize(normal + surfNormal * 0.5);
 
 	// Blade texture UV
 	vUv = vec2(bedge, di * 2.0);
@@ -191,5 +177,17 @@ void main() {
 	vpos.z += bladePos.y;
 	vpos.y += altitude;
 
-	gl_Position = projectionMatrix * modelViewMatrix * vec4(vpos, 1.0);
+	vec4 worldPosition = modelMatrix * vec4(vpos, 1.0);
+	vec4 mvPosition = modelViewMatrix * vec4(vpos, 1.0);
+	vViewPosition = -mvPosition.xyz;
+	gl_Position = projectionMatrix * mvPosition;
+
+	// Compute shadow coordinates for each CSM cascade
+	#if NUM_DIR_LIGHT_SHADOWS > 0
+	#pragma unroll_loop_start
+	for ( int i = 0; i < NUM_DIR_LIGHT_SHADOWS; i ++ ) {
+		vDirectionalShadowCoord[ i ] = directionalShadowMatrix[ i ] * worldPosition;
+	}
+	#pragma unroll_loop_end
+	#endif
 }
