@@ -72,7 +72,7 @@ void main() {
 	// Use blended per-layer normal for lighting (includes texture detail)
 	vec3 shadingNormal = normalize(fn);
 	float diffuse = max(dot(shadingNormal, lightDir), 0.0);
-	vec3 finalColor = fc * (sunColor * diffuse + 0.45);
+	vec3 finalColor = fc * sunColor * (diffuse + 0.45);
 
 	// ---------------------------------------------------------------
 	// Fog — exponential-squared, same formula as grass fragment shader
