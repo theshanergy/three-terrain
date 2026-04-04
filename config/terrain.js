@@ -62,7 +62,6 @@ export const TERRAIN_DEFAULTS = {
 	terrainLayers: [
 		{
 			name: 'rock',
-			tint: '#383333',
 			textures: {
 				albedo: '/assets/images/ground/dark_rough_rock_albedo.jpg',
 				normal: '/assets/images/ground/dark_rough_rock_normal.jpg',
@@ -136,7 +135,7 @@ export const TERRAIN_DEFAULTS = {
 				{ input: 'grassCoverage' },
 				{ input: 'height', range: [0.36, 0.42] },
 				{ input: 'slope', range: [0.2, 0.0], noise: 0.1 },
-				{ input: 'cameraDistance', range: [150, 0] },
+				{ input: 'cameraDistance', range: [100, 0] },
 			],
 		},
 	],

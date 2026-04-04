@@ -1,6 +1,5 @@
 import { useMemo, useEffect, useRef } from 'react'
 import { RawShaderMaterial, TextureLoader, RepeatWrapping } from 'three'
-import { useFrame } from '@react-three/fiber'
 import { useShallow } from 'zustand/react/shallow'
 import useTerrainStore from '../store/terrainStore'
 import { BUFFER_SIZE } from '../config/renderer'
@@ -172,7 +171,6 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 			uTerrainHeightScale: { value: params.terrainHeightScale },
 			uCoverageOrigin: { value: [coverageOrigin[0], coverageOrigin[1]] },
 			uCoverageSize: { value: coverageSize },
-			uCameraPos: { value: [0.0, 0.0, 0.0] },
 		}
 
 		// Per-layer uniforms
@@ -209,15 +207,6 @@ const useTerrainMaterial = (heightmapTexture, detailTexture, coverageOrigin, cov
 		setColorHex(u.fogColor, params.skyColorHorizon)
 		u.fogDensity.value = computeFogDensity(params.viewRange, params.rootSize)
 	}, [params, coverageOrigin, coverageSize])
-
-	// Per-frame: update camera position uniform
-	useFrame(({ camera }) => {
-		if (!materialRef.current) return
-		const u = materialRef.current.uniforms
-		u.uCameraPos.value[0] = camera.position.x
-		u.uCameraPos.value[1] = camera.position.y
-		u.uCameraPos.value[2] = camera.position.z
-	})
 
 	useEffect(() => {
 		const currentMaterial = material

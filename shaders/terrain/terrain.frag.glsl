@@ -18,7 +18,7 @@ uniform float uTerrainSize;
 uniform float uTerrainHeightScale;
 uniform vec2 uCoverageOrigin;
 uniform float uCoverageSize;
-uniform vec3 uCameraPos;
+uniform vec3 cameraPosition;
 
 %%LAYER_UNIFORMS%%
 
@@ -60,8 +60,7 @@ void main() {
 	float slopeAmount = 1.0 - terrainNormal.y;
 
 	// Horizontal distance from camera (world units) for near-camera layer blending
-	// Note: cameraPosition is not available in RawShaderMaterial, passed as uniform
-	float cameraHorizDist = length(vWorldPos.xz - uCameraPos.xz);
+	float cameraHorizDist = length(vWorldPos.xz - cameraPosition.xz);
 
 	// --- Generated layer blend, sample, and composite ---
 	%%LAYER_BODY%%
