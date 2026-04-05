@@ -4,8 +4,11 @@ import { Environment } from '@react-three/drei'
 import { BackSide, Vector3, Color } from 'three'
 
 import useTerrainStore from '../store/terrainStore'
+import { computeFogDensity } from '../utils/uniforms'
 import skyVertexShader from '../shaders/sky.vert.glsl'
 import skyFragmentShader from '../shaders/sky.frag.glsl'
+
+const SKY_GEOMETRY_ARGS = [500, 8, 8]
 
 // Custom Atmospheric Sky component with procedural clouds
 // Uses shared atmosphere config for consistency with water shader
@@ -37,14 +40,11 @@ const AtmosphericSky = () => {
 	// Stable ambient light color
 	const ambientColor = useMemo(() => new Color(), [])
 
-	const geometry = [500, 8, 8]
-
 	// Update fog parameters when dependencies change
 	useEffect(() => {
 		if (!fogRef.current) return
-		const renderExtent = viewRange * rootSize
 		fogRef.current.color.set(skyColorHorizon)
-		fogRef.current.density = 1.0 / renderExtent
+		fogRef.current.density = computeFogDensity(viewRange, rootSize)
 	}, [skyColorHorizon, viewRange, rootSize])
 
 	useFrame((state) => {
@@ -77,7 +77,7 @@ const AtmosphericSky = () => {
 			<ambientLight ref={(light) => light && (light.color = ambientColor)} intensity={2.0} />
 
 			<mesh ref={meshRef} frustumCulled={false}>
-				<sphereGeometry args={geometry} />
+				<sphereGeometry args={SKY_GEOMETRY_ARGS} />
 				<shaderMaterial ref={materialRef} uniforms={uniforms} vertexShader={skyVertexShader} fragmentShader={skyFragmentShader} side={BackSide} depthWrite={false} />
 			</mesh>
 		</>

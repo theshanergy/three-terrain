@@ -23,7 +23,7 @@ uniform float uCoverageSize;
 %%LAYER_UNIFORMS%%
 
 varying vec3 vWorldPos;
-varying vec2 vUv;
+varying vec2 vTerrainUv;
 
 // Height-based texture blend (max-based).
 // Uses texture height to sharpen transitions so e.g. rock peaks poke
@@ -42,10 +42,7 @@ float heightBlend(float hA, float hB, float blend, float contrast) {
 %%TERRAIN_NORMAL%%
 
 void main() {
-	// Compute terrain UV from world position relative to coverage window
-	vec2 terrainUV = clamp((vWorldPos.xz - uCoverageOrigin) / uCoverageSize, 0.0, 1.0);
-
-	// Sample erosion data: R=height, G=erosionOcclusion, B=grassCoverage, A=trees
+	vec2 terrainUV = vTerrainUv;
 	vec4 hmData = texture2D(uHeightmap, terrainUV);
 	float erosion = clamp(hmData.g * 2.0 - 1.0 + 0.5, 0.0, 1.0);
 	float grassCoverage = hmData.b;
@@ -54,12 +51,10 @@ void main() {
 	// Detail noise for surface breakup (tiles at terrainSize)
 	float breakup = texture2D(uDetailNoise, fract(vWorldPos.xz / uTerrainSize + 0.5)).x;
 
-	// Normalized height and slope from heightmap-derived normal
 	float normalizedHeight = vWorldPos.y / uTerrainHeightScale;
 	vec3 terrainNormal = getTerrainNormal(terrainUV);
 	float slopeAmount = 1.0 - terrainNormal.y;
 
-	// Horizontal distance from camera (world units) for near-camera layer blending
 	float cameraHorizDist = length(vWorldPos.xz - cameraPosition.xz);
 
 	// --- Generated layer blend, sample, and composite ---

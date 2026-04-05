@@ -1,19 +1,19 @@
 import { useRef, useMemo, useEffect } from 'react'
 import { useFrame, useLoader } from '@react-three/fiber'
-import { InstancedBufferGeometry, InstancedBufferAttribute, BufferAttribute, ShaderMaterial, TextureLoader, RepeatWrapping, UniformsLib, UniformsUtils } from 'three'
+import { InstancedBufferGeometry, InstancedBufferAttribute, BufferAttribute, ShaderMaterial, TextureLoader, RepeatWrapping } from 'three'
 
-import { useTerrainContext } from '../context/TerrainContext'
+import { useGrassMapContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
+import useCSMMaterial from '../hooks/useCSMMaterial'
 import { useShallow } from 'zustand/react/shallow'
 import { BUFFER_SIZE } from '../config/renderer'
-import { setColorHex, computeFogDensity } from '../utils/uniforms'
+import { setColorHex, computeFogDensity, assignLightUniforms } from '../utils/uniforms'
 import { hexToFloat3 } from '../utils/math'
 import simplex from '../utils/simplex'
 
 import grassVert from '../shaders/grass/grass.vert.glsl?raw'
 import grassFrag from '../shaders/grass/grass.frag.glsl?raw'
 import terrainNormalGlsl from '../shaders/terrain/terrain_normal.glsl?raw'
-import { getCSM } from './Sun'
 
 // Blade mesh constants (match terra)
 const BLADE_SEGS = 4
@@ -82,7 +82,7 @@ function initBladeVertexIndices(vindex) {
 // ---------- component ----------
 
 const Grass = () => {
-	const terrain = useTerrainContext()
+	const terrain = useGrassMapContext()
 
 	// grassColor and grassWindIntensity are extracted from terrainLayers at preset
 	// application time and kept as top-level store values for performant live editing.
@@ -158,11 +158,7 @@ const Grass = () => {
 		}
 
 		// Add Three.js light uniforms for Lambert pipeline
-		for (const key in UniformsLib.lights) {
-			if (!(key in uniforms)) {
-				uniforms[key] = UniformsUtils.clone({ [key]: UniformsLib.lights[key] })[key]
-			}
-		}
+		assignLightUniforms(uniforms)
 
 		const mat = new ShaderMaterial({
 			uniforms,
@@ -174,7 +170,7 @@ const Grass = () => {
 		})
 
 		return { geometry: geo, material: mat }
-	}, [terrain.heightmapTexture])
+	}, [Boolean(terrain.heightmapTexture), Boolean(terrain.detailTexture)])
 
 	// Keep uniforms in sync with store changes (mutate arrays in-place to avoid allocations)
 	useEffect(() => {
@@ -189,25 +185,15 @@ const Grass = () => {
 	}, [material, waterHeight, grassColor, grassWindIntensity, sunColor, skyColorHorizon, viewRange, rootSize])
 
 	// Refs to track last-assigned terrain textures so we only update on change
-	const _prevHeightMap = useRef(null)
-	const _prevDetailNoise = useRef(null)
+	const prevHeightMap = useRef(null)
+	const prevDetailNoise = useRef(null)
 
-	// Register material with CSM when available
-	const csmMaterial = useRef(null)
+	// Register grass material with CSM for shadow reception
+	useCSMMaterial(material)
 
 	// Per-frame uniform updates
 	useFrame(({ camera, clock }) => {
 		if (!material) return
-
-		// Register grass material with CSM for shadow reception
-		if (material !== csmMaterial.current) {
-			const csm = getCSM()
-			if (csm) {
-				csm.setupMaterial(material)
-				material.needsUpdate = true
-				csmMaterial.current = material
-			}
-		}
 
 		const u = material.uniforms
 
@@ -219,13 +205,13 @@ const Grass = () => {
 		u.uCoverageOrigin.value[0] = terrain.coverageOrigin[0]
 		u.uCoverageOrigin.value[1] = terrain.coverageOrigin[1]
 		u.uCoverageSize.value = terrain.coverageSize
-		if (terrain.heightmapTexture !== _prevHeightMap.current) {
+		if (terrain.heightmapTexture !== prevHeightMap.current) {
 			u.uHeightmap.value = terrain.heightmapTexture
-			_prevHeightMap.current = terrain.heightmapTexture
+			prevHeightMap.current = terrain.heightmapTexture
 		}
-		if (terrain.detailTexture !== _prevDetailNoise.current) {
+		if (terrain.detailTexture !== prevDetailNoise.current) {
 			u.uDetailNoise.value = terrain.detailTexture
-			_prevDetailNoise.current = terrain.detailTexture
+			prevDetailNoise.current = terrain.detailTexture
 		}
 	})
 

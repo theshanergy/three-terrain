@@ -63,10 +63,14 @@ const useTerrainGeometry = (node, edgeStitchInfo) => {
 	const waterHeight = useTerrainStore((state) => state.waterHeight)
 	const terrain = useTerrainContext()
 
+	// Extract stable sampleHeight callback (reads from cacheRef at call time).
+	// Depend on computeVersion to rebuild when height data actually changes,
+	// instead of the whole terrain context object (which changes on unrelated updates).
+	const { sampleHeight, computeVersion } = terrain
+
 	return useMemo(() => {
 		if (!node) return { terrainGeometry: null, waterGeometry: null }
 
-		const { sampleHeight } = terrain
 		const { centerX, centerZ, size } = node
 		const segments = tileResolution
 		const sampleCount = segments + 1
@@ -176,7 +180,7 @@ const useTerrainGeometry = (node, edgeStitchInfo) => {
 
 		return { terrainGeometry, waterGeometry }
 	}, [
-		terrain,
+		computeVersion,
 		node?.key,
 		edgeStitchInfo?.north.needsStitch,
 		edgeStitchInfo?.south.needsStitch,

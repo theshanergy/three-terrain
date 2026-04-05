@@ -228,3 +228,27 @@ export const getEdgeStitchInfo = (node, allNodes, minSize, tileResolution, rootS
 
 	return edges
 }
+
+const getRootOriginForWorld = (worldX, worldZ, rootSize) => ([
+	Math.floor(worldX / rootSize) * rootSize,
+	Math.floor(worldZ / rootSize) * rootSize,
+])
+
+const getRootKeyForOrigin = (originX, originZ, rootSize) => `root_${rootSize}_${Math.floor(originX)}_${Math.floor(originZ)}`
+
+// Fast path: returns only the cache key string — no object/array allocation.
+// Used on hot paths (sampleHeight/sampleChannel) that are called thousands of times per tile.
+export const getRootKeyForWorld = (worldX, worldZ, rootSize) => {
+	const originX = Math.floor(worldX / rootSize) * rootSize
+	const originZ = Math.floor(worldZ / rootSize) * rootSize
+	return getRootKeyForOrigin(originX, originZ, rootSize)
+}
+
+export const getRootDescriptorForWorld = (worldX, worldZ, rootSize) => {
+	const [originX, originZ] = getRootOriginForWorld(worldX, worldZ, rootSize)
+	return {
+		key: getRootKeyForOrigin(originX, originZ, rootSize),
+		origin: [originX, originZ],
+		size: rootSize,
+	}
+}

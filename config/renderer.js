@@ -7,6 +7,12 @@
 // constant must use this value.
 export const BUFFER_SIZE = 1024
 
+// Per-root terrain material blend-map resolution. Every quadtree child within a
+// root samples the same cached texture, which keeps layer blending stable
+// across LOD transitions without tying terrain shading to the camera-centered
+// sliding heightmap.
+export const ROOT_BLEND_MAP_SIZE = 128
+
 // LOD / Quadtree defaults — camera-driven infinite terrain tiling.
 export const LOD_DEFAULTS = {
 	tileResolution: 32,

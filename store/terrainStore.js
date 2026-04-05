@@ -37,6 +37,10 @@ const useTerrainStore = create((set, get) => ({
 	performanceDegraded: false,
 	setPerformanceDegraded: (v) => set({ performanceDegraded: v }),
 
+	// Cascaded Shadow Maps — set by Sun component, consumed by useCSMMaterial hook.
+	csm: null,
+	setCSM: (v) => set({ csm: v }),
+
 	// Preset application
 	applyPreset: (preset) => {
 		const { name, description, sunDirection, ...rest } = { ...TERRAIN_DEFAULTS, ...preset }

@@ -5,10 +5,6 @@ import { CSM } from 'three/examples/jsm/csm/CSM.js'
 
 import useTerrainStore from '../store/terrainStore'
 
-// Module-level CSM reference for other components to access
-let _csm = null
-export const getCSM = () => _csm
-
 // Sun lighting via Cascaded Shadow Maps (CSM).
 // Replaces the single directional light with multiple cascaded shadow-casting
 // lights for shadow coverage across the full view distance.
@@ -16,6 +12,7 @@ const Sun = () => {
 	const scene = useThree((state) => state.scene)
 	const camera = useThree((state) => state.camera)
 	const performanceDegraded = useTerrainStore((state) => state.performanceDegraded)
+	const setCSM = useTerrainStore((state) => state.setCSM)
 	const csmRef = useRef(null)
 	const lightDir = useRef(new Vector3())
 
@@ -48,15 +45,15 @@ const Sun = () => {
 		}
 
 		csmRef.current = csm
-		_csm = csm
+		setCSM(csm)
 
 		return () => {
 			csm.remove()
 			csm.dispose()
 			csmRef.current = null
-			_csm = null
+			setCSM(null)
 		}
-	}, [scene, camera, performanceDegraded])
+	}, [scene, camera, performanceDegraded, setCSM])
 
 	// Update CSM light direction + color every frame
 	useFrame(() => {
