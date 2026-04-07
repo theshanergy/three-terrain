@@ -37,8 +37,8 @@ export function TerrainProvider({ children }) {
 	// Stable root-owned terrain cache for geometry, collision, vegetation, and terrain shading.
 	const rootTerrain = useRootTerrainCache(activeRoots)
 
-	// Sliding map kept temporarily for grass rendering.
-	const { heightmapTexture, detailTexture, coverageOrigin, coverageSize } = useErosionCompute()
+	// Sliding-window erosion compute for grass rendering.
+	const { heightmapTexture, normalTexture, detailTexture, coverageOrigin, coverageSize } = useErosionCompute()
 
 	const setActiveRoots = useCallback((roots) => {
 		setActiveRootsState((prevRoots) => {
@@ -67,21 +67,21 @@ export function TerrainProvider({ children }) {
 			waterHeight,
 			rootEntries: rootTerrain.rootEntries,
 			setActiveRoots,
-			detailTexture,
 			computeVersion: rootTerrain.computeVersion,
 			paramsVersion: rootTerrain.paramsVersion,
 			ref: terrainRef,
 		}
-	}, [rootTerrain.computeVersion, rootTerrain.paramsVersion, rootTerrain.rootEntries, rootTerrain.sampleHeight, rootTerrain.sampleChannel, setActiveRoots, terrainSize, terrainHeightScale, waterHeight, detailTexture])
+	}, [rootTerrain.computeVersion, rootTerrain.paramsVersion, rootTerrain.rootEntries, rootTerrain.sampleHeight, rootTerrain.sampleChannel, setActiveRoots, terrainSize, terrainHeightScale, waterHeight])
 
 	const grassMap = useMemo(() => ({
 		heightmapTexture,
+		normalTexture,
 		detailTexture,
 		coverageOrigin,
 		coverageSize,
 		terrainHeightScale,
 		terrainSize,
-	}), [heightmapTexture, detailTexture, coverageOrigin, coverageSize, terrainHeightScale, terrainSize])
+	}), [heightmapTexture, normalTexture, detailTexture, coverageOrigin, coverageSize, terrainHeightScale, terrainSize])
 
 	terrainRef.current = terrain
 

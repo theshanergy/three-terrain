@@ -1,6 +1,7 @@
-import { Object3D, Matrix4 } from 'three'
+import { Object3D } from 'three'
 import { createSeededRandom, hashCoords } from '../seededRandom'
 import { BLEND_CHANNEL_MAP, BLEND_CHANNEL_REMAP } from './layerUtils'
+import { smoothstep } from '../math'
 
 /**
  * Vegetation Generation Utilities
@@ -14,33 +15,6 @@ import { BLEND_CHANNEL_MAP, BLEND_CHANNEL_REMAP } from './layerUtils'
 
 // Pre-allocated scratch object for matrix generation
 const _scratchDummy = new Object3D()
-
-// Pre-allocated matrix pool to avoid per-instance Matrix4.clone() allocations
-const MATRIX_POOL_SOFT_CAP = 4096
-let _matrixPool = []
-let _matrixPoolIndex = 0
-
-function resetMatrixPool() {
-	// Trim pool back to the soft cap if it grew during a peak-load frame
-	if (_matrixPool.length > MATRIX_POOL_SOFT_CAP) {
-		_matrixPool.length = MATRIX_POOL_SOFT_CAP
-	}
-	_matrixPoolIndex = 0
-}
-
-function acquireMatrix() {
-	if (_matrixPoolIndex >= _matrixPool.length) {
-		_matrixPool.push(new Matrix4())
-	}
-	return _matrixPool[_matrixPoolIndex++]
-}
-
-// GLSL-equivalent smoothstep for CPU blend evaluation
-function smoothstep(a, b, x) {
-	if (a === b) return x >= a ? 1 : 0
-	const t = Math.max(0, Math.min(1, (x - a) / (b - a)))
-	return t * t * (3 - 2 * t)
-}
 
 // Evaluate a layer's blend weight at a world position, mirroring the GPU material shader.
 // Multiplies all blend conditions; returns 0–1.
@@ -85,11 +59,9 @@ function computeLayerBlendWeight(worldX, worldZ, layerBlend, sampleChannel, slop
  * @param {number} densityMultiplier - Global density scale factor
  * @returns {Array} Array of matrices for this cell
  */
-const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTileSize, slopeEps, densityMultiplier) => {
+const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTileSize, slopeEps, densityMultiplier, buf) => {
 	const { sampleHeight, sampleChannel, terrainHeightScale, waterHeight } = terrain
 	const { scale, density, layerBlend = [] } = config
-
-	const matrices = []
 
 	// Cell bounds
 	const halfCell = minTileSize / 2
@@ -123,13 +95,14 @@ const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTil
 	}
 
 	// Skip if no vegetation for this cell
-	if (count === 0) return matrices
+	if (count === 0) return
 
 	// Try to place vegetation (max 10 attempts per item)
+	const startCount = buf.count
 	const maxAttempts = count * 10
 	let attempts = 0
 
-	while (matrices.length < count && attempts < maxAttempts) {
+	while ((buf.count - startCount) < count && attempts < maxAttempts) {
 		attempts++
 
 		// Random position within cell
@@ -166,12 +139,16 @@ const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTil
 		_scratchDummy.rotation.set(0, rotY, 0)
 		_scratchDummy.scale.setScalar(vegScale)
 		_scratchDummy.updateMatrix()
-		const mat = acquireMatrix()
-		mat.copy(_scratchDummy.matrix)
-		matrices.push(mat)
+		const base = buf.count * 16
+		if (base + 16 > buf.data.length) {
+			// Double the buffer when full
+			const next = new Float32Array(buf.data.length * 2)
+			next.set(buf.data)
+			buf.data = next
+		}
+		buf.data.set(_scratchDummy.matrix.elements, base)
+		buf.count++
 	}
-
-	return matrices
 }
 
 /**
@@ -196,7 +173,6 @@ export const generateVegetationForType = (node, terrain, vegetationTypeConfig, t
 	const { centerX, centerZ, size } = node
 
 	const slopeEps = terrain.terrainSize / 512
-	resetMatrixPool()
 
 	// Calculate tile bounds
 	const halfSize = size / 2
@@ -206,24 +182,18 @@ export const generateVegetationForType = (node, terrain, vegetationTypeConfig, t
 	// Calculate how many cells this tile contains
 	const cellsPerSide = Math.round(size / minTileSize)
 
-	// Collect matrices from all cells
-	const matrices = []
+	// Mutable buffer wrapper — cells write matrix elements directly, no intermediate objects.
+	const initialCapacity = cellsPerSide * cellsPerSide * 4 // rough estimate per cell
+	const buf = { data: new Float32Array(initialCapacity * 16), count: 0 }
+
 	for (let cx = 0; cx < cellsPerSide; cx++) {
 		for (let cz = 0; cz < cellsPerSide; cz++) {
 			const cellX = minX + (cx + 0.5) * minTileSize
 			const cellZ = minZ + (cz + 0.5) * minTileSize
-			const cellMatrices = generateCellVegetation(cellX, cellZ, terrain, vegetationTypeConfig, typeIndex, minTileSize, slopeEps, densityMultiplier)
-			for (let i = 0; i < cellMatrices.length; i++) {
-				matrices.push(cellMatrices[i])
-			}
+			generateCellVegetation(cellX, cellZ, terrain, vegetationTypeConfig, typeIndex, minTileSize, slopeEps, densityMultiplier, buf)
 		}
 	}
 
-	// Serialize to Float32Array so the result is self-contained and cache-safe
-	// (the matrix pool used internally will be reused on the next call)
-	const result = new Float32Array(matrices.length * 16)
-	for (let i = 0; i < matrices.length; i++) {
-		result.set(matrices[i].elements, i * 16)
-	}
-	return result
+	// Trim to exact size
+	return buf.data.subarray(0, buf.count * 16)
 }

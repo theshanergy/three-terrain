@@ -13,7 +13,7 @@ const WAVES = [
 const waveUniform = (w) => [Math.sin((w.direction * Math.PI) / 180), Math.cos((w.direction * Math.PI) / 180), w.steepness, w.wavelength]
 
 import waterCommonVert from '../shaders/water/common.vert.glsl?raw'
-import waterCommonFrag from '../shaders/water/common.frag.glsl'
+import waterCommonFrag from '../shaders/water/common.frag.glsl' // no ?raw — vite-plugin-glsl must resolve #include directives
 import waterBeginVertex from '../shaders/water/begin_vertex.glsl?raw'
 import waterProjectVertex from '../shaders/water/project_vertex.glsl?raw'
 import waterWorldposVertex from '../shaders/water/worldpos_vertex.glsl?raw'
@@ -159,7 +159,7 @@ const useWaterMaterial = () => {
 		const { sunDirection, sunColor, skyColorZenith, skyColorHorizon } = useTerrainStore.getState()
 
 		// Update environment uniforms
-		shader.uniforms.sunDirection.value.set(sunDirection[0], sunDirection[1], sunDirection[2])
+		shader.uniforms.sunDirection.value.copy(sunDirection)
 		shader.uniforms.sunColor.value.set(sunColor)
 		shader.uniforms.skyColor.value.set(skyColorZenith)
 		shader.uniforms.skyHorizonColor.value.set(skyColorHorizon)

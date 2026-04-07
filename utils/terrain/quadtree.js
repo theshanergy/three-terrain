@@ -234,6 +234,12 @@ const getRootOriginForWorld = (worldX, worldZ, rootSize) => ([
 	Math.floor(worldZ / rootSize) * rootSize,
 ])
 
+// Returns the integer root-grid coordinates for a world position.
+export const getWorldRootGridCoords = (worldX, worldZ, rootSize) => ({
+	x: Math.floor(worldX / rootSize),
+	z: Math.floor(worldZ / rootSize),
+})
+
 const getRootKeyForOrigin = (originX, originZ, rootSize) => `root_${rootSize}_${Math.floor(originX)}_${Math.floor(originZ)}`
 
 // Fast path: returns only the cache key string — no object/array allocation.

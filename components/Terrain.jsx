@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 
-import { useTerrainContext } from '../context/TerrainContext'
+import { useTerrainContext, useGrassMapContext } from '../context/TerrainContext'
 import useQuadtreeLOD from '../hooks/useQuadtreeLOD'
 import useTerrainMaterial from '../hooks/useTerrainMaterial'
 import useWaterMaterial from '../hooks/useWaterMaterial'
@@ -16,7 +16,8 @@ import Grass from './Grass'
  */
 const Terrain = () => {
 	const terrain = useTerrainContext()
-	const { detailTexture, rootEntries, setActiveRoots } = terrain
+	const { rootEntries, setActiveRoots } = terrain
+	const { detailTexture } = useGrassMapContext()
 
 	const terrainMaterials = useTerrainMaterial(rootEntries, detailTexture)
 	const waterMaterial = useWaterMaterial()

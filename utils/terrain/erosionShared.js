@@ -22,7 +22,7 @@ export function buildShader(source) {
 }
 
 // Map store param keys → shader uniform names (most are u_ + key, three exceptions)
-export const EROSION_UNIFORM_MAP = [
+const EROSION_UNIFORM_MAP = [
 	['erosionScale', 'u_erosionScale'], ['erosionStrength', 'u_erosionStrength'],
 	['erosionGullyWeight', 'u_erosionGullyWeight'], ['erosionDetail', 'u_erosionDetail'],
 	['ridgeRounding', 'u_ridgeRounding'], ['creaseRounding', 'u_creaseRounding'],
@@ -53,7 +53,7 @@ export function syncErosionUniforms(uniforms, params) {
 }
 
 // Build the initial set of erosion uniforms from defaults.
-export function createErosionUniforms(resolution) {
+function createErosionUniforms(resolution) {
 	const uniforms = { iResolution: { value: new Vector3(resolution, resolution, 1) } }
 	for (const [paramKey, uniformKey] of EROSION_UNIFORM_MAP) {
 		uniforms[uniformKey] = { value: TERRAIN_DEFAULTS[paramKey] }

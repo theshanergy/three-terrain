@@ -58,7 +58,7 @@ const AtmosphericSky = () => {
 		if (materialRef.current) {
 			const u = materialRef.current.uniforms
 			u.uTime.value = state.clock.elapsedTime
-			u.uSunDirection.value.set(sunDirection[0], sunDirection[1], sunDirection[2])
+			u.uSunDirection.value.copy(sunDirection)
 			u.uSunColor.value.set(sunColor)
 			u.uSkyColor.value.set(skyColorZenith)
 			u.uSkyHorizonColor.value.set(skyColorHorizon)

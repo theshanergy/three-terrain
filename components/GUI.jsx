@@ -153,7 +153,7 @@ const createControl = (config, initialState, setValue) => {
 	if (config.type === 'vec3') {
 		const vec = initialState[config.key]
 		return {
-			value: { x: vec[0], y: vec[1], z: vec[2] },
+			value: { x: vec.x, y: vec.y, z: vec.z },
 			onChange: (v) => setValue(config.key, normalizeDirection([v.x, v.y, v.z])),
 		}
 	}

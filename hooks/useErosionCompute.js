@@ -5,17 +5,32 @@ import {
 	WebGLRenderTarget,
 	ShaderMaterial,
 	FloatType,
+	HalfFloatType,
 	LinearFilter,
 	RepeatWrapping,
 	ClampToEdgeWrapping,
 	RGBAFormat,
+	Vector2,
 	Vector3,
 } from 'three'
 
 import useTerrainStore from '../store/terrainStore'
 import { BUFFER_SIZE } from '../config/renderer'
 import { selectErosionParams, syncErosionUniforms, createQuadRenderer, quadVert, buildShader } from '../utils/terrain/erosionShared'
+import { getWorldRootGridCoords } from '../utils/terrain/quadtree'
 import detailFrag from '../shaders/erosion/detail.frag.glsl?raw'
+import normalFrag from '../shaders/erosion/normal.frag.glsl?raw'
+
+// Shared base options for both render targets — only wrap mode differs.
+const BASE_RT_OPTIONS = {
+	minFilter: LinearFilter,
+	magFilter: LinearFilter,
+	format: RGBAFormat,
+	type: FloatType,
+}
+const HEIGHTMAP_RT_OPTIONS = { ...BASE_RT_OPTIONS, wrapS: ClampToEdgeWrapping, wrapT: ClampToEdgeWrapping }
+const DETAIL_RT_OPTIONS = { ...BASE_RT_OPTIONS, wrapS: RepeatWrapping, wrapT: RepeatWrapping }
+const NORMAL_RT_OPTIONS = { minFilter: LinearFilter, magFilter: LinearFilter, format: RGBAFormat, type: HalfFloatType, wrapS: ClampToEdgeWrapping, wrapT: ClampToEdgeWrapping }
 
 /**
  * GPU erosion compute hook for the grass system's sliding-window heightmap.
@@ -31,8 +46,8 @@ const useErosionCompute = () => {
 	const rootSize = useTerrainStore((state) => state.rootSize)
 	const viewRange = useTerrainStore((state) => state.viewRange)
 
-	const activeHeightTargetIndexRef = useRef(0)
 	const [activeHeightmapTexture, setActiveHeightmapTexture] = useState(null)
+	const [activeNormalTexture, setActiveNormalTexture] = useState(null)
 
 	// Coverage window: origin + size define the world region the heightmap covers
 	const coverageSize = rootSize * (2 * viewRange + 1)
@@ -40,8 +55,7 @@ const useErosionCompute = () => {
 
 	const getCoverageOriginForCamera = useCallback(
 		(worldX, worldZ) => {
-			const centerRootX = Math.floor(worldX / snapGrid)
-			const centerRootZ = Math.floor(worldZ / snapGrid)
+			const { x: centerRootX, z: centerRootZ } = getWorldRootGridCoords(worldX, worldZ, snapGrid)
 			return [
 				(centerRootX - viewRange) * snapGrid,
 				(centerRootZ - viewRange) * snapGrid,
@@ -66,27 +80,24 @@ const useErosionCompute = () => {
 
 	// Create GPU infrastructure (once)
 	const infra = useMemo(() => {
-		const heightmapRtOptions = {
-			minFilter: LinearFilter,
-			magFilter: LinearFilter,
-			wrapS: ClampToEdgeWrapping,
-			wrapT: ClampToEdgeWrapping,
-			format: RGBAFormat,
-			type: FloatType,
-		}
-		const detailRtOptions = {
-			minFilter: LinearFilter,
-			magFilter: LinearFilter,
-			wrapS: RepeatWrapping,
-			wrapT: RepeatWrapping,
-			format: RGBAFormat,
-			type: FloatType,
-		}
-		const heightRtA = new WebGLRenderTarget(BUFFER_SIZE, BUFFER_SIZE, heightmapRtOptions)
-		const heightRtB = new WebGLRenderTarget(BUFFER_SIZE, BUFFER_SIZE, heightmapRtOptions)
-		const detailRt = new WebGLRenderTarget(BUFFER_SIZE, BUFFER_SIZE, detailRtOptions)
+		const heightRt = new WebGLRenderTarget(BUFFER_SIZE, BUFFER_SIZE, HEIGHTMAP_RT_OPTIONS)
+		const normalRt = new WebGLRenderTarget(BUFFER_SIZE, BUFFER_SIZE, NORMAL_RT_OPTIONS)
+		const detailRt = new WebGLRenderTarget(BUFFER_SIZE, BUFFER_SIZE, DETAIL_RT_OPTIONS)
 
 		const quad = createQuadRenderer(BUFFER_SIZE)
+
+		const normalMaterial = new ShaderMaterial({
+			vertexShader: quadVert,
+			fragmentShader: normalFrag,
+			uniforms: {
+				uHeightmap: { value: heightRt.texture },
+				uHeightScale: { value: 1.0 },
+				uCoverageSize: { value: 1.0 },
+				iResolution: { value: new Vector2(BUFFER_SIZE, BUFFER_SIZE) },
+			},
+			depthTest: false,
+			depthWrite: false,
+		})
 
 		const detailMaterial = new ShaderMaterial({
 			vertexShader: quadVert,
@@ -99,8 +110,10 @@ const useErosionCompute = () => {
 		})
 
 		return {
-			heightTargets: [heightRtA, heightRtB],
+			heightRt,
+			normalRt,
 			detailRt,
+			normalMaterial,
 			detailMaterial,
 			...quad,
 		}
@@ -119,11 +132,10 @@ const useErosionCompute = () => {
 	}, [gl, infra])
 
 	// Compute heightmap when erosion params or coverage change
+	const terrainHeightScale = useTerrainStore((state) => state.terrainHeightScale)
 	useEffect(() => {
-		const { heightTargets, material, scene, camera, mesh } = infra
+		const { heightRt, normalRt, normalMaterial, material, scene, camera, mesh } = infra
 		const u = material.uniforms
-		const nextTargetIndex = 1 - activeHeightTargetIndexRef.current
-		const nextTarget = heightTargets[nextTargetIndex]
 
 		// Sync all erosion uniforms from shared mapping
 		syncErosionUniforms(u, params)
@@ -133,24 +145,33 @@ const useErosionCompute = () => {
 		u.u_coverageSize.value = coverageSize
 		u.u_terrainSize.value = terrainSize
 
-		// Render erosion heightmap
+		// Pass 1: Render erosion heightmap
 		mesh.material = material
-		gl.setRenderTarget(nextTarget)
+		gl.setRenderTarget(heightRt)
 		gl.render(scene, camera)
+
+		// Pass 2: Bake normal map from heightmap (single read vs 4× central differences)
+		normalMaterial.uniforms.uHeightScale.value = terrainHeightScale
+		normalMaterial.uniforms.uCoverageSize.value = coverageSize
+		mesh.material = normalMaterial
+		gl.setRenderTarget(normalRt)
+		gl.render(scene, camera)
+
 		gl.setRenderTarget(null)
 
-		activeHeightTargetIndexRef.current = nextTargetIndex
-		setActiveHeightmapTexture((prevTexture) => (prevTexture === nextTarget.texture ? prevTexture : nextTarget.texture))
+		setActiveHeightmapTexture((prev) => prev ?? heightRt.texture)
+		setActiveNormalTexture((prev) => prev ?? normalRt.texture)
 		setActiveCoverageOrigin((prevOrigin) => {
 			if (prevOrigin[0] === requestedCoverageOrigin[0] && prevOrigin[1] === requestedCoverageOrigin[1]) {
 				return prevOrigin
 			}
 			return [requestedCoverageOrigin[0], requestedCoverageOrigin[1]]
 		})
-	}, [params, requestedCoverageOrigin, coverageSize, terrainSize, gl, infra])
+	}, [params, requestedCoverageOrigin, coverageSize, terrainSize, terrainHeightScale, gl, infra])
 
 	return {
 		heightmapTexture: activeHeightmapTexture,
+		normalTexture: activeNormalTexture,
 		detailTexture: infra.detailRt.texture,
 		coverageOrigin: activeCoverageOrigin,
 		coverageSize,

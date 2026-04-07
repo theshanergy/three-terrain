@@ -30,7 +30,7 @@ const Sun = () => {
 			maxFar: 1500,
 			mode: 'practical',
 			shadowMapSize,
-			lightDirection: new Vector3(-sunDirection[0], -sunDirection[1], -sunDirection[2]).normalize(),
+			lightDirection: sunDirection.clone().negate().normalize(),
 			lightIntensity: Math.PI,
 			lightNear: 0.1,
 			lightFar: 5000,
@@ -63,7 +63,7 @@ const Sun = () => {
 		const { sunDirection, sunColor } = useTerrainStore.getState()
 
 		// CSM lightDirection points from sun toward scene (negate the to-sun direction)
-		lightDir.current.set(-sunDirection[0], -sunDirection[1], -sunDirection[2]).normalize()
+		lightDir.current.copy(sunDirection).negate().normalize()
 		csm.lightDirection.copy(lightDir.current)
 
 		// Sync cascade light colours with the store's sun colour

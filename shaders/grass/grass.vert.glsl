@@ -8,7 +8,6 @@
 
 #define PATCH_SIZE (%%PATCH_SIZE%%)
 #define BLADE_SEGS (%%BLADE_SEGS%%)
-#define HEIGHTMAP_SIZE (%%HEIGHTMAP_SIZE%%)
 
 #define BLADE_DIVS (BLADE_SEGS + 1.0)
 #define BLADE_VERTS (BLADE_DIVS * 2.0)
@@ -16,6 +15,7 @@
 uniform vec2 drawPos;       // camera XZ position
 uniform float time;
 uniform sampler2D uHeightmap;
+uniform sampler2D uNormalMap;
 uniform sampler2D uDetailNoise;
 uniform vec2 uCoverageOrigin; // heightmap coverage origin (world XZ)
 uniform float uCoverageSize;  // heightmap coverage extent (world units)
@@ -43,8 +43,6 @@ vec2 rotate(float x, float y, float r) {
 vec2 rotate(float x, float y, vec2 r) {
 	return vec2(x * r.x - y * r.y, x * r.y + y * r.x);
 }
-
-%%TERRAIN_NORMAL%%
 
 void main() {
 	float vi = mod(vindex, BLADE_VERTS);
@@ -130,8 +128,8 @@ void main() {
 	vec2 detailUV = fract(bladePos / uTerrainSize + vec2(0.5));
 	float breakup = texture2D(uDetailNoise, detailUV).x;
 
-	// Slope via heightmap-derived normal (matches terrain material's getTerrainNormal)
-	vec3 surfNormal = getTerrainNormal(samplePos);
+	// Read baked normal (single texture read instead of 4 heightmap central-difference reads)
+	vec3 surfNormal = texture2D(uNormalMap, samplePos).xyz * 2.0 - 1.0;
 	float slopeAmount = 1.0 - surfNormal.y;
 
 	// grassAmount: sand→grass transition (waterHeight threshold)
@@ -183,7 +181,7 @@ void main() {
 	gl_Position = projectionMatrix * mvPosition;
 
 	// Compute shadow coordinates for each CSM cascade
-	#if NUM_DIR_LIGHT_SHADOWS > 0
+	#if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
 	#pragma unroll_loop_start
 	for ( int i = 0; i < NUM_DIR_LIGHT_SHADOWS; i ++ ) {
 		vDirectionalShadowCoord[ i ] = directionalShadowMatrix[ i ] * worldPosition;

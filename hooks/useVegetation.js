@@ -64,7 +64,7 @@ const useVegetation = () => {
 
 			const lodLevels = ['lod0', 'lod1', 'lod2', 'lod3']
 
-			// Track the last valid LOD for fallback
+// Track the last valid LOD for fallback
 			let lastValidMeshName = null
 
 			// Load each LOD level

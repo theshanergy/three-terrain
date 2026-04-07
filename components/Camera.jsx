@@ -16,7 +16,7 @@ const KEY_MAP = {
 	ShiftRight: 'sprint',
 }
 
-const Camera = ({ speed = 150, sprintMultiplier = 2, enabled = true }) => {
+const Camera = ({ speed = 150, sprintMultiplier = 2 }) => {
 	const cameraRef = useRef()
 	const controlsRef = useRef()
 	const velocity = useRef(new Vector3())
@@ -37,8 +37,6 @@ const Camera = ({ speed = 150, sprintMultiplier = 2, enabled = true }) => {
 
 	// Handle keyboard input
 	useEffect(() => {
-		if (!enabled) return
-
 		const handleKeyDown = (event) => {
 			const action = KEY_MAP[event.code]
 			if (action) {
@@ -60,12 +58,10 @@ const Camera = ({ speed = 150, sprintMultiplier = 2, enabled = true }) => {
 			document.removeEventListener('keydown', handleKeyDown)
 			document.removeEventListener('keyup', handleKeyUp)
 		}
-	}, [enabled])
+	}, [])
 
 	// Handle movement
 	useFrame((state, delta) => {
-		if (!enabled) return
-
 		const { camera } = state
 
 		// Apply elevation bounds unconditionally to prevent clipping under terrain or flying too high
@@ -131,8 +127,6 @@ const Camera = ({ speed = 150, sprintMultiplier = 2, enabled = true }) => {
 		}
 	})
 
-
-	if (!enabled) return null
 
 	return (
 		<>

@@ -21,7 +21,7 @@ void main() {
 	gl_Position = projectionMatrix * mvPosition;
 
 	// Compute shadow coordinates for each CSM cascade
-	#if NUM_DIR_LIGHT_SHADOWS > 0
+	#if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
 	vec4 worldPosition = worldPos;
 	#pragma unroll_loop_start
 	for ( int i = 0; i < NUM_DIR_LIGHT_SHADOWS; i ++ ) {

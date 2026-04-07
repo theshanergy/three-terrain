@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { TERRAIN_DEFAULTS } from '../config/terrain'
 import { LOD_DEFAULTS } from '../config/renderer'
-import { biomes, DEFAULT_BIOME, getBiomePresetList } from '../config/biomes'
+import { biomes, DEFAULT_BIOME } from '../config/biomes'
 import { getGrassVegetation } from '../utils/terrain/layerUtils'
 import { normalizeDirection } from '../utils/math'
 

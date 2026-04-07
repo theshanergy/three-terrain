@@ -2,7 +2,7 @@ import { useState, useRef, startTransition } from 'react'
 import { useFrame } from '@react-three/fiber'
 
 import useTerrainStore from '../store/terrainStore'
-import { QuadtreeNode, getEdgeStitchInfo, edgeStitchEqual, getRootDescriptorForWorld, getRootKeyForWorld } from '../utils/terrain/quadtree'
+import { QuadtreeNode, getEdgeStitchInfo, edgeStitchEqual, getRootDescriptorForWorld, getRootKeyForWorld, getWorldRootGridCoords } from '../utils/terrain/quadtree'
 
 const useQuadtreeLOD = (setActiveRoots) => {
 	const [leafTiles, setLeafTiles] = useState([])
@@ -40,8 +40,7 @@ const useQuadtreeLOD = (setActiveRoots) => {
 
 		// Determine which root chunks are needed around the camera
 		const rootsNeeded = new Map()
-		const centerRootX = Math.floor(camera.position.x / rootSize)
-		const centerRootZ = Math.floor(camera.position.z / rootSize)
+		const { x: centerRootX, z: centerRootZ } = getWorldRootGridCoords(x, z, rootSize)
 		const maxDepth = Math.round(Math.log2(rootSize / minTileSize))
 
 		for (let rx = -viewRange; rx <= viewRange; rx++) {
@@ -100,18 +99,24 @@ const useQuadtreeLOD = (setActiveRoots) => {
 
 		startTransition(() => {
 			setLeafTiles((prevTiles) => {
-				if (prevTiles.length !== nextTiles.length) return nextTiles
-
 				const prevMap = new Map()
 				for (const tile of prevTiles) prevMap.set(tile.node.key, tile)
 
-				for (const newTile of nextTiles) {
+				let changed = prevTiles.length !== nextTiles.length
+				const mergedTiles = nextTiles.map((newTile) => {
 					const old = prevMap.get(newTile.node.key)
-					if (!old) return nextTiles
-					if (!edgeStitchEqual(old.edgeStitchInfo, newTile.edgeStitchInfo)) return nextTiles
-				}
+					if (!old) {
+						changed = true
+						return newTile
+					}
+					if (!edgeStitchEqual(old.edgeStitchInfo, newTile.edgeStitchInfo)) {
+						changed = true
+						return newTile
+					}
+					return old
+				})
 
-				return prevTiles
+				return changed ? mergedTiles : prevTiles
 			})
 		})
 	})

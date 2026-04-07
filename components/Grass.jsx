@@ -6,14 +6,12 @@ import { useGrassMapContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
 import useCSMMaterial from '../hooks/useCSMMaterial'
 import { useShallow } from 'zustand/react/shallow'
-import { BUFFER_SIZE } from '../config/renderer'
 import { setColorHex, computeFogDensity, assignLightUniforms } from '../utils/uniforms'
 import { hexToFloat3 } from '../utils/math'
 import simplex from '../utils/simplex'
 
 import grassVert from '../shaders/grass/grass.vert.glsl?raw'
 import grassFrag from '../shaders/grass/grass.frag.glsl?raw'
-import terrainNormalGlsl from '../shaders/terrain/terrain_normal.glsl?raw'
 
 // Blade mesh constants (match terra)
 const BLADE_SEGS = 4
@@ -132,8 +130,6 @@ const Grass = () => {
 		const vertSrc = grassVert
 			.replace('%%BLADE_SEGS%%', BLADE_SEGS.toFixed(1))
 			.replace('%%PATCH_SIZE%%', PATCH_SIZE.toFixed(1))
-			.replace('%%HEIGHTMAP_SIZE%%', BUFFER_SIZE.toFixed(1))
-			.replace('%%TERRAIN_NORMAL%%', terrainNormalGlsl)
 
 		const fogDensity = computeFogDensity(viewRange, rootSize)
 
@@ -143,6 +139,7 @@ const Grass = () => {
 			time: { value: 0.0 },
 			map: { value: bladeTexture },
 			uHeightmap: { value: heightmapTexture },
+			uNormalMap: { value: terrain.normalTexture },
 			uDetailNoise: { value: detailTexture },
 			uCoverageOrigin: { value: [coverageOrigin[0], coverageOrigin[1]] },
 			uCoverageSize: { value: coverageSize },
@@ -170,7 +167,7 @@ const Grass = () => {
 		})
 
 		return { geometry: geo, material: mat }
-	}, [Boolean(terrain.heightmapTexture), Boolean(terrain.detailTexture)])
+	}, [Boolean(terrain.heightmapTexture), Boolean(terrain.normalTexture), Boolean(terrain.detailTexture)])
 
 	// Keep uniforms in sync with store changes (mutate arrays in-place to avoid allocations)
 	useEffect(() => {
@@ -186,6 +183,7 @@ const Grass = () => {
 
 	// Refs to track last-assigned terrain textures so we only update on change
 	const prevHeightMap = useRef(null)
+	const prevNormalMap = useRef(null)
 	const prevDetailNoise = useRef(null)
 
 	// Register grass material with CSM for shadow reception
@@ -208,6 +206,10 @@ const Grass = () => {
 		if (terrain.heightmapTexture !== prevHeightMap.current) {
 			u.uHeightmap.value = terrain.heightmapTexture
 			prevHeightMap.current = terrain.heightmapTexture
+		}
+		if (terrain.normalTexture !== prevNormalMap.current) {
+			u.uNormalMap.value = terrain.normalTexture
+			prevNormalMap.current = terrain.normalTexture
 		}
 		if (terrain.detailTexture !== prevDetailNoise.current) {
 			u.uDetailNoise.value = terrain.detailTexture

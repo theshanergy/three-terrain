@@ -1,5 +1,5 @@
 import { useMemo, useEffect, useState, useCallback, useRef } from 'react'
-import { useThree } from '@react-three/fiber'
+import { useThree, useFrame } from '@react-three/fiber'
 import { useShallow } from 'zustand/react/shallow'
 import {
 	WebGLRenderTarget,
@@ -13,6 +13,9 @@ import useTerrainStore from '../store/terrainStore'
 import { ROOT_BLEND_MAP_SIZE } from '../config/renderer'
 import { getRootKeyForWorld } from '../utils/terrain/quadtree'
 import { selectErosionParams, syncErosionUniforms, createQuadRenderer, samplePixelBilinear } from '../utils/terrain/erosionShared'
+
+// Max root tiles to render + readback per frame to avoid blocking the main thread.
+const ROOTS_PER_FRAME = 4
 
 function createRootTarget() {
 	const target = new WebGLRenderTarget(ROOT_BLEND_MAP_SIZE, ROOT_BLEND_MAP_SIZE, {
@@ -40,13 +43,15 @@ function sampleRootPixels(entry, worldX, worldZ, channelIndex) {
 }
 
 const useRootTerrainCache = (activeRoots) => {
-	const gl = useThree((state) => state.gl)
+	const { gl, camera } = useThree()
 	const params = useTerrainStore(useShallow(selectErosionParams))
 	const terrainSize = useTerrainStore((state) => state.terrainSize)
 	const rootSize = useTerrainStore((state) => state.rootSize)
 	const cacheRef = useRef(new Map())
 	const [cacheVersion, setCacheVersion] = useState(0)
 	const paramsVersionRef = useRef(0)
+	const renderQueueRef = useRef([])
+	const queueParamsRef = useRef(null)
 
 	const infra = useMemo(() => createQuadRenderer(ROOT_BLEND_MAP_SIZE), [])
 
@@ -66,6 +71,8 @@ const useRootTerrainCache = (activeRoots) => {
 		paramsVersionRef.current += 1
 	}, [params, terrainSize])
 
+	// When activeRoots or params change, evict stale entries and rebuild the render queue
+	// sorted by distance from camera so nearby terrain builds first.
 	useEffect(() => {
 		let changed = false
 		const activeKeys = new Set(activeRoots.map((root) => root.key))
@@ -79,10 +86,8 @@ const useRootTerrainCache = (activeRoots) => {
 			}
 		}
 
-		const uniforms = infra.material.uniforms
-		syncErosionUniforms(uniforms, params)
-		uniforms.u_terrainSize.value = terrainSize
-
+		// Build queue of roots that need rendering
+		const queue = []
 		for (const root of activeRoots) {
 			const existing = cacheRef.current.get(root.key)
 			const { sampleOrigin, sampleSize } = getRootSampleWindow(root.origin, root.size)
@@ -97,35 +102,68 @@ const useRootTerrainCache = (activeRoots) => {
 				existing.sampleSize !== sampleSize
 
 			if (needsRender) {
-				const target = existing?.target ?? createRootTarget()
-				const pixels = existing?.pixels ?? new Float32Array(ROOT_BLEND_MAP_SIZE * ROOT_BLEND_MAP_SIZE * 4)
-				uniforms.u_coverageOrigin.value.set(sampleOrigin[0], sampleOrigin[1])
-				uniforms.u_coverageSize.value = sampleSize
-
-				gl.setRenderTarget(target)
-				gl.render(infra.scene, infra.camera)
-				gl.setRenderTarget(null)
-				gl.readRenderTargetPixels(target, 0, 0, ROOT_BLEND_MAP_SIZE, ROOT_BLEND_MAP_SIZE, pixels)
-
-				cacheRef.current.set(root.key, {
-					key: root.key,
-					target,
-					texture: target.texture,
-					origin: [root.origin[0], root.origin[1]],
-					size: root.size,
-					sampleOrigin,
-					sampleSize,
-					pixels,
-					paramsVersion,
-				})
-				changed = true
+				queue.push({ root, sampleOrigin, sampleSize })
 			}
 		}
+
+		// Sort nearest-first so close terrain appears before distant tiles
+		const camX = camera.position.x
+		const camZ = camera.position.z
+		queue.sort((a, b) => {
+			const ax = a.root.origin[0] + a.root.size * 0.5 - camX
+			const az = a.root.origin[1] + a.root.size * 0.5 - camZ
+			const bx = b.root.origin[0] + b.root.size * 0.5 - camX
+			const bz = b.root.origin[1] + b.root.size * 0.5 - camZ
+			return (ax * ax + az * az) - (bx * bx + bz * bz)
+		})
+
+		renderQueueRef.current = queue
+		queueParamsRef.current = { params, terrainSize }
 
 		if (changed) {
 			setCacheVersion((version) => version + 1)
 		}
-	}, [activeRoots, gl, infra, params, terrainSize])
+	}, [activeRoots, gl, infra, params, terrainSize, camera])
+
+	// Process a batch of queued root tiles each frame instead of all at once.
+	useFrame(() => {
+		const queue = renderQueueRef.current
+		if (queue.length === 0) return
+
+		const batch = queue.splice(0, ROOTS_PER_FRAME)
+		const qp = queueParamsRef.current
+		const paramsVersion = paramsVersionRef.current
+		const uniforms = infra.material.uniforms
+		syncErosionUniforms(uniforms, qp.params)
+		uniforms.u_terrainSize.value = qp.terrainSize
+
+		for (const { root, sampleOrigin, sampleSize } of batch) {
+			const existing = cacheRef.current.get(root.key)
+			const target = existing?.target ?? createRootTarget()
+			const pixels = existing?.pixels ?? new Float32Array(ROOT_BLEND_MAP_SIZE * ROOT_BLEND_MAP_SIZE * 4)
+			uniforms.u_coverageOrigin.value.set(sampleOrigin[0], sampleOrigin[1])
+			uniforms.u_coverageSize.value = sampleSize
+
+			gl.setRenderTarget(target)
+			gl.render(infra.scene, infra.camera)
+			gl.setRenderTarget(null)
+			gl.readRenderTargetPixels(target, 0, 0, ROOT_BLEND_MAP_SIZE, ROOT_BLEND_MAP_SIZE, pixels)
+
+			cacheRef.current.set(root.key, {
+				key: root.key,
+				target,
+				texture: target.texture,
+				origin: [root.origin[0], root.origin[1]],
+				size: root.size,
+				sampleOrigin,
+				sampleSize,
+				pixels,
+				paramsVersion,
+			})
+		}
+
+		setCacheVersion((version) => version + 1)
+	})
 
 	const sampleChannel = useCallback((worldX, worldZ, channelIndex) => {
 		const key = getRootKeyForWorld(worldX, worldZ, rootSize)

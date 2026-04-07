@@ -1,4 +1,4 @@
-import { useRef, useMemo, useEffect } from 'react'
+import { useRef, useMemo, useEffect, useState } from 'react'
 import { InstancedMesh, Matrix4 } from 'three'
 
 import useVegetation from '../hooks/useVegetation'
@@ -21,39 +21,132 @@ function resolveVegetationLod(nodeLod, vt) {
 	return lod <= cap ? lod : -1
 }
 
+function getBucketKey(typeIndex, lod, meshIndex) {
+	return `${typeIndex}-${lod}-${meshIndex}`
+}
+
+function disposeBuckets(bucketMap) {
+	for (const bucket of bucketMap.values()) {
+		bucket.mesh?.dispose()
+	}
+	bucketMap.clear()
+}
+
+function rebuildBucketMesh(bucket) {
+	let total = 0
+	for (const matrixData of bucket.chunks.values()) {
+		total += matrixData.length / 16
+	}
+
+	const previousMesh = bucket.mesh
+	if (total === 0) {
+		previousMesh?.dispose()
+		bucket.mesh = null
+		return
+	}
+
+	const mesh = new InstancedMesh(bucket.meshData.geometry, bucket.meshData.material, total)
+	mesh.castShadow = true
+	mesh.receiveShadow = true
+	mesh.frustumCulled = false
+
+	const tempMatrix = new Matrix4()
+	const composedMatrix = new Matrix4()
+	let instanceIndex = 0
+
+	for (const matrixData of bucket.chunks.values()) {
+		const count = matrixData.length / 16
+		for (let i = 0; i < count; i++) {
+			tempMatrix.fromArray(matrixData, i * 16)
+			composedMatrix.multiplyMatrices(tempMatrix, bucket.meshData.transform)
+			mesh.setMatrixAt(instanceIndex++, composedMatrix)
+		}
+	}
+
+	mesh.instanceMatrix.needsUpdate = true
+	previousMesh?.dispose()
+	bucket.mesh = mesh
+}
+
 /**
  * VegetationInstances - Builds global instanced meshes for all visible vegetation tiles.
  */
 const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensity }) => {
 	const vegetationModels = useVegetation()
+	const terrainQueries = useMemo(() => ({
+		sampleHeight: terrain.sampleHeight,
+		sampleChannel: terrain.sampleChannel,
+		terrainSize: terrain.terrainSize,
+		terrainHeightScale: terrain.terrainHeightScale,
+		waterHeight: terrain.waterHeight,
+		paramsVersion: terrain.paramsVersion,
+	}), [
+		terrain.sampleHeight,
+		terrain.sampleChannel,
+		terrain.terrainSize,
+		terrain.terrainHeightScale,
+		terrain.waterHeight,
+		terrain.paramsVersion,
+	])
 
 	// Cache: nodeKey → Array<{ lod, matrixData: Float32Array } | null> (indexed by typeIndex)
 	const tileCache = useRef(new Map())
+	const bucketCache = useRef(new Map())
+	const visibleTileKeys = useRef(new Set())
 	const prevInvalidKey = useRef(null)
 	const prevVegetationModels = useRef(null)
+	const [bucketVersion, setBucketVersion] = useState(0)
 
-	const instances = useMemo(() => {
-		// When placement-affecting params or models change, wipe all cached tile matrices.
-		const invalidKey = `${terrain.paramsVersion}-${vegetationDensity}-${minTileSize}`
-		if (invalidKey !== prevInvalidKey.current || vegetationModels !== prevVegetationModels.current) {
+	useEffect(() => {
+		if (!vegetationModels) {
+			const hadCachedState = bucketCache.current.size > 0 || tileCache.current.size > 0 || visibleTileKeys.current.size > 0
+			if (hadCachedState) {
+				disposeBuckets(bucketCache.current)
+				tileCache.current.clear()
+				visibleTileKeys.current = new Set()
+				setBucketVersion((version) => version + 1)
+			}
+			return
+		}
+
+		const invalidKey = `${terrainQueries.paramsVersion}-${vegetationDensity}-${minTileSize}`
+		const modelsChanged = invalidKey !== prevInvalidKey.current || vegetationModels !== prevVegetationModels.current
+		const dirtyBuckets = new Set()
+		let changed = false
+
+		if (modelsChanged) {
+			disposeBuckets(bucketCache.current)
 			tileCache.current.clear()
+			visibleTileKeys.current = new Set()
 			prevInvalidKey.current = invalidKey
 			prevVegetationModels.current = vegetationModels
+			changed = true
 		}
 
-		if (!vegetationModels || !leafTiles.length) return []
+		const nextVisibleTileKeys = new Set(leafTiles.map(({ node }) => node.key))
 
-		// Scratch matrices scoped to this memo call (runs only when deps change, not per-frame)
-		const tempMatrix = new Matrix4()
-		const composedMatrix = new Matrix4()
+		for (const tileKey of visibleTileKeys.current) {
+			if (nextVisibleTileKeys.has(tileKey)) continue
 
-		// Remove stale tiles from cache
-		const currentKeys = new Set(leafTiles.map((t) => t.node.key))
-		for (const key of tileCache.current.keys()) {
-			if (!currentKeys.has(key)) tileCache.current.delete(key)
+			const cachedResults = tileCache.current.get(tileKey)
+			if (cachedResults) {
+				cachedResults.forEach((result, typeIndex) => {
+					if (!result) return
+					const lodMeshes = vegetationModels[typeIndex]?.lods[result.lod]
+					if (!lodMeshes) return
+
+					lodMeshes.forEach((_, meshIndex) => {
+						const bucket = bucketCache.current.get(getBucketKey(typeIndex, result.lod, meshIndex))
+						if (!bucket) return
+						if (bucket.chunks.delete(tileKey)) dirtyBuckets.add(bucket.key)
+					})
+				})
+			}
+
+			tileCache.current.delete(tileKey)
+			changed = true
 		}
 
-		// Generate placement matrices only for new tiles
 		for (const { node } of leafTiles) {
 			if (tileCache.current.has(node.key)) continue
 
@@ -61,71 +154,59 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 				const actualLod = resolveVegetationLod(node.lod, vt)
 				if (actualLod < 0) return null
 
-				const matrixData = generateVegetationForType(node, terrain, vt.definition, typeIndex, minTileSize, vegetationDensity)
+				const matrixData = generateVegetationForType(node, terrainQueries, vt.definition, typeIndex, minTileSize, vegetationDensity)
 				return matrixData.length > 0 ? { lod: actualLod, matrixData } : null
 			})
 
 			tileCache.current.set(node.key, typeResults)
-		}
+			changed = true
 
-		// Aggregate cached matrices into buckets: "typeIndex-lod-meshIndex" → { meshData, sources[] }
-		const buckets = new Map()
-
-		for (const typeResults of tileCache.current.values()) {
 			typeResults.forEach((result, typeIndex) => {
 				if (!result) return
-				const { lod, matrixData } = result
-				const lodMeshes = vegetationModels[typeIndex].lods[lod]
+				const lodMeshes = vegetationModels[typeIndex].lods[result.lod]
 				if (!lodMeshes) return
 
 				lodMeshes.forEach((meshData, meshIndex) => {
-					const key = `${typeIndex}-${lod}-${meshIndex}`
-					if (!buckets.has(key)) {
-						buckets.set(key, { meshData, sources: [] })
+					const key = getBucketKey(typeIndex, result.lod, meshIndex)
+					let bucket = bucketCache.current.get(key)
+					if (!bucket) {
+						bucket = { key, meshData, chunks: new Map(), mesh: null }
+						bucketCache.current.set(key, bucket)
 					}
-					buckets.get(key).sources.push(matrixData)
+					bucket.chunks.set(node.key, result.matrixData)
+					dirtyBuckets.add(key)
 				})
 			})
 		}
 
-		// Build one InstancedMesh per bucket
-		const result = []
-		buckets.forEach(({ meshData, sources }, key) => {
-			// Total instance count across all contributing tiles
-			let total = 0
-			for (const data of sources) total += data.length / 16
-			if (total === 0) return
+		visibleTileKeys.current = nextVisibleTileKeys
 
-			const mesh = new InstancedMesh(meshData.geometry, meshData.material, total)
-			mesh.castShadow = true
-			mesh.receiveShadow = true
-			// Frustum culling at the mesh level is inaccurate for a mesh spanning the
-			// whole visible terrain — disable it so instances near the edges aren't clipped.
-			mesh.frustumCulled = false
+		for (const key of dirtyBuckets) {
+			const bucket = bucketCache.current.get(key)
+			if (!bucket) continue
+			rebuildBucketMesh(bucket)
+			if (!bucket.mesh) bucketCache.current.delete(key)
+		}
 
-			let idx = 0
-			for (const matrixData of sources) {
-				const count = matrixData.length / 16
-				for (let i = 0; i < count; i++) {
-					tempMatrix.fromArray(matrixData, i * 16)
-					composedMatrix.multiplyMatrices(tempMatrix, meshData.transform)
-					mesh.setMatrixAt(idx++, composedMatrix)
-				}
-			}
-			mesh.instanceMatrix.needsUpdate = true
+		if (changed || dirtyBuckets.size > 0) {
+			setBucketVersion((version) => version + 1)
+		}
+	}, [leafTiles, vegetationModels, terrainQueries, vegetationDensity, minTileSize])
 
-			result.push({ mesh, key })
-		})
+	const instances = useMemo(
+		() => Array.from(bucketCache.current.values())
+			.filter((bucket) => bucket.mesh)
+			.map((bucket) => ({ key: bucket.key, mesh: bucket.mesh })),
+		[bucketVersion]
+	)
 
-		return result
-	}, [leafTiles, vegetationModels, terrain.paramsVersion, vegetationDensity, minTileSize])
-
-	// Dispose previous meshes when the instance list changes
 	useEffect(() => {
 		return () => {
-			instances.forEach(({ mesh }) => mesh.dispose())
+			disposeBuckets(bucketCache.current)
+			tileCache.current.clear()
+			visibleTileKeys.current.clear()
 		}
-	}, [instances])
+	}, [])
 
 	// Register vegetation materials with CSM for cascaded shadow receiving.
 	const vegMaterials = useMemo(() => instances.map(({ mesh }) => mesh.material), [instances])
