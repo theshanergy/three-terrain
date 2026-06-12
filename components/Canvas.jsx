@@ -28,11 +28,19 @@ const ThreeCanvas = () => {
 	const performanceDegraded = useTerrainStore((state) => state.performanceDegraded)
 	const setPerformanceDegraded = useTerrainStore((state) => state.setPerformanceDegraded)
 
+	// Expose three.js state for dev tooling and automated perf measurement (?perf)
+	const exposeState = (state) => {
+		if (import.meta.env.DEV || new URLSearchParams(window.location.search).has('perf')) {
+			window.__three = state
+			window.__terrainStore = useTerrainStore
+		}
+	}
+
 	return (
 		<div id='canvas' className='absolute inset-0 overflow-hidden pointer-events-none'>
 			<Loader />
 
-			<Canvas shadows={{ enabled: !performanceDegraded, type: PCFSoftShadowMap }} dpr={performanceDegraded ? 1 : [1, 1.5]} className='pointer-events-auto'>
+			<Canvas onCreated={exposeState} shadows={{ enabled: !performanceDegraded, type: PCFSoftShadowMap }} dpr={performanceDegraded ? 1 : [1, 1.5]} className='pointer-events-auto'>
 				<PerformanceMonitor onDecline={() => setPerformanceDegraded(true)} />
 				{import.meta.env.DEV && (
 					<Suspense fallback={null}>

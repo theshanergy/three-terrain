@@ -5,6 +5,7 @@ import { InstancedBufferGeometry, InstancedBufferAttribute, BufferAttribute, Sha
 import { useGrassMapContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
 import useCSMMaterial from '../hooks/useCSMMaterial'
+import { NO_REFLECTION_LAYER } from '../config/renderer'
 import { useShallow } from 'zustand/react/shallow'
 import { setColorHex, computeFogDensity, assignLightUniforms } from '../utils/uniforms'
 import { hexToFloat3 } from '../utils/math'
@@ -26,6 +27,11 @@ const PATCH_RADIUS = 150.0
 const PATCH_SIZE = PATCH_RADIUS * 2.0
 
 const nrand = () => Math.random() * 2.0 - 1.0
+
+// Stable ref callback — places the grass mesh on the reflection-excluded layer.
+const setNoReflectionLayer = (mesh) => {
+	if (mesh) mesh.layers.set(NO_REFLECTION_LAYER)
+}
 
 // ---------- buffer builders (straight port from terra) ----------
 
@@ -227,7 +233,9 @@ const Grass = () => {
 
 	if (!geometry || !material || !grassEnabled) return null
 
-	return <mesh geometry={geometry} material={material} frustumCulled={false} renderOrder={10} receiveShadow />
+	// Layer assignment skips the grass patch in the water reflection pass.
+	// The shadow pass is unaffected: it tests against the main camera's layers.
+	return <mesh ref={setNoReflectionLayer} geometry={geometry} material={material} frustumCulled={false} renderOrder={10} receiveShadow />
 }
 
 export default Grass

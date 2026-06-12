@@ -41,6 +41,12 @@ const useTerrainStore = create((set, get) => ({
 	csm: null,
 	setCSM: (v) => set({ csm: v }),
 
+	// Shadow maps render on demand (camera/sun movement is detected by Sun
+	// directly). Shadow casters must bump this when their content changes so
+	// the next frame re-renders the cascades.
+	shadowVersion: 0,
+	invalidateShadows: () => set((state) => ({ shadowVersion: state.shadowVersion + 1 })),
+
 	// Preset application
 	applyPreset: (preset) => {
 		const { name, description, sunDirection, ...rest } = { ...TERRAIN_DEFAULTS, ...preset }

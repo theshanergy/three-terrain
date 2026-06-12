@@ -4,6 +4,7 @@ import { PointerLockControls, PerspectiveCamera } from '@react-three/drei'
 import { Vector3 } from 'three'
 
 import { useTerrainContext } from '../context/TerrainContext'
+import { NO_REFLECTION_LAYER } from '../config/renderer'
 
 const KEY_MAP = {
 	KeyW: 'forward',
@@ -34,6 +35,12 @@ const Camera = ({ speed = 150, sprintMultiplier = 2 }) => {
 
 	// Get terrain context - use the ref for non-reactive access in useFrame
 	const { ref: terrainRef } = useTerrainContext()
+
+	// The main camera renders reflection-excluded objects (grass); the water
+	// mirror camera keeps the default mask and skips them.
+	useEffect(() => {
+		cameraRef.current?.layers.enable(NO_REFLECTION_LAYER)
+	}, [])
 
 	// Handle keyboard input
 	useEffect(() => {

@@ -51,6 +51,10 @@ const useVegetation = () => {
 			modelMap.set(modelPath, gltfs[index])
 		})
 
+		// Share one depthWrite-fixed clone per source material so all meshes
+		// that use it stay batchable under a single material instance.
+		const depthWriteClones = new Map()
+
 		// Process each vegetation type
 		return vegetationTypes.map((type) => {
 			const lods = {}
@@ -139,9 +143,14 @@ const useVegetation = () => {
 						// transparent:true is preserved so fog and soft edges remain intact.
 						let mat = child.material
 						if (mat.transparent && !mat.depthWrite) {
-							mat = mat.clone()
-							mat.depthWrite = true
-							mat.alphaTest = 0.05
+							let clone = depthWriteClones.get(mat)
+							if (!clone) {
+								clone = mat.clone()
+								clone.depthWrite = true
+								clone.alphaTest = 0.05
+								depthWriteClones.set(mat, clone)
+							}
+							mat = clone
 						}
 
 						meshes.push({

@@ -125,13 +125,21 @@ const useTerrainMaterial = (rootEntries, detailTexture) => {
 
 	const shaderCode = useMemo(() => generateShader(params.terrainLayers), [params.terrainLayers])
 
+	// One shared source string for all per-root materials. Sharing the string
+	// instance keeps the renderer's shader-cache lookups cheap (V8 caches the
+	// string hash) instead of re-hashing a fresh multi-KB string per material.
+	const fragSrc = useMemo(
+		() =>
+			terrainFrag
+				.replace('%%HEIGHTMAP_SIZE%%', ROOT_BLEND_MAP_SIZE.toFixed(1))
+				.replace('%%TERRAIN_NORMAL%%', terrainNormalGlsl)
+				.replace('%%LAYER_UNIFORMS%%', shaderCode.uniformDecls)
+				.replace('%%LAYER_BODY%%', shaderCode.body),
+		[shaderCode]
+	)
+
 	const createMaterial = useCallback((rootEntry) => {
 		const fogDensity = computeFogDensity(params.viewRange, params.rootSize)
-		const fragSrc = terrainFrag
-			.replace('%%HEIGHTMAP_SIZE%%', ROOT_BLEND_MAP_SIZE.toFixed(1))
-			.replace('%%TERRAIN_NORMAL%%', terrainNormalGlsl)
-			.replace('%%LAYER_UNIFORMS%%', shaderCode.uniformDecls)
-			.replace('%%LAYER_BODY%%', shaderCode.body)
 
 		const uniforms = {
 			sunColor: { value: hexToFloat3(params.sunColor) },
@@ -160,7 +168,7 @@ const useTerrainMaterial = (rootEntries, detailTexture) => {
 			fragmentShader: fragSrc,
 			lights: true,
 		})
-	}, [detailTexture, layerTextures, shaderCode])
+	}, [detailTexture, layerTextures, fragSrc])
 
 	const materialSignature = useMemo(() => ({
 		layerTextures,

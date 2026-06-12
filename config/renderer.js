@@ -13,6 +13,14 @@ export const BUFFER_SIZE = 1024
 // sliding heightmap.
 export const ROOT_BLEND_MAP_SIZE = 128
 
+// Objects on this layer are skipped by secondary render passes (water
+// reflection). The main camera enables it; the reflection mirror camera keeps
+// the default layer mask. The grass patch lives here — its mirror image is
+// invisible after wave distortion at half resolution, but rendering it costs
+// 4M triangles plus a per-frame shader program switch between render-target
+// and screen color spaces.
+export const NO_REFLECTION_LAYER = 1
+
 // LOD / Quadtree defaults — camera-driven infinite terrain tiling.
 export const LOD_DEFAULTS = {
 	tileResolution: 32,

@@ -1,6 +1,6 @@
 import { useRef, useEffect } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
-import { Vector3 } from 'three'
+import { Matrix4, Vector3 } from 'three'
 import { CSM } from 'three/examples/jsm/csm/CSM.js'
 
 import useTerrainStore from '../store/terrainStore'
@@ -11,10 +11,18 @@ import useTerrainStore from '../store/terrainStore'
 const Sun = () => {
 	const scene = useThree((state) => state.scene)
 	const camera = useThree((state) => state.camera)
+	const gl = useThree((state) => state.gl)
 	const performanceDegraded = useTerrainStore((state) => state.performanceDegraded)
 	const setCSM = useTerrainStore((state) => state.setCSM)
 	const csmRef = useRef(null)
 	const lightDir = useRef(new Vector3())
+
+	// On-demand shadow rendering state: cascades only re-render when the
+	// camera, the sun, or shadow-casting content (shadowVersion) changes.
+	const prevCameraMatrix = useRef(new Matrix4())
+	const prevSunDir = useRef(new Vector3())
+	const prevSunColor = useRef(null)
+	const prevShadowVersion = useRef(-1)
 
 	// Initialize / recreate CSM when performance tier changes
 	useEffect(() => {
@@ -47,20 +55,27 @@ const Sun = () => {
 		csmRef.current = csm
 		setCSM(csm)
 
+		// Shadow cascades re-render only when something that affects them
+		// changes (see useFrame below). Force one render for the new CSM.
+		gl.shadowMap.autoUpdate = false
+		gl.shadowMap.needsUpdate = true
+		prevShadowVersion.current = -1
+
 		return () => {
+			gl.shadowMap.autoUpdate = true
 			csm.remove()
 			csm.dispose()
 			csmRef.current = null
 			setCSM(null)
 		}
-	}, [scene, camera, performanceDegraded, setCSM])
+	}, [scene, camera, gl, performanceDegraded, setCSM])
 
 	// Update CSM light direction + color every frame
 	useFrame(() => {
 		const csm = csmRef.current
 		if (!csm) return
 
-		const { sunDirection, sunColor } = useTerrainStore.getState()
+		const { sunDirection, sunColor, shadowVersion } = useTerrainStore.getState()
 
 		// CSM lightDirection points from sun toward scene (negate the to-sun direction)
 		lightDir.current.copy(sunDirection).negate().normalize()
@@ -72,6 +87,21 @@ const Sun = () => {
 		}
 
 		csm.update()
+
+		// Cascade frusta follow the camera, so any camera or sun change moves
+		// them; otherwise the existing maps stay valid until casters change.
+		if (
+			!prevCameraMatrix.current.equals(camera.matrixWorld) ||
+			!prevSunDir.current.equals(lightDir.current) ||
+			prevSunColor.current !== sunColor ||
+			prevShadowVersion.current !== shadowVersion
+		) {
+			gl.shadowMap.needsUpdate = true
+			prevCameraMatrix.current.copy(camera.matrixWorld)
+			prevSunDir.current.copy(lightDir.current)
+			prevSunColor.current = sunColor
+			prevShadowVersion.current = shadowVersion
+		}
 	})
 
 	return null
