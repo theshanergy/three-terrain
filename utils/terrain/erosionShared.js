@@ -13,12 +13,13 @@ import {
 
 import { TERRAIN_DEFAULTS } from '../../config/terrain'
 import commonGlsl from '../../shaders/erosion/common.glsl?raw'
+import climateGlsl from '../../shaders/erosion/climate.glsl?raw'
 import heightmapFrag from '../../shaders/erosion/heightmap.frag.glsl?raw'
 
 export const quadVert = `void main() { gl_Position = vec4(position, 1.0); }`
 
 export function buildShader(source) {
-	return source.replace('COMMON_CODE', commonGlsl)
+	return source.replace('COMMON_CODE', commonGlsl).replace('CLIMATE_CODE', climateGlsl)
 }
 
 // Map store param keys → shader uniform names (most are u_ + key, three exceptions)
@@ -36,6 +37,7 @@ const EROSION_UNIFORM_MAP = [
 	['heightFrequency', 'u_heightFrequency'], ['heightAmp', 'u_heightAmp'],
 	['heightOctaves', 'u_heightOctaves'], ['heightLacunarity', 'u_heightLacunarity'],
 	['heightGain', 'u_heightGain'], ['waterHeight', 'u_waterHeight'], ['grassHeight', 'u_grassHeight'],
+	['worldSeed', 'u_seed'], ['continentFrequency', 'u_continentFrequency'], ['moistureFrequency', 'u_moistureFrequency'],
 ]
 
 // Zustand selector that picks all erosion-relevant params from the store.

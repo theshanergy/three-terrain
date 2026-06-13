@@ -90,9 +90,8 @@ const Grass = () => {
 
 	// grassColor and grassWindIntensity are extracted from terrainLayers at preset
 	// application time and kept as top-level store values for performant live editing.
-	const { waterHeight, grassColor, grassWindIntensity, grassEnabled, sunColor, skyColorHorizon, viewRange, rootSize } = useTerrainStore(
+	const { grassColor, grassWindIntensity, grassEnabled, sunColor, skyColorHorizon, viewRange, rootSize } = useTerrainStore(
 		useShallow((s) => ({
-			waterHeight: s.waterHeight,
 			grassColor: s.grassColor,
 			grassWindIntensity: s.grassWindIntensity,
 			grassEnabled: s.vegetationEnabled && s.grassEnabled,
@@ -156,7 +155,6 @@ const Grass = () => {
 			fogDensity: { value: fogDensity },
 			grassFogFar: { value: PATCH_SIZE },
 			grassColor: { value: hexToFloat3(grassColor) },
-			waterHeight: { value: waterHeight },
 			windIntensity: { value: grassWindIntensity },
 		}
 
@@ -179,13 +177,12 @@ const Grass = () => {
 	useEffect(() => {
 		if (!material) return
 		const u = material.uniforms
-		u.waterHeight.value = waterHeight
 		u.windIntensity.value = grassWindIntensity
 		setColorHex(u.sunColor, sunColor)
 		setColorHex(u.grassColor, grassColor)
 		setColorHex(u.fogColor, skyColorHorizon)
 		u.fogDensity.value = computeFogDensity(viewRange, rootSize)
-	}, [material, waterHeight, grassColor, grassWindIntensity, sunColor, skyColorHorizon, viewRange, rootSize])
+	}, [material, grassColor, grassWindIntensity, sunColor, skyColorHorizon, viewRange, rootSize])
 
 	// Refs to track last-assigned terrain textures so we only update on change
 	const prevHeightMap = useRef(null)

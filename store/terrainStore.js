@@ -1,27 +1,24 @@
 import { create } from 'zustand'
 import { TERRAIN_DEFAULTS } from '../config/terrain'
 import { LOD_DEFAULTS } from '../config/renderer'
-import { biomes, DEFAULT_BIOME } from '../config/biomes'
 import { getGrassVegetation } from '../utils/terrain/layerUtils'
 import { normalizeDirection } from '../utils/math'
 
 // Extract grass vegetation props from terrainLayers into flat store values.
 // This avoids mutating terrainLayers (which would recompile shaders) when
 // the user tweaks grass color or wind in the GUI.
-const _defaultGrass = getGrassVegetation(TERRAIN_DEFAULTS.terrainLayers)
 function extractGrassProps(layers) {
 	const gv = getGrassVegetation(layers)
 	return {
-		grassColor: gv?.color ?? _defaultGrass?.color,
-		grassWindIntensity: gv?.windIntensity ?? _defaultGrass?.windIntensity,
+		grassColor: gv?.color,
+		grassWindIntensity: gv?.windIntensity,
 		grassEnabled: gv !== null,
 	}
 }
 
-// Strip non-state keys (name, description) from merged biome defaults
-const { name: _, description: __, ...defaults } = { ...TERRAIN_DEFAULTS, ...LOD_DEFAULTS, ...biomes[DEFAULT_BIOME] }
+const defaults = { ...TERRAIN_DEFAULTS, ...LOD_DEFAULTS }
 
-const useTerrainStore = create((set, get) => ({
+const useTerrainStore = create((set) => ({
 	// All terrain parameter defaults
 	...defaults,
 	sunDirection: normalizeDirection(defaults.sunDirection),
@@ -46,21 +43,6 @@ const useTerrainStore = create((set, get) => ({
 	// the next frame re-renders the cascades.
 	shadowVersion: 0,
 	invalidateShadows: () => set((state) => ({ shadowVersion: state.shadowVersion + 1 })),
-
-	// Preset application
-	applyPreset: (preset) => {
-		const { name, description, sunDirection, ...rest } = { ...TERRAIN_DEFAULTS, ...preset }
-		const updates = { ...rest }
-		if (sunDirection !== undefined) updates.sunDirection = normalizeDirection(sunDirection)
-		// Extract grass props from the incoming terrainLayers
-		Object.assign(updates, extractGrassProps(updates.terrainLayers))
-		set(updates)
-	},
-
-	applyPresetById: (presetId) => {
-		const biome = biomes[presetId]
-		if (biome) get().applyPreset(biome)
-	},
 }))
 
 export default useTerrainStore

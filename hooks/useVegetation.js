@@ -11,7 +11,7 @@ const selectTerrainLayers = (state) => state.terrainLayers
 /**
  * useVegetation Hook
  *
- * Loads and caches vegetation models at different LOD levels based on biome vegetation config.
+ * Loads and caches vegetation models at different LOD levels based on layer vegetation config.
  * Each unique GLTF model is loaded only once and shared across all vegetation types that use it.
  * Returns an array of vegetation type objects, each containing:
  * - name: The vegetation type name

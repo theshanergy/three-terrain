@@ -16,6 +16,12 @@ import { smoothstep } from '../math'
 // Pre-allocated scratch object for matrix generation
 const _scratchDummy = new Object3D()
 
+const clamp01 = (v) => Math.max(0, Math.min(1, v))
+const jitterScale = (random, amount) => {
+	if (!amount) return 1
+	return Math.max(0.05, 1 + (random() * 2 - 1) * amount)
+}
+
 // Evaluate a layer's blend weight at a world position, mirroring the GPU material shader.
 // Multiplies all blend conditions; returns 0–1.
 function computeLayerBlendWeight(worldX, worldZ, layerBlend, sampleChannel, slopeAmount) {
@@ -61,7 +67,15 @@ function computeLayerBlendWeight(worldX, worldZ, layerBlend, sampleChannel, slop
  */
 const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTileSize, slopeEps, densityMultiplier, buf) => {
 	const { sampleHeight, sampleChannel, terrainHeightScale, waterHeight } = terrain
-	const { scale, density, layerBlend = [] } = config
+	const {
+		scale,
+		density,
+		layerBlend = [],
+		edgeScaleMin = 1,
+		edgeScalePower = 1,
+		radialScaleJitter = 0,
+		heightScaleJitter = 0,
+	} = config
 
 	// Cell bounds
 	const halfCell = minTileSize / 2
@@ -131,13 +145,20 @@ const generateCellVegetation = (cellX, cellZ, terrain, config, typeIndex, minTil
 		const blendWeight = computeLayerBlendWeight(vegX, vegZ, layerBlend, sampleChannel, slopeAmount)
 		if (blendWeight <= 0 || random() > blendWeight) continue
 
-		// Random scale and rotation
-		const vegScale = scale.min + random() * (scale.max - scale.min)
+		// Random scale and rotation. Suitability scaling makes marginal
+		// sites near treeline, ridges, and stand edges grow smaller.
+		let vegScale = scale.min + random() * (scale.max - scale.min)
+		if (edgeScaleMin < 1) {
+			const suitability = Math.pow(clamp01(blendWeight), Math.max(0.001, edgeScalePower))
+			vegScale *= edgeScaleMin + (1 - edgeScaleMin) * suitability
+		}
+		const scaleXZ = vegScale * jitterScale(random, radialScaleJitter)
+		const scaleY = vegScale * jitterScale(random, heightScaleJitter)
 		const rotY = random() * Math.PI * 2
 
 		_scratchDummy.position.set(vegX, vegY, vegZ)
 		_scratchDummy.rotation.set(0, rotY, 0)
-		_scratchDummy.scale.setScalar(vegScale)
+		_scratchDummy.scale.set(scaleXZ, scaleY, scaleXZ)
 		_scratchDummy.updateMatrix()
 		const base = buf.count * 16
 		if (base + 16 > buf.data.length) {

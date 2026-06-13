@@ -1,10 +1,14 @@
-import { useState } from 'react'
 import { useControls, folder } from 'leva'
 import useTerrainStore from '../store/terrainStore'
-import { DEFAULT_BIOME, getBiomePresetList } from '../config/biomes'
 import { normalizeDirection } from '../utils/math'
 
 const CONTROLS_CONFIG = {
+	// One seed-deterministic world; these lay out oceans, lowlands, and ranges.
+	World: {
+		seed: { key: 'worldSeed', min: 0, max: 9999, step: 1 },
+		continents: { key: 'continentFrequency', min: 0.1, max: 1.5, step: 0.01 },
+		moisture: { key: 'moistureFrequency', min: 0.05, max: 1.0, step: 0.01 },
+	},
 	// Matches terrain.js: Environment (sunDirection, sunColor, skyColor*)
 	Environment: {
 		Sun: {
@@ -127,9 +131,9 @@ const CONTROLS_CONFIG = {
 			type: 'folder',
 			collapsed: true,
 			controls: {
-				maxVisibleDepth: { key: 'waterMaxVisibleDepth', min: 1, max: 20, step: 0.5 },
-				shorelineThreshold: { key: 'waterShorelineDepthThreshold', min: 0, max: 10, step: 0.1 },
-				shallowThreshold: { key: 'waterShallowDepthThreshold', min: 0, max: 50, step: 0.5 },
+				maxVisibleDepth: { key: 'waterMaxVisibleDepth', min: 1, max: 100, step: 0.5 },
+				shorelineThreshold: { key: 'waterShorelineDepthThreshold', min: 0, max: 30, step: 0.1 },
+				shallowThreshold: { key: 'waterShallowDepthThreshold', min: 0, max: 200, step: 0.5 },
 			},
 		},
 		rendering: {
@@ -297,30 +301,14 @@ const buildLayerControls = (layers) => {
 }
 
 const GUI = () => {
-	const [activePreset, setActivePreset] = useState(DEFAULT_BIOME)
 	const initialState = useTerrainStore.getState()
 	const { setValue } = initialState
 
-	const biomePresetOptions = getBiomePresetList().reduce((acc, p) => {
-		acc[p.name] = p.id
-		return acc
-	}, {})
-
-	useControls('Biome Presets', {
-		preset: {
-			value: DEFAULT_BIOME,
-			options: biomePresetOptions,
-			onChange: (v) => {
-				useTerrainStore.getState().applyPresetById(v)
-				setActivePreset(v)
-			},
-		},
-	})
-
+	useControls('World', buildControls(CONTROLS_CONFIG.World, initialState, setValue), { collapsed: false })
 	useControls('Environment', buildControls(CONTROLS_CONFIG.Environment, initialState, setValue), { collapsed: true })
 	useControls('Heightmap', buildControls(CONTROLS_CONFIG.Heightmap, initialState, setValue), { collapsed: true })
 	useControls('Rendering', buildControls(CONTROLS_CONFIG.Rendering, initialState, setValue), { collapsed: true })
-	useControls('Terrain Layers', () => buildLayerControls(useTerrainStore.getState().terrainLayers), [activePreset])
+	useControls('Terrain Layers', () => buildLayerControls(useTerrainStore.getState().terrainLayers), [])
 	useControls('Vegetation', buildControls(CONTROLS_CONFIG.Vegetation, initialState, setValue), { collapsed: true })
 	useControls('Water', buildControls(CONTROLS_CONFIG.Water, initialState, setValue), { collapsed: true })
 

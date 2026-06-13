@@ -21,7 +21,6 @@ uniform vec2 uCoverageOrigin; // heightmap coverage origin (world XZ)
 uniform float uCoverageSize;  // heightmap coverage extent (world units)
 uniform float uTerrainSize;
 uniform float uTerrainHeightScale;
-uniform float waterHeight;   // normalised height: lower grass bound
 uniform vec3 grassColor;
 uniform float windIntensity;
 
@@ -132,15 +131,16 @@ void main() {
 	vec3 surfNormal = texture2D(uNormalMap, samplePos).xyz * 2.0 - 1.0;
 	float slopeAmount = 1.0 - surfNormal.y;
 
-	// grassAmount: sand→grass transition (waterHeight threshold)
+	// Match the configured grass terrain layer so blades only appear where the
+	// ground material is actually green, not on beach/pure sand bands.
 	float transitionNoise = breakup * 0.015 - 0.0075;
 	float noisyHeight = normalizedHeight + transitionNoise;
-	float grassAmount = smoothstep(waterHeight, waterHeight + 0.06, noisyHeight);
-	grassAmount *= smoothstep(0.2, 0.0, slopeAmount + breakup * 0.1);
+		float grassAmount = smoothstep(0.375, 0.415, noisyHeight);
+		grassAmount *= smoothstep(0.28, 0.035, slopeAmount + breakup * 0.1);
 
-	// Ground coverage from baked heightmap (B channel centralises grassHeight threshold)
-	float groundBlend = hdata.b;
-	groundBlend *= smoothstep(0.25, 0.0, slopeAmount + breakup * 0.1);
+		// Green coverage from baked heightmap (B channel centralises moisture + elevation)
+		float groundBlend = hdata.b;
+		groundBlend *= smoothstep(0.28, 0.035, slopeAmount + breakup * 0.1);
 
 	float degenerate = grassAmount * groundBlend;
 

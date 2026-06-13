@@ -43,6 +43,8 @@ uniform float u_terrainSize;
 
 COMMON_CODE
 
+CLIMATE_CODE
+
 // --- Phacelle noise for erosion patterns ---
 vec4 PhacelleNoise(in vec2 p, vec2 normDir, float freq, float offset, float normalization) {
     vec2 sideDir = normDir.yx * vec2(-1.0, 1.0) * freq * TAU;
@@ -153,32 +155,70 @@ vec3 FractalNoise(vec2 p, float freq, int octaves, float lacunarity, float gain)
     return n;
 }
 
+float smoothRange(float a, float b, float x) {
+    float t = clamp((x - a) / (b - a), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
 // --- Tree coverage determination ---
-float GetTreesAmount(float height, float normalY, float occlusion, float ridgeMap, float waterHeight, float grassHeight) {
-    return ((
-        smoothstep(grassHeight + 0.05, grassHeight + 0.01, height + 0.01 + (occlusion - 0.8) * 0.05)
-        * smoothstep(0.0, 0.4, occlusion)
-        * smoothstep(0.95, 1.0, normalY)
-        * smoothstep(-1.4, 0.0, ridgeMap)
-        * smoothstep(waterHeight + 0.000, waterHeight + 0.007, height)
-    ) - 0.5) / 0.6;
+// Trees prefer moist, stable, shallow mid-elevation slopes. Shoreline, ridge,
+// and treeline fades stay soft so forests break into stands instead of bands.
+float GetTreesAmount(float height, float normalY, float occlusion, float ridgeMap, float waterHeight, float grassHeight, float moisture, float humidW, vec2 p) {
+    float treeHeight = height + (occlusion - 0.75) * 0.035;
+    float shoreFade = smoothRange(waterHeight + 0.012, waterHeight + 0.06, treeHeight);
+    float dryFade = smoothRange(-0.56, -0.16, moisture);
+    dryFade = pow(dryFade, 1.1);
+
+    float treelineNoise = noised((p + vec2(-71.2, 9.6)) * 5.5).x * 0.5 + 0.5;
+    float localTreeline = grassHeight + mix(0.005, 0.045, humidW) + (treelineNoise - 0.5) * 0.03;
+    float alpineFade = smoothRange(localTreeline + 0.025, localTreeline - 0.035, treeHeight);
+
+    float slopeFade = smoothRange(0.86, 0.985, normalY);
+    float stableSoil = smoothRange(-0.04, 0.28, occlusion);
+    float ridgeFade = mix(0.08, 1.0, smoothRange(-1.25, -0.08, ridgeMap));
+    return clamp01(shoreFade * alpineFade * slopeFade * stableSoil * ridgeFade * dryFade);
 }
 
 // --- Main heightmap generation ---
-vec4 Heightmap(vec2 p) {
-    float heightFunctionScale = 1.0;
-    vec2 pHeight = p / heightFunctionScale;
+vec4 Heightmap(vec2 pIn) {
+    // World seed offsets every noise domain — same seed, same world.
+    vec2 p = pIn + climateSeedOffset();
 
-    vec3 n = FractalNoise(pHeight, u_heightFrequency, u_heightOctaves, u_heightLacunarity, u_heightGain)
-        * u_heightAmp * vec3(heightFunctionScale, 1.0, 1.0);
+    // Climate fields: continentalness shapes elevation; moisture changes relief.
+    vec3 cD = climateContinent(p);
+    vec3 mD = climateMoisture(p);
+    float landW = climateLandW(cD.x);
+    float inlandW = climateInlandW(cD.x);
+    float humidW = climateHumidW(mD.x);
+    float mountainW = inlandW * humidW;
 
-    float fadeTarget = clamp(n.x / (u_heightAmp * 0.6), -1.0, 1.0);
-    n = n * 0.5 + vec3(0.5, 0, 0);
+    // Continental base elevation (ocean floor → coast → lowland → highland)
+    vec3 cont = climateContinentalOffset(cD, u_waterHeight, humidW);
+
+    // Local relief: full mountain fbm in humid inland zones, gentle rolling
+    // dunes elsewhere. A separate low-frequency hill term fills the mid-height
+    // grass/tree band without lifting the immediate shoreline.
+    // The 1.3 boost pushes alpine peaks into the snow band.
+    vec3 mRelief = FractalNoise(p, u_heightFrequency, u_heightOctaves, u_heightLacunarity, u_heightGain) * (u_heightAmp * 1.3);
+    vec3 dRelief = FractalNoise(p + vec2(57.3, -23.7), 6.0, 2, 2.0, 0.4) * 0.035;
+    float reliefScale = mix(0.35, mix(0.3, 1.0, inlandW), landW);
+    vec3 hillNoise = FractalNoise(p + vec2(-112.4, 68.9), 1.45, 3, 2.0, 0.45);
+    float hillAmp = mix(0.026, 0.06, humidW);
+    float hillW = landW * smoothRange(-0.06, 0.34, cD.x) * (1.0 - mountainW * 0.65);
+    vec3 rollingHills = vec3(hillNoise.x * 0.5 + 0.5, hillNoise.yz * 0.5) * hillAmp;
+    vec3 relief = mix(dRelief, mRelief, mountainW) * reliefScale + rollingHills * hillW;
+
+    float fadeTarget = clamp(relief.x / (u_heightAmp * 0.6), -1.0, 1.0);
+    vec3 n = relief * 0.5 + vec3(0.5, 0.0, 0.0) + cont;
+
+    // Erosion carves hard in mountains, barely touches dunes and the seabed.
+    float strength = u_erosionStrength * mix(0.22, 1.0, mountainW) * mix(0.35, 1.0, landW);
+    float gullyWeight = u_erosionGullyWeight * mix(0.15, 1.0, mountainW);
 
     float ridgeMap, debug;
     vec4 h = ErosionFilter(
         p, n, fadeTarget,
-        u_erosionStrength, u_erosionGullyWeight, u_erosionDetail,
+        strength, gullyWeight, u_erosionDetail,
         vec4(u_ridgeRounding, u_creaseRounding, u_roundingInitMult, u_roundingOctaveMult),
         vec4(u_onsetInitial, u_onsetOctave, u_onsetRidgeInitial, u_onsetRidgeOctave),
         vec2(u_assumedSlopeValue, u_assumedSlopeAmount),
@@ -189,26 +229,38 @@ vec4 Heightmap(vec2 p) {
     float offset = mix(u_heightOffset, -fadeTarget, u_heightOffsetPreserve) * h.w;
     float eroded = n.x + h.x + offset;
 
-    // Tree coverage + grass ground coverage
+    // Tree coverage bakes ecology into the alpha channel. Grass ground coverage
+    // remains a terrain-property mask so the layer stack can tune it directly.
     float trees = -1.0;
     float grassCoverage = 0.0;
     {
         vec2 deriv = n.yz + h.yz;
         float normalY = 1.0 / sqrt(1.0 + dot(deriv, deriv));
-        float treesAmount = GetTreesAmount(eroded, normalY, h.x / h.w + 0.5, ridgeMap, u_waterHeight, u_grassHeight);
-        trees = (1.0 - pow(noised((p + 0.5) * 200.0).x * 0.5 + 0.5, 2.0) - 1.0 + 1.0 * treesAmount) * 1.5;
+        float treesAmount = GetTreesAmount(eroded, normalY, h.x / h.w + 0.5, ridgeMap, u_waterHeight, u_grassHeight, mD.x, humidW, p);
+        // Low-frequency stand structure makes forests collect in readable
+        // patches; mid-frequency gaps keep those stands from becoming carpets.
+        float standNoise = noised((p + vec2(17.1, -29.4)) * 7.5).x * 0.5 + 0.5;
+        float standMask = smoothRange(0.08, 0.58, standNoise);
+        float gapNoise = noised((p + vec2(-41.0, 77.7)) * 26.0).x * 0.5 + 0.5;
+        float gapMask = smoothRange(0.14, 0.82, gapNoise);
+        float forestPatch = mix(0.12, 1.18, standMask) * mix(0.42, 1.0, gapMask);
+        treesAmount = clamp01(treesAmount * forestPatch);
+        // Clump noise wavelength (terrainSize / 90 ≈ 45m) stays above the root
+        // blend map's Nyquist limit (2 × 16m texels) to avoid moiré tree grids.
+        float treeClump = pow(noised((p + 0.5) * 90.0).x * 0.5 + 0.5, 1.5);
+        trees = (treesAmount * 1.58 - treeClump * 0.56) * 1.55;
         if (trees > 0.0) {
             eroded += trees / 300.0;
         }
 
-        // Grass ground coverage — bakes the grassHeight threshold so consumers
-        // don't need it. Slope fade + detail noise applied at render resolution.
+        // Green ground coverage — bakes moisture + elevation so dry lowlands
+        // become desert while moist plains remain broad grassland.
         float occ = clamp(h.x / h.w + 0.5, 0.0, 1.0);
-        grassCoverage = 1.0 - smoothstep(
-            u_grassHeight - 0.02,
-            u_grassHeight + 0.04,
-            eroded + (occ - 0.8) * 0.05
-        );
+        float coverHeight = eroded + (occ - 0.8) * 0.04;
+        float lowlandFade = smoothRange(u_waterHeight + 0.018, u_waterHeight + 0.075, coverHeight);
+        float alpineGrassFade = 1.0 - smoothstep(u_grassHeight + 0.005, u_grassHeight + 0.105, coverHeight);
+        float greenMoisture = smoothRange(-0.56, -0.18, mD.x);
+        grassCoverage = clamp01(lowlandFade * alpineGrassFade * greenMoisture);
     }
 
     // Output: height, erosion occlusion, grass coverage, tree amount
