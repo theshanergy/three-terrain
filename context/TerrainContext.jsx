@@ -1,14 +1,12 @@
-// Terrain Context - provides terrain data via GPU erosion compute
-// All terrain queries (height, normal, water) flow through this context
+// Terrain Context - provides unified GPU terrain atlas, CPU spatial queries,
+// and root streaming state to all terrain, water, grass, vegetation, and camera systems.
 
 import { createContext, useContext, useMemo, useRef, useState, useCallback } from 'react'
 
 import useTerrainStore from '../store/terrainStore'
-import useErosionCompute from '../hooks/useErosionCompute'
 import useRootTerrainCache from '../hooks/useRootTerrainCache'
 
 const TerrainContext = createContext(null)
-const GrassMapContext = createContext(null)
 
 function sameRoots(prevRoots, nextRoots) {
 	if (prevRoots === nextRoots) return true
@@ -32,18 +30,19 @@ export function TerrainProvider({ children }) {
 	const terrainSize = useTerrainStore((state) => state.terrainSize)
 	const terrainHeightScale = useTerrainStore((state) => state.terrainHeightScale)
 	const waterHeight = useTerrainStore((state) => state.waterHeight)
+	const rootSize = useTerrainStore((state) => state.rootSize)
 	const [activeRoots, setActiveRootsState] = useState([])
 
-	// Stable root-owned terrain cache for geometry, collision, vegetation, and terrain shading.
+	// Unified GPU Root Terrain Atlas (heightmap + baked normals + detail noise + async CPU readback)
 	const rootTerrain = useRootTerrainCache(activeRoots)
-
-	// Sliding-window erosion compute for grass rendering.
-	const { heightmapTexture, normalTexture, detailTexture, coverageOrigin, coverageSize } = useErosionCompute()
 
 	const setActiveRoots = useCallback((roots) => {
 		setActiveRootsState((prevRoots) => {
 			if (sameRoots(prevRoots, roots)) return prevRoots
 			return roots.map((root) => ({
+				id: root.id,
+				gridX: root.gridX,
+				gridZ: root.gridZ,
 				key: root.key,
 				origin: [root.origin[0], root.origin[1]],
 				size: root.size,
@@ -51,59 +50,64 @@ export function TerrainProvider({ children }) {
 		})
 	}, [])
 
-	// Stable ref for imperative access (useFrame, physics)
+	// Stable ref for imperative access (useFrame, camera collision, frustum culling)
 	const terrainRef = useRef(null)
 
-	// Create terrain API when compute data changes
 	const terrain = useMemo(() => {
 		const getHeight = (x, z) => rootTerrain.sampleHeight(x, z) * terrainHeightScale
 
 		return {
 			sampleHeight: rootTerrain.sampleHeight,
 			sampleChannel: rootTerrain.sampleChannel,
+			getEntryForWorld: rootTerrain.getEntryForWorld,
+			findScenicSpot: rootTerrain.findScenicSpot,
 			getHeight,
 			terrainSize,
 			terrainHeightScale,
 			waterHeight,
+			rootSize,
+			heightAtlasTexture: rootTerrain.heightAtlasTexture,
+			normalAtlasTexture: rootTerrain.normalAtlasTexture,
+			detailTexture: rootTerrain.detailTexture,
 			rootEntries: rootTerrain.rootEntries,
+			rootEntriesRef: rootTerrain.rootEntriesRef,
+			rootEntriesByIdRef: rootTerrain.rootEntriesByIdRef,
+			coreReady: rootTerrain.coreReady,
 			setActiveRoots,
 			computeVersion: rootTerrain.computeVersion,
 			paramsVersion: rootTerrain.paramsVersion,
 			ref: terrainRef,
 		}
-	}, [rootTerrain.computeVersion, rootTerrain.paramsVersion, rootTerrain.rootEntries, rootTerrain.sampleHeight, rootTerrain.sampleChannel, setActiveRoots, terrainSize, terrainHeightScale, waterHeight])
-
-	const grassMap = useMemo(() => ({
-		heightmapTexture,
-		normalTexture,
-		detailTexture,
-		coverageOrigin,
-		coverageSize,
-		terrainHeightScale,
+	}, [
+		rootTerrain.computeVersion,
+		rootTerrain.paramsVersion,
+		rootTerrain.rootEntries,
+		rootTerrain.rootEntriesRef,
+		rootTerrain.rootEntriesByIdRef,
+		rootTerrain.heightAtlasTexture,
+		rootTerrain.normalAtlasTexture,
+		rootTerrain.detailTexture,
+		rootTerrain.sampleHeight,
+		rootTerrain.sampleChannel,
+		rootTerrain.getEntryForWorld,
+		rootTerrain.findScenicSpot,
+		rootTerrain.coreReady,
+		setActiveRoots,
 		terrainSize,
-	}), [heightmapTexture, normalTexture, detailTexture, coverageOrigin, coverageSize, terrainHeightScale, terrainSize])
+		terrainHeightScale,
+		waterHeight,
+		rootSize,
+	])
 
 	terrainRef.current = terrain
 
-	return (
-		<TerrainContext.Provider value={terrain}>
-			<GrassMapContext.Provider value={grassMap}>{children}</GrassMapContext.Provider>
-		</TerrainContext.Provider>
-	)
+	return <TerrainContext.Provider value={terrain}>{children}</TerrainContext.Provider>
 }
 
 export function useTerrainContext() {
 	const context = useContext(TerrainContext)
 	if (!context) {
 		throw new Error('useTerrainContext must be used within a TerrainProvider')
-	}
-	return context
-}
-
-export function useGrassMapContext() {
-	const context = useContext(GrassMapContext)
-	if (!context) {
-		throw new Error('useGrassMapContext must be used within a TerrainProvider')
 	}
 	return context
 }

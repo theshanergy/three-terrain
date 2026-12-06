@@ -6,8 +6,8 @@ import { CSM } from 'three/examples/jsm/csm/CSM.js'
 import useTerrainStore from '../store/terrainStore'
 
 // Sun lighting via Cascaded Shadow Maps (CSM).
-// Replaces the single directional light with multiple cascaded shadow-casting
-// lights for shadow coverage across the full view distance.
+// On-demand cascade updates: only recomputes frusta and re-renders shadow maps
+// when the camera, sun direction/color, or shadow-casting geometry changes.
 const Sun = () => {
 	const scene = useThree((state) => state.scene)
 	const camera = useThree((state) => state.camera)
@@ -17,16 +17,13 @@ const Sun = () => {
 	const csmRef = useRef(null)
 	const lightDir = useRef(new Vector3())
 
-	// On-demand shadow rendering state: cascades only re-render when the
-	// camera, the sun, or shadow-casting content (shadowVersion) changes.
 	const prevCameraMatrix = useRef(new Matrix4())
 	const prevSunDir = useRef(new Vector3())
 	const prevSunColor = useRef(null)
 	const prevShadowVersion = useRef(-1)
 
-	// Initialize / recreate CSM when performance tier changes
 	useEffect(() => {
-		const { sunDirection } = useTerrainStore.getState()
+		const { sunDirection, sunColor } = useTerrainStore.getState()
 
 		const cascades = performanceDegraded ? 2 : 3
 		const shadowMapSize = performanceDegraded ? 1024 : 2048
@@ -44,22 +41,26 @@ const Sun = () => {
 			lightFar: 5000,
 			shadowBias: 0.000001,
 			lightMargin: 500,
-			fade: true,
 		})
 
-		// Set shadow normal bias on each cascade light for cleaner contact shadows
+		// CSM constructor ignores data.fade and hardcodes false — enable explicitly
+		// for smooth cascade transitions without visible resolution seams.
+		csm.fade = true
+
 		for (const light of csm.lights) {
 			light.shadow.normalBias = 0.3
+			light.color.set(sunColor)
 		}
+
+		csm.update()
 
 		csmRef.current = csm
 		setCSM(csm)
 
-		// Shadow cascades re-render only when something that affects them
-		// changes (see useFrame below). Force one render for the new CSM.
 		gl.shadowMap.autoUpdate = false
 		gl.shadowMap.needsUpdate = true
 		prevShadowVersion.current = -1
+		prevSunColor.current = sunColor
 
 		return () => {
 			gl.shadowMap.autoUpdate = true
@@ -70,38 +71,36 @@ const Sun = () => {
 		}
 	}, [scene, camera, gl, performanceDegraded, setCSM])
 
-	// Update CSM light direction + color every frame
 	useFrame(() => {
 		const csm = csmRef.current
 		if (!csm) return
 
 		const { sunDirection, sunColor, shadowVersion } = useTerrainStore.getState()
-
-		// CSM lightDirection points from sun toward scene (negate the to-sun direction)
 		lightDir.current.copy(sunDirection).negate().normalize()
-		csm.lightDirection.copy(lightDir.current)
 
-		// Sync cascade light colours with the store's sun colour
-		for (const light of csm.lights) {
-			light.color.set(sunColor)
+		const camChanged = !prevCameraMatrix.current.equals(camera.matrixWorld)
+		const sunDirChanged = !prevSunDir.current.equals(lightDir.current)
+		const sunColorChanged = prevSunColor.current !== sunColor
+		const castersChanged = prevShadowVersion.current !== shadowVersion
+
+		if (!camChanged && !sunDirChanged && !sunColorChanged && !castersChanged) return
+
+		if (sunColorChanged) {
+			for (const light of csm.lights) {
+				light.color.set(sunColor)
+			}
+			prevSunColor.current = sunColor
 		}
 
-		csm.update()
-
-		// Cascade frusta follow the camera, so any camera or sun change moves
-		// them; otherwise the existing maps stay valid until casters change.
-		if (
-			!prevCameraMatrix.current.equals(camera.matrixWorld) ||
-			!prevSunDir.current.equals(lightDir.current) ||
-			prevSunColor.current !== sunColor ||
-			prevShadowVersion.current !== shadowVersion
-		) {
-			gl.shadowMap.needsUpdate = true
+		if (camChanged || sunDirChanged) {
+			csm.lightDirection.copy(lightDir.current)
+			csm.update()
 			prevCameraMatrix.current.copy(camera.matrixWorld)
 			prevSunDir.current.copy(lightDir.current)
-			prevSunColor.current = sunColor
-			prevShadowVersion.current = shadowVersion
 		}
+
+		prevShadowVersion.current = shadowVersion
+		gl.shadowMap.needsUpdate = true
 	})
 
 	return null

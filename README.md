@@ -1,62 +1,37 @@
 # Three Terrain
 
-A procedural terrain generation system built with Three.js, React Three Fiber, and React. Features dynamic level-of-detail (LOD) terrain rendering, multiple biomes, vegetation generation, and interactive controls.
+A GPU-driven infinite procedural terrain engine built with Three.js, React Three Fiber, and WebGL2. Features hydraulic erosion heightfields, multi-biome climate zones, single-draw instanced quadtree LOD terrain and water, chunked dual-LOD grass, instanced LOD forests, and real-time Cascaded Shadow Maps.
 
-## Features
+## Architecture Highlights
 
-- **Procedural Terrain Generation**: Noise-based heightmap generation with configurable parameters
-- **Level of Detail (LOD)**: Quadtree-based terrain subdivision for optimized rendering performance
-- **Multiple Biomes**: Desert, mountain, and winter environments with unique characteristics
-- **Dynamic Vegetation**: Procedurally placed vegetation based on terrain properties
-- **Water Simulation**: Animated water with custom shaders
-- **Environment System**: Sky, sun, and atmospheric effects
-- **Performance Monitoring**: Built-in FPS and performance tracking
-- **Interactive Controls**: Real-time terrain parameter adjustment via UI controls
+- **Unified GPU Root Terrain Atlas**: Active quadtree roots (`2048m` chunks) share a single pooled `2048×2048` RGBA32F heightmap atlas and companion `2048×2048` RGBA16F normal+slope atlas (`16×16 = 256` slots). Each `128×128` slot carries a 1-texel apron so bilinear height sampling and central-difference normals are seamless across root boundaries with zero per-root FBO/material churn.
+- **Single-Draw GPU-Instanced Quadtree Terrain**: All visible terrain tiles render in **1 instanced draw call** using a shared unit grid displaced directly from the Root Atlas in the vertex shader, with exact GPU edge stitching along coarser-LOD seams and tight per-tile 3D AABB frustum culling (for both the main camera and water reflection pass).
+- **Single-Draw GPU-Instanced Water & Smart Reflections**: All visible water tiles render in **1 instanced draw call** with Gerstner waves, per-pixel atlas depth for crisp coastlines, animated shoreline foam, Fresnel sky + planar reflections, sun specular glints, and automatic inland reflection skipping when no water is in view.
+- **Chunked Dual-LOD Frustum- & Biome-Culled Grass**: `32m × 32m` world-snapped grass cells split across two instanced LOD rings (4-segment near / 2-segment far, single-sided `DoubleSide` geometry), frustum- and biome-culled on CPU from each root's `8×8` occupancy grid, sampling the unified Root Atlas for exact surface anchoring and driven live by the `grass` layer's blend thresholds.
+- **Zero-Recompile Live Material Editing**: Terrain layers, blend thresholds, tints, UV scales, opacities, and water parameters update live uniforms without recompiling shaders or re-downloading textures. Includes branch early-out for inactive layers, dual-scale rotated anti-tiling, slope-aware cliff projection, erosion crevice AO, and sun-inscattered aerial perspective fog.
+- **Optimized Instanced Forest Streaming**: Pre-baked GLTF child transforms, alpha-cutout foliage/billboards for accurate leaf-shaped CSM shadows, O(1) root and sub-block empty skipping, inline TRS matrix generation, and shadow-range bucket splitting so distant billboard forests outside CSM range don't pay shadow-pass overhead.
 
-## Tech Stack
+## Controls
 
-- **Three.js** - 3D graphics rendering
-- **React Three Fiber** - React renderer for Three.js
-- **React Drei** - Helpful Three.js components
-- **React** - UI framework
-- **Vite** - Build tool and dev server
-- **Leva** - GUI controls for parameter tweaking
-- **Zustand** - State management
-- **Tailwind CSS** - Styling
+- **Click Canvas**: Lock pointer for FPS free-fly mode (`Esc` to release)
+- **Right-Click Drag**: Look around freely without locking pointer (keeps cursor available for Controls)
+- **WASD / Arrow Keys**: Move
+- **Q / E / Space**: Descend / Ascend
+- **Shift**: Speed boost
+- **Scroll Wheel**: Adjust flight speed
+- **H**: Toggle telemetry HUD
 
 ## Getting Started
 
-### Prerequisites
-
-- Node.js (v16 or higher recommended)
-- npm or yarn
-
-### Installation
-
 ```bash
-# Clone the repository
-git clone https://github.com/theshanergy/three-terrain.git
-
-# Navigate to project directory
-cd three-terrain
-
-# Install dependencies
 npm install
-```
-
-### Development
-
-```bash
-# Start the development server
 npm run dev
 ```
 
-Open your browser and navigate to the local development URL (typically `http://localhost:5173`).
-
-### Build
+Open `http://localhost:5173` in your browser.
 
 ```bash
-# Build for production
+# Production build
 npm run build
 
 # Preview production build
@@ -66,58 +41,11 @@ npm run preview
 ## Project Structure
 
 ```
-├── components/          # React components
-│   ├── scene/          # 3D scene components
-│   │   ├── environment/ # Sky, sun, terrain
-│   │   └── managers/   # Performance monitoring
-│   └── ui/             # UI components
-├── config/             # Configuration files
-├── presets/            # Biome presets
-│   └── biomes/         # Biome preset definitions
-├── hooks/              # Custom React hooks
-├── shaders/            # GLSL shader files
-├── store/              # State management (Zustand)
-├── utils/              # Utility functions
-└── api/                # API entry point
+├── components/          # 3D scene & UI components (Terrain, Grass, Vegetation, Sky, Sun, Camera, HUD, GUI)
+├── config/              # Terrain layer/climate defaults & renderer/atlas constants
+├── context/             # Unified TerrainContext provider
+├── hooks/               # Root atlas cache, quadtree LOD, terrain/water materials, vegetation & CSM hooks
+├── shaders/             # GLSL shaders (erosion compute, instanced terrain, water, grass, atmospheric sky)
+├── store/               # Zustand state store
+└── utils/               # Math, seeded RNG, quadtree, erosion & vegetation generation utilities
 ```
-
-## Configuration
-
-### Biomes
-
-The project includes three preset biomes:
-- **Desert**: Warm, sandy environment with sparse vegetation
-- **Mountain**: Rocky terrain with varied elevation
-- **Winter**: Snow-covered landscape with cold atmosphere
-
-Biome presets can be found in `presets/biomes/`. Each preset applies a complete configuration to the terrain store, including environment (sun, sky), terrain (heightmap, layers), vegetation, and water settings.
-
-### Terrain Parameters
-
-All terrain generation parameters are exposed through Leva UI controls and stored in the unified terrain store:
-- **Environment**: Sun direction/color, sky colors
-- **Terrain Generation**: Seed, height scale, noise parameters
-- **LOD Settings**: Split factor, hysteresis
-- **Vegetation**: Enable/disable, density multiplier
-- **Water**: Enable/disable, level, appearance
-- Water level
-
-## Usage as a Library
-
-This package can be imported and used in other projects:
-
-```javascript
-import { Terrain, TerrainTile, Vegetation } from 'three-terrain'
-```
-
-## Performance
-
-The terrain system uses several optimization techniques:
-- Quadtree-based LOD for efficient mesh subdivision
-- Frustum culling to skip off-screen tiles
-- Instance rendering for vegetation
-- Shader-based water animation
-
-## Contributing
-
-Contributions are welcome! Please feel free to submit issues or pull requests.

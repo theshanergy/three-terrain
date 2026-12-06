@@ -38,6 +38,7 @@ uniform float u_grassHeight;
 uniform vec2 u_coverageOrigin;
 uniform float u_coverageSize;
 uniform float u_terrainSize;
+uniform vec2 u_slotPixelOrigin;
 
 #define BUFFER_SIZE iResolution.xy
 
@@ -272,8 +273,8 @@ vec4 Heightmap(vec2 pIn) {
 }
 
 void main() {
-    vec2 fragCoord = gl_FragCoord.xy;
-    if (fragCoord.x >= BUFFER_SIZE.x || fragCoord.y >= BUFFER_SIZE.y) {
+    vec2 fragCoord = gl_FragCoord.xy - u_slotPixelOrigin;
+    if (fragCoord.x < 0.0 || fragCoord.y < 0.0 || fragCoord.x >= BUFFER_SIZE.x || fragCoord.y >= BUFFER_SIZE.y) {
         discard;
     }
     vec2 uv = fragCoord / BUFFER_SIZE;

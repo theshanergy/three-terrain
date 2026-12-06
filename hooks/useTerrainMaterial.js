@@ -1,16 +1,14 @@
-import { useMemo, useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react'
-import { ShaderMaterial, TextureLoader, RepeatWrapping } from 'three'
+import { useMemo, useEffect, useLayoutEffect } from 'react'
+import { ShaderMaterial, TextureLoader, RepeatWrapping, Vector3 } from 'three'
 import { useShallow } from 'zustand/react/shallow'
 
 import useTerrainStore from '../store/terrainStore'
 import useCSMMaterial from './useCSMMaterial'
-import { ROOT_BLEND_MAP_SIZE } from '../config/renderer'
 import { setColorHex, computeFogDensity, assignLightUniforms } from '../utils/uniforms'
 import { hexToFloat3 } from '../utils/math'
 
 import terrainVert from '../shaders/terrain/terrain.vert.glsl?raw'
 import terrainFrag from '../shaders/terrain/terrain.frag.glsl?raw'
-import terrainNormalGlsl from '../shaders/terrain/terrain_normal.glsl?raw'
 
 const INPUT_VARS = {
 	height: 'normalizedHeight',
@@ -21,16 +19,34 @@ const INPUT_VARS = {
 	cameraDistance: 'cameraHorizDist',
 }
 
-function buildBlendExpr(conditions) {
-	if (!conditions || conditions.length === 0) return '1.0'
-	return conditions
-		.map((condition) => {
-			const valueRef = INPUT_VARS[condition.input]
-			if (!condition.range) return valueRef
-			const noiseStr = condition.noise ? ` + breakup * ${condition.noise.toFixed(4)}` : ''
-			return `smoothstep(${condition.range[0].toFixed(4)}, ${condition.range[1].toFixed(4)}, ${valueRef}${noiseStr})`
+// Persistent URL-keyed texture cache so dragging layer sliders never re-downloads textures.
+const _textureLoader = new TextureLoader()
+const _textureCache = new Map()
+
+function getCachedTexture(path) {
+	if (!path) return null
+	let tex = _textureCache.get(path)
+	if (!tex) {
+		tex = _textureLoader.load(path)
+		tex.wrapS = tex.wrapT = RepeatWrapping
+		tex.anisotropy = 8
+		_textureCache.set(path, tex)
+	}
+	return tex
+}
+
+// Structural signature of terrainLayers: only changes if layers are added/removed
+// or texture/blend input topology changes — NEVER when numeric sliders move.
+function getLayerStructureKey(layers) {
+	return layers
+		.map((l) => {
+			const hasA = l.textures?.albedo ? 1 : 0
+			const hasN = l.textures?.normal ? 1 : 0
+			const hasT = l.tint !== undefined ? 1 : 0
+			const bKey = (l.blend || []).map((c) => `${c.input}:${c.range ? 1 : 0}:${c.noise !== undefined ? 1 : 0}`).join(',')
+			return `${l.name}|${hasA}${hasN}${hasT}|${bKey}`
 		})
-		.join(' * ')
+		.join(';')
 }
 
 function generateShader(layers) {
@@ -42,47 +58,70 @@ function generateShader(layers) {
 		const hasAlbedo = !!layer.textures?.albedo
 		const hasNormal = !!layer.textures?.normal
 		const hasTint = layer.tint !== undefined
+		const isRenderable = hasAlbedo || hasTint
+
+		if (!isRenderable) return
 
 		if (hasAlbedo) uniformDecls += `uniform sampler2D ${prefix}Albedo;\n`
 		if (hasNormal) uniformDecls += `uniform sampler2D ${prefix}Normal;\n`
 		uniformDecls += `uniform float ${prefix}UVScale;\n`
+		uniformDecls += `uniform float ${prefix}Opacity;\n`
 		if (hasTint) uniformDecls += `uniform vec3 ${prefix}Tint;\n`
 
-		body += `float b${index} = ${buildBlendExpr(layer.blend)};\n`
-		if (layer.opacity !== undefined && layer.opacity !== 1.0) {
-			body += `b${index} *= ${layer.opacity.toFixed(4)};\n`
-		}
-
-		if (!hasAlbedo && !hasTint) {
-			body += `b${index} = 0.0;\n`
-			body += `vec3 c${index} = vec3(0.0);\n`
-		} else if (hasAlbedo) {
-			body += `vec2 uv${index} = vWorldPos.xz * ${prefix}UVScale;\n`
-			if (hasTint) {
-				body += `vec3 c${index} = texture2D(${prefix}Albedo, uv${index}).rgb * ${prefix}Tint;\n`
+		const conditions = layer.blend || []
+		const exprs = []
+		conditions.forEach((cond, cIdx) => {
+			const valueRef = INPUT_VARS[cond.input]
+			if (!valueRef) return
+			if (!cond.range) {
+				exprs.push(valueRef)
 			} else {
-				body += `vec3 c${index} = texture2D(${prefix}Albedo, uv${index}).rgb;\n`
+				const uCond = `${prefix}C${cIdx}`
+				uniformDecls += `uniform vec3 ${uCond};\n`
+				if (cond.noise !== undefined) {
+					exprs.push(`smoothstep(${uCond}.x, ${uCond}.y, ${valueRef} + breakup * ${uCond}.z)`)
+				} else {
+					exprs.push(`smoothstep(${uCond}.x, ${uCond}.y, ${valueRef})`)
+				}
 			}
-		} else {
-			body += `vec3 c${index} = ${prefix}Tint;\n`
-		}
+		})
 
-		if (hasNormal) {
-			const uvRef = hasAlbedo ? `uv${index}` : `vWorldPos.xz * ${prefix}UVScale`
-			body += `vec3 ns${index} = texture2D(${prefix}Normal, ${uvRef}).xyz * 2.0 - 1.0;\n`
-			body += `vec3 n${index} = normalize(vec3(ns${index}.x + terrainNormal.x, abs(ns${index}.z) * terrainNormal.y, ns${index}.y + terrainNormal.z));\n`
-		} else {
-			body += `vec3 n${index} = terrainNormal;\n`
-		}
+		const blendExpr = exprs.length > 0 ? exprs.join(' * ') : '1.0'
 
 		if (index === 0) {
-			body += `vec3 fc = c0 * b0;\nvec3 fn = n0;\n`
+			body += `float b0 = (${blendExpr}) * uL0Opacity;\n`
+			if (hasAlbedo) {
+				body += `vec3 c0 = sampleLayerAlbedo(uL0Albedo, vWorldPos.xz, vWorldPos.y, uL0UVScale, macroWeight, cliffWeight * 0.5)${hasTint ? ' * uL0Tint' : ''};\n`
+			} else {
+				body += `vec3 c0 = uL0Tint;\n`
+			}
+			if (hasNormal) {
+				body += `vec3 fn = detailNormalActive > 0.5 ? sampleLayerNormal(uL0Normal, vWorldPos.xz * uL0UVScale, terrainNormal) : terrainNormal;\n`
+			} else {
+				body += `vec3 fn = terrainNormal;\n`
+			}
+			body += `vec3 fc = c0 * b0;\n`
 			body += `float fh = dot(c0, vec3(0.299, 0.587, 0.114));\n`
 		} else {
-			body += `float h${index} = dot(c${index}, vec3(0.299, 0.587, 0.114));\n`
-			body += `float hb${index} = heightBlend(fh, h${index}, b${index}, 0.2);\n`
-			body += `fc = mix(fc, c${index}, hb${index});\nfn = mix(fn, n${index}, hb${index});\n`
-			body += `fh = mix(fh, h${index}, hb${index});\n`
+			body += `float b${index} = (${blendExpr}) * ${prefix}Opacity;\n`
+			body += `if (b${index} > 0.001) {\n`
+			if (hasAlbedo) {
+				const cliffScale = layer.name === 'rock' ? 'cliffWeight' : '0.0'
+				body += `\tvec3 c${index} = sampleLayerAlbedo(${prefix}Albedo, vWorldPos.xz, vWorldPos.y, ${prefix}UVScale, macroWeight, ${cliffScale})${hasTint ? ` * ${prefix}Tint` : ''};\n`
+			} else {
+				body += `\tvec3 c${index} = ${prefix}Tint;\n`
+			}
+			if (hasNormal) {
+				body += `\tvec3 n${index} = detailNormalActive > 0.5 ? sampleLayerNormal(${prefix}Normal, vWorldPos.xz * ${prefix}UVScale, terrainNormal) : terrainNormal;\n`
+			} else {
+				body += `\tvec3 n${index} = terrainNormal;\n`
+			}
+			body += `\tfloat h${index} = dot(c${index}, vec3(0.299, 0.587, 0.114));\n`
+			body += `\tfloat hb${index} = heightBlend(fh, h${index}, b${index}, 0.2);\n`
+			body += `\tfc = mix(fc, c${index}, hb${index});\n`
+			body += `\tfn = mix(fn, n${index}, hb${index});\n`
+			body += `\tfh = mix(fh, h${index}, hb${index});\n`
+			body += `}\n`
 		}
 	})
 
@@ -95,71 +134,66 @@ const selectParams = (state) => ({
 	terrainLayers: state.terrainLayers,
 	terrainSize: state.terrainSize,
 	terrainHeightScale: state.terrainHeightScale,
+	tileResolution: state.tileResolution,
+	sunDirection: state.sunDirection,
 	sunColor: state.sunColor,
 	skyColorHorizon: state.skyColorHorizon,
 	viewRange: state.viewRange,
 	rootSize: state.rootSize,
 })
 
-const useTerrainMaterial = (rootEntries, detailTexture) => {
+/**
+ * Creates and maintains ONE shared ShaderMaterial for the entire GPU-instanced
+ * infinite terrain. All layer blend thresholds, tints, scales, opacities, and
+ * environment colors are live uniforms — zero shader recompiles on GUI edits.
+ */
+const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTexture) => {
 	const params = useTerrainStore(useShallow(selectParams))
-	const materialCacheRef = useRef(new Map())
-	const [cacheVersion, setCacheVersion] = useState(0)
+	const structureKey = useMemo(() => getLayerStructureKey(params.terrainLayers), [params.terrainLayers])
 
-	const layerTextures = useMemo(() => {
-		const loader = new TextureLoader()
-		return params.terrainLayers.map((layer) => {
-			const textures = {}
-			for (const key of ['albedo', 'normal']) {
-				const path = layer.textures?.[key]
-				if (path) {
-					const texture = loader.load(path)
-					texture.wrapS = texture.wrapT = RepeatWrapping
-					texture.anisotropy = 8
-					textures[key] = texture
-				}
-			}
-			return textures
-		})
-	}, [params.terrainLayers])
+	const material = useMemo(() => {
+		if (!heightAtlasTexture || !normalAtlasTexture || !detailTexture) return null
 
-	const shaderCode = useMemo(() => generateShader(params.terrainLayers), [params.terrainLayers])
+		const layers = useTerrainStore.getState().terrainLayers
+		const { uniformDecls, body } = generateShader(layers)
+		const fragSrc = terrainFrag
+			.replace('%%LAYER_UNIFORMS%%', uniformDecls)
+			.replace('%%LAYER_BODY%%', body)
 
-	// One shared source string for all per-root materials. Sharing the string
-	// instance keeps the renderer's shader-cache lookups cheap (V8 caches the
-	// string hash) instead of re-hashing a fresh multi-KB string per material.
-	const fragSrc = useMemo(
-		() =>
-			terrainFrag
-				.replace('%%HEIGHTMAP_SIZE%%', ROOT_BLEND_MAP_SIZE.toFixed(1))
-				.replace('%%TERRAIN_NORMAL%%', terrainNormalGlsl)
-				.replace('%%LAYER_UNIFORMS%%', shaderCode.uniformDecls)
-				.replace('%%LAYER_BODY%%', shaderCode.body),
-		[shaderCode]
-	)
-
-	const createMaterial = useCallback((rootEntry) => {
-		const fogDensity = computeFogDensity(params.viewRange, params.rootSize)
-
+		const state = useTerrainStore.getState()
 		const uniforms = {
-			sunColor: { value: hexToFloat3(params.sunColor) },
-			fogColor: { value: hexToFloat3(params.skyColorHorizon) },
-			fogDensity: { value: fogDensity },
-			uHeightmap: { value: rootEntry.texture },
+			sunColor: { value: hexToFloat3(state.sunColor) },
+			sunDirection: { value: state.sunDirection.clone() },
+			fogColor: { value: hexToFloat3(state.skyColorHorizon) },
+			fogDensity: { value: computeFogDensity(state.viewRange, state.rootSize) },
+			uHeightmapAtlas: { value: heightAtlasTexture },
+			uNormalAtlas: { value: normalAtlasTexture },
 			uDetailNoise: { value: detailTexture },
-			uTerrainSize: { value: params.terrainSize },
-			uTerrainHeightScale: { value: params.terrainHeightScale },
-			uCoverageOrigin: { value: [rootEntry.sampleOrigin[0], rootEntry.sampleOrigin[1]] },
-			uCoverageSize: { value: rootEntry.sampleSize },
+			uTerrainSize: { value: state.terrainSize },
+			uTerrainHeightScale: { value: state.terrainHeightScale },
+			uSegments: { value: state.tileResolution },
 		}
 
-		params.terrainLayers.forEach((layer, index) => {
+		layers.forEach((layer, index) => {
 			const prefix = `uL${index}`
-			const textures = layerTextures[index]
-			if (textures.albedo) uniforms[`${prefix}Albedo`] = { value: textures.albedo }
-			if (textures.normal) uniforms[`${prefix}Normal`] = { value: textures.normal }
-			uniforms[`${prefix}UVScale`] = { value: layer.uvScale || 0.02 }
-			if (layer.tint !== undefined) uniforms[`${prefix}Tint`] = { value: hexToFloat3(layer.tint) }
+			const hasAlbedo = !!layer.textures?.albedo
+			const hasNormal = !!layer.textures?.normal
+			const hasTint = layer.tint !== undefined
+			if (!hasAlbedo && !hasTint) return
+
+			if (hasAlbedo) uniforms[`${prefix}Albedo`] = { value: getCachedTexture(layer.textures.albedo) }
+			if (hasNormal) uniforms[`${prefix}Normal`] = { value: getCachedTexture(layer.textures.normal) }
+			uniforms[`${prefix}UVScale`] = { value: layer.uvScale ?? 0.02 }
+			uniforms[`${prefix}Opacity`] = { value: layer.opacity ?? 1.0 }
+			if (hasTint) uniforms[`${prefix}Tint`] = { value: hexToFloat3(layer.tint) }
+
+			;(layer.blend || []).forEach((cond, cIdx) => {
+				if (cond.range) {
+					uniforms[`${prefix}C${cIdx}`] = {
+						value: new Vector3(cond.range[0], cond.range[1], cond.noise ?? 0),
+					}
+				}
+			})
 		})
 
 		return new ShaderMaterial({
@@ -168,77 +202,51 @@ const useTerrainMaterial = (rootEntries, detailTexture) => {
 			fragmentShader: fragSrc,
 			lights: true,
 		})
-	}, [detailTexture, layerTextures, fragSrc])
+	}, [structureKey, heightAtlasTexture, normalAtlasTexture, detailTexture])
 
-	const materialSignature = useMemo(() => ({
-		layerTextures,
-		shaderCode,
-		detailTexture,
-	}), [layerTextures, shaderCode, detailTexture])
-
-	useEffect(() => {
-		for (const material of materialCacheRef.current.values()) {
-			material.dispose()
-		}
-		materialCacheRef.current.clear()
-		setCacheVersion((version) => version + 1)
-	}, [materialSignature])
-
-	useEffect(() => {
-		let changed = false
-		const activeKeys = new Set(rootEntries.keys())
-
-		for (const [key, material] of materialCacheRef.current) {
-			if (!activeKeys.has(key)) {
-				material.dispose()
-				materialCacheRef.current.delete(key)
-				changed = true
-			}
-		}
-
-		if (detailTexture) {
-			for (const [key, rootEntry] of rootEntries) {
-				if (!materialCacheRef.current.has(key)) {
-					materialCacheRef.current.set(key, createMaterial(rootEntry))
-					changed = true
-				}
-			}
-		}
-
-		if (changed) setCacheVersion((version) => version + 1)
-	}, [createMaterial, detailTexture, rootEntries])
-
+	// Live uniform sync (zero recompilation, zero texture reload)
 	useLayoutEffect(() => {
-		for (const [key, material] of materialCacheRef.current) {
-			const rootEntry = rootEntries.get(key)
-			if (!rootEntry) continue
-			const uniforms = material.uniforms
-			uniforms.uHeightmap.value = rootEntry.texture
-			uniforms.uDetailNoise.value = detailTexture
-			uniforms.uTerrainSize.value = params.terrainSize
-			uniforms.uTerrainHeightScale.value = params.terrainHeightScale
-			uniforms.uCoverageOrigin.value[0] = rootEntry.sampleOrigin[0]
-			uniforms.uCoverageOrigin.value[1] = rootEntry.sampleOrigin[1]
-			uniforms.uCoverageSize.value = rootEntry.sampleSize
-			setColorHex(uniforms.sunColor, params.sunColor)
-			setColorHex(uniforms.fogColor, params.skyColorHorizon)
-			uniforms.fogDensity.value = computeFogDensity(params.viewRange, params.rootSize)
-		}
-	}, [detailTexture, params, rootEntries])
+		if (!material) return
+		const u = material.uniforms
 
-	// Register all cached materials with CSM for shadow reception
-	useCSMMaterial(materialCacheRef.current.values())
+		u.uHeightmapAtlas.value = heightAtlasTexture
+		u.uNormalAtlas.value = normalAtlasTexture
+		u.uDetailNoise.value = detailTexture
+		u.uTerrainSize.value = params.terrainSize
+		u.uTerrainHeightScale.value = params.terrainHeightScale
+		u.uSegments.value = params.tileResolution
+		u.sunDirection.value.copy(params.sunDirection)
+		setColorHex(u.sunColor, params.sunColor)
+		setColorHex(u.fogColor, params.skyColorHorizon)
+		u.fogDensity.value = computeFogDensity(params.viewRange, params.rootSize)
+
+		params.terrainLayers.forEach((layer, index) => {
+			const prefix = `uL${index}`
+			if (u[`${prefix}UVScale`]) u[`${prefix}UVScale`].value = layer.uvScale ?? 0.02
+			if (u[`${prefix}Opacity`]) u[`${prefix}Opacity`].value = layer.opacity ?? 1.0
+			if (u[`${prefix}Tint`] && layer.tint !== undefined) setColorHex(u[`${prefix}Tint`], layer.tint)
+			if (u[`${prefix}Albedo`] && layer.textures?.albedo) u[`${prefix}Albedo`].value = getCachedTexture(layer.textures.albedo)
+			if (u[`${prefix}Normal`] && layer.textures?.normal) u[`${prefix}Normal`].value = getCachedTexture(layer.textures.normal)
+
+			;(layer.blend || []).forEach((cond, cIdx) => {
+				const condUniform = u[`${prefix}C${cIdx}`]
+				if (condUniform && cond.range) {
+					condUniform.value.set(cond.range[0], cond.range[1], cond.noise ?? 0)
+				}
+			})
+		})
+	}, [material, params, heightAtlasTexture, normalAtlasTexture, detailTexture])
+
+	// Register the single terrain material with CSM for shadow reception
+	useCSMMaterial(material)
 
 	useEffect(() => {
 		return () => {
-			for (const material of materialCacheRef.current.values()) {
-				material.dispose()
-			}
-			materialCacheRef.current.clear()
+			material?.dispose()
 		}
-	}, [])
+	}, [material])
 
-	return useMemo(() => new Map(materialCacheRef.current), [cacheVersion])
+	return material
 }
 
 export default useTerrainMaterial

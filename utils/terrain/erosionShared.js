@@ -1,5 +1,4 @@
-// Shared erosion compute infrastructure.
-// Constants and helpers used by both useErosionCompute and useRootTerrainCache.
+// Shared erosion compute infrastructure for the unified GPU Root Terrain Atlas.
 
 import {
 	ShaderMaterial,
@@ -63,6 +62,7 @@ function createErosionUniforms(resolution) {
 	uniforms.u_coverageOrigin = { value: new Vector2(0, 0) }
 	uniforms.u_coverageSize = { value: 1.0 }
 	uniforms.u_terrainSize = { value: TERRAIN_DEFAULTS.terrainSize }
+	uniforms.u_slotPixelOrigin = { value: new Vector2(0, 0) }
 	return uniforms
 }
 
@@ -89,13 +89,13 @@ export function createQuadRenderer(resolution) {
 }
 
 // Bilinear-interpolated sample from a CPU-side Float32 pixel buffer.
-// bufferSize: integer dimension of the square texture.
-// pixels: Float32Array with 4 channels per texel.
-// origin: [x, z] world-space origin of the coverage window.
-// size: world-space size of the coverage window.
 export function samplePixelBilinear(pixels, bufferSize, origin, size, worldX, worldZ, channelIndex) {
-	const u = Math.max(0, Math.min(1, (worldX - origin[0]) / size))
-	const v = Math.max(0, Math.min(1, (worldZ - origin[1]) / size))
+	let u = (worldX - origin[0]) / size
+	let v = (worldZ - origin[1]) / size
+	if (u < 0) u = 0
+	else if (u > 1) u = 1
+	if (v < 0) v = 0
+	else if (v > 1) v = 1
 
 	const px = u * bufferSize - 0.5
 	const py = v * bufferSize - 0.5
@@ -104,16 +104,19 @@ export function samplePixelBilinear(pixels, bufferSize, origin, size, worldX, wo
 	const iy = Math.floor(py)
 	const fx = px - ix
 	const fy = py - iy
-	const ix0 = Math.max(0, Math.min(ix, bufferSize - 1))
-	const iy0 = Math.max(0, Math.min(iy, bufferSize - 1))
-	const ix1 = Math.max(0, Math.min(ix + 1, bufferSize - 1))
-	const iy1 = Math.max(0, Math.min(iy + 1, bufferSize - 1))
+	const maxIdx = bufferSize - 1
+	const ix0 = ix < 0 ? 0 : ix > maxIdx ? maxIdx : ix
+	const iy0 = iy < 0 ? 0 : iy > maxIdx ? maxIdx : iy
+	const ix1 = ix + 1 < 0 ? 0 : ix + 1 > maxIdx ? maxIdx : ix + 1
+	const iy1 = iy + 1 < 0 ? 0 : iy + 1 > maxIdx ? maxIdx : iy + 1
 
-	const c = channelIndex
-	const h00 = pixels[(iy0 * bufferSize + ix0) * 4 + c]
-	const h10 = pixels[(iy0 * bufferSize + ix1) * 4 + c]
-	const h01 = pixels[(iy1 * bufferSize + ix0) * 4 + c]
-	const h11 = pixels[(iy1 * bufferSize + ix1) * 4 + c]
+	const row0 = iy0 * bufferSize
+	const row1 = iy1 * bufferSize
+	const h00 = pixels[(row0 + ix0) * 4 + channelIndex]
+	const h10 = pixels[(row0 + ix1) * 4 + channelIndex]
+	const h01 = pixels[(row1 + ix0) * 4 + channelIndex]
+	const h11 = pixels[(row1 + ix1) * 4 + channelIndex]
 
-	return h00 * (1 - fx) * (1 - fy) + h10 * fx * (1 - fy) + h01 * (1 - fx) * fy + h11 * fx * fy
+	const invFx = 1 - fx
+	return (h00 * invFx + h10 * fx) * (1 - fy) + (h01 * invFx + h11 * fx) * fy
 }

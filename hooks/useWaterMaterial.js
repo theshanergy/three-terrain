@@ -1,8 +1,24 @@
 import { useMemo, useRef, useEffect } from 'react'
 import { useLoader, useFrame, useThree } from '@react-three/fiber'
-import { TextureLoader, RepeatWrapping, MeshStandardMaterial, Color, Vector3, Matrix4, Plane, Vector4, PerspectiveCamera, WebGLRenderTarget, FrontSide } from 'three'
+import {
+	TextureLoader,
+	RepeatWrapping,
+	ShaderMaterial,
+	Color,
+	Vector3,
+	Matrix4,
+	Plane,
+	Vector4,
+	PerspectiveCamera,
+	WebGLRenderTarget,
+	FrontSide,
+} from 'three'
 
 import useTerrainStore from '../store/terrainStore'
+import { computeFogDensity } from '../utils/uniforms'
+
+import waterVert from '../shaders/water/water.vert.glsl?raw'
+import waterFrag from '../shaders/water/water.frag.glsl' // vite-plugin-glsl resolves #include "../atmosphere.glsl"
 
 // Gerstner wave parameters (pre-calculated for shader uniforms)
 const WAVES = [
@@ -10,39 +26,22 @@ const WAVES = [
 	{ direction: 30, steepness: 0.15, wavelength: 50 },
 	{ direction: 60, steepness: 0.15, wavelength: 25 },
 ]
-const waveUniform = (w) => [Math.sin((w.direction * Math.PI) / 180), Math.cos((w.direction * Math.PI) / 180), w.steepness, w.wavelength]
-
-import waterCommonVert from '../shaders/water/common.vert.glsl?raw'
-import waterCommonFrag from '../shaders/water/common.frag.glsl' // no ?raw — vite-plugin-glsl must resolve #include directives
-import waterBeginVertex from '../shaders/water/begin_vertex.glsl?raw'
-import waterProjectVertex from '../shaders/water/project_vertex.glsl?raw'
-import waterWorldposVertex from '../shaders/water/worldpos_vertex.glsl?raw'
-import waterNormalFragmentMaps from '../shaders/water/normal_fragment_maps.glsl?raw'
-import waterOpaqueFragment from '../shaders/water/opaque_fragment.glsl?raw'
-
-// Hex strings compare with ===, no custom equality needed
-const selectWaterColor = (state) => state.waterColor
+const waveUniform = (w) => new Vector4(Math.sin((w.direction * Math.PI) / 180), Math.cos((w.direction * Math.PI) / 180), w.steepness, w.wavelength)
 
 /**
- * Custom hook to create and manage water material with reflections.
- * Handles material creation, reflection rendering, and cleanup.
+ * Creates ONE live-uniform ShaderMaterial for GPU-instanced water and manages
+ * an on-demand planar reflection pass that automatically skips rendering whenever
+ * no water tiles are visible in the camera frustum.
  *
- * @returns {MeshStandardMaterial} The water material with animated reflections
+ * @param {Texture|null} heightAtlasTexture
+ * @param {Object} options
+ * @param {React.MutableRefObject<boolean>} options.waterVisibleRef
+ * @param {React.MutableRefObject<Mesh|null>} options.waterMeshRef
+ * @param {React.MutableRefObject<Function|null>} options.cullTerrainForCameraRef
  */
-const useWaterMaterial = () => {
+const useWaterMaterial = (heightAtlasTexture, { waterVisibleRef, waterMeshRef, cullTerrainForCameraRef }) => {
 	const { gl, scene, camera } = useThree()
 
-	// Get water config from store (only values that require material recreation)
-	// Use deep equality comparison for waterColor array to prevent unnecessary re-renders
-	const shorelineDepthThreshold = useTerrainStore((state) => state.waterShorelineDepthThreshold)
-	const shallowDepthThreshold = useTerrainStore((state) => state.waterShallowDepthThreshold)
-	const maxVisibleDepth = useTerrainStore((state) => state.waterMaxVisibleDepth)
-	const edgeFadeDistance = useTerrainStore((state) => state.waterEdgeFadeDistance)
-	const waterColor = useTerrainStore(selectWaterColor)
-	const waterLevel = useTerrainStore((state) => state.waterHeight * state.terrainHeightScale)
-	// Note: sunDirection, sunColor, skyColors are now updated in useFrame to avoid rerenders
-
-	// Load water normal texture
 	const waterNormals = useLoader(TextureLoader, '/assets/images/ground/water_normal.jpg')
 	useEffect(() => {
 		if (waterNormals) {
@@ -50,202 +49,194 @@ const useWaterMaterial = () => {
 		}
 	}, [waterNormals])
 
-	// Create reflection render target and related objects
-	const reflectionRefs = useRef({
-		renderTarget: new WebGLRenderTarget(1024, 1024),
-		mirrorCamera: new PerspectiveCamera(),
-		textureMatrix: new Matrix4(),
-		// Scratch vectors for reflection calculation
-		mirrorWorldPosition: new Vector3(0, waterLevel, 0),
-		cameraWorldPosition: new Vector3(),
-		normal: new Vector3(0, 1, 0), // Water surface normal (up)
-		view: new Vector3(),
-		target: new Vector3(),
-		lookAtPosition: new Vector3(),
-		rotationMatrix: new Matrix4(),
-		mirrorPlane: new Plane(),
-		clipPlane: new Vector4(),
-		q: new Vector4(),
-		// Track render target size
-		rtWidth: 0,
-		rtHeight: 0,
-		// Reusable objects
-		clearColor: new Color(),
-	})
+	// Reflection render target + scratch math objects (zero per-frame allocations)
+	const reflectionRefs = useRef(null)
+	if (!reflectionRefs.current) {
+		reflectionRefs.current = {
+			renderTarget: new WebGLRenderTarget(512, 512),
+			mirrorCamera: new PerspectiveCamera(),
+			textureMatrix: new Matrix4(),
+			mirrorWorldPosition: new Vector3(),
+			cameraWorldPosition: new Vector3(),
+			normal: new Vector3(0, 1, 0),
+			view: new Vector3(),
+			target: new Vector3(),
+			lookAtPosition: new Vector3(),
+			rotationMatrix: new Matrix4(),
+			mirrorPlane: new Plane(),
+			clipPlane: new Vector4(),
+			q: new Vector4(),
+			rtWidth: 0,
+			rtHeight: 0,
+			clearColor: new Color(),
+			prevCamMatrix: new Matrix4(),
+			prevSunDir: new Vector3(),
+			hasRenderedOnce: false,
+			frameCounter: 0,
+		}
+	}
 
-	// Create shared water material - only recreate when water-specific config changes
-	// Environment colors (sun, sky) are updated in useFrame to avoid unnecessary material recreation
+	// Single permanent ShaderMaterial — all water/environment controls update uniforms live (0 recompiles)
 	const waterMaterial = useMemo(() => {
+		if (!heightAtlasTexture) return null
 		const refs = reflectionRefs.current
-		const material = new MeshStandardMaterial({
-			color: new Color(waterColor),
-			roughness: 0.15,
-			metalness: 0.05,
+		const state = useTerrainStore.getState()
+
+		return new ShaderMaterial({
+			uniforms: {
+				uHeightmapAtlas: { value: heightAtlasTexture },
+				uTerrainHeightScale: { value: state.terrainHeightScale },
+				uWaterLevel: { value: state.waterHeight * state.terrainHeightScale },
+				normalSampler: { value: waterNormals },
+				mirrorSampler: { value: refs.renderTarget.texture },
+				textureMatrix: { value: refs.textureMatrix },
+				time: { value: 0 },
+				size: { value: 10.0 },
+				distortionScale: { value: 8.0 },
+				sunColor: { value: new Color(state.sunColor) },
+				sunDirection: { value: state.sunDirection.clone() },
+				eye: { value: new Vector3() },
+				waterColor: { value: new Color(state.waterColor) },
+				skyColor: { value: new Color(state.skyColorZenith) },
+				skyHorizonColor: { value: new Color(state.skyColorHorizon) },
+				fogDensity: { value: computeFogDensity(state.viewRange, state.rootSize) },
+				waveA: { value: waveUniform(WAVES[0]) },
+				waveB: { value: waveUniform(WAVES[1]) },
+				waveC: { value: waveUniform(WAVES[2]) },
+				shorelineDepthThreshold: { value: state.waterShorelineDepthThreshold },
+				shallowDepthThreshold: { value: state.waterShallowDepthThreshold },
+				maxVisibleDepth: { value: state.waterMaxVisibleDepth },
+				edgeFadeDistance: { value: state.waterEdgeFadeDistance },
+				uMirrorValid: { value: 0.0 },
+			},
+			vertexShader: waterVert,
+			fragmentShader: waterFrag,
 			side: FrontSide,
 			transparent: true,
 			depthWrite: false,
 		})
+	}, [waterNormals, heightAtlasTexture])
 
-		material.onBeforeCompile = (shader) => {
-			shader.uniforms.normalSampler = { value: waterNormals }
-			shader.uniforms.mirrorSampler = { value: refs.renderTarget.texture }
-			shader.uniforms.textureMatrix = { value: refs.textureMatrix }
-			shader.uniforms.time = { value: 0 }
-			shader.uniforms.size = { value: 10.0 }
-			shader.uniforms.distortionScale = { value: 8.0 }
-			shader.uniforms.sunColor = { value: new Color() }
-			shader.uniforms.sunDirection = { value: new Vector3() }
-			shader.uniforms.eye = { value: new Vector3() }
-			shader.uniforms.waterColor = { value: new Color(waterColor) }
-			shader.uniforms.skyColor = { value: new Color() }
-			shader.uniforms.skyHorizonColor = { value: new Color() }
-			shader.uniforms.waveA = { value: waveUniform(WAVES[0]) }
-			shader.uniforms.waveB = { value: waveUniform(WAVES[1]) }
-			shader.uniforms.waveC = { value: waveUniform(WAVES[2]) }
-			shader.uniforms.shorelineDepthThreshold = { value: shorelineDepthThreshold }
-			shader.uniforms.shallowDepthThreshold = { value: shallowDepthThreshold }
-			shader.uniforms.maxVisibleDepth = { value: maxVisibleDepth }
-			shader.uniforms.edgeFadeDistance = { value: edgeFadeDistance }
-
-			shader.vertexShader = shader.vertexShader
-				.replace('#include <common>', `#include <common>\n${waterCommonVert}`)
-				.replace('#include <begin_vertex>', waterBeginVertex)
-				.replace('#include <project_vertex>', waterProjectVertex)
-				.replace('#include <worldpos_vertex>', waterWorldposVertex)
-
-			shader.fragmentShader = shader.fragmentShader
-				.replace('#include <common>', `#include <common>\n${waterCommonFrag}`)
-				.replace('#include <normal_fragment_maps>', waterNormalFragmentMaps)
-				.replace('#include <opaque_fragment>', waterOpaqueFragment)
-
-			material.userData.shader = shader
-		}
-
-		material.customProgramCacheKey = () => 'water-standard-v1'
-
-		return material
-	}, [waterNormals, waterColor, shorelineDepthThreshold, shallowDepthThreshold, maxVisibleDepth, edgeFadeDistance])
-
-	// Store water material ref for cleanup
-	const waterMaterialRef = useRef(waterMaterial)
-	waterMaterialRef.current = waterMaterial
-
-	// Throttle reflection updates (update every N frames)
-	const frameCounter = useRef(0)
-	const REFLECTION_UPDATE_INTERVAL = 2 // Update every 2 frames
-
-	// Cleanup on unmount
 	useEffect(() => {
 		return () => {
-			const refs = reflectionRefs.current
-			if (refs.renderTarget) {
-				refs.renderTarget.dispose()
-			}
-			if (waterMaterialRef.current) {
-				waterMaterialRef.current.dispose()
-			}
+			waterMaterial?.dispose()
+		}
+	}, [waterMaterial])
+
+	useEffect(() => {
+		return () => {
+			reflectionRefs.current?.renderTarget?.dispose()
 		}
 	}, [])
 
-	// Animate water and update reflections each frame
+	// Animate water, sync live uniforms, and render on-demand planar reflections
 	useFrame((_, delta) => {
 		if (!waterMaterial) return
 
 		const refs = reflectionRefs.current
-		const shader = waterMaterial.userData.shader
-		if (!shader) return
+		const u = waterMaterial.uniforms
+		const state = useTerrainStore.getState()
+		const waterLevel = state.waterHeight * state.terrainHeightScale
 
-		// Get environment values from store (doesn't trigger rerenders)
-		const { sunDirection, sunColor, skyColorZenith, skyColorHorizon } = useTerrainStore.getState()
+		// Live-sync all water and environment uniforms (zero material recreation)
+		u.uTerrainHeightScale.value = state.terrainHeightScale
+		u.uWaterLevel.value = waterLevel
+		u.sunDirection.value.copy(state.sunDirection)
+		u.sunColor.value.set(state.sunColor)
+		u.waterColor.value.set(state.waterColor)
+		u.skyColor.value.set(state.skyColorZenith)
+		u.skyHorizonColor.value.set(state.skyColorHorizon)
+		u.fogDensity.value = computeFogDensity(state.viewRange, state.rootSize)
+		u.shorelineDepthThreshold.value = state.waterShorelineDepthThreshold
+		u.shallowDepthThreshold.value = state.waterShallowDepthThreshold
+		u.maxVisibleDepth.value = state.waterMaxVisibleDepth
+		u.edgeFadeDistance.value = state.waterEdgeFadeDistance
+		u.time.value += Math.min(delta, 0.1)
 
-		// Update environment uniforms
-		shader.uniforms.sunDirection.value.copy(sunDirection)
-		shader.uniforms.sunColor.value.set(sunColor)
-		shader.uniforms.skyColor.value.set(skyColorZenith)
-		shader.uniforms.skyHorizonColor.value.set(skyColorHorizon)
-
-		// Update time uniform (always needed for wave animation)
-		shader.uniforms.time.value += delta
-
-		// Update eye position
 		const cameraWorldPosition = refs.cameraWorldPosition
 		cameraWorldPosition.setFromMatrixPosition(camera.matrixWorld)
-		shader.uniforms.eye.value.copy(cameraWorldPosition)
+		u.eye.value.copy(cameraWorldPosition)
 
-		// Skip reflection if camera is very far from water (> 1000 units)
-		const distanceToWater = Math.abs(cameraWorldPosition.y - waterLevel)
-		if (distanceToWater > 1000) return
-
-		// Throttle reflection rendering
-		frameCounter.current++
-		if (frameCounter.current % REFLECTION_UPDATE_INTERVAL !== 0) {
+		// Skip reflection pass entirely when no water is visible in frustum,
+		// camera is underwater, or camera is too high above water
+		const distanceToWater = cameraWorldPosition.y - waterLevel
+		if (!waterVisibleRef.current || distanceToWater <= 0.0 || distanceToWater > 1500) {
+			u.uMirrorValid.value = 0.0
 			return
 		}
 
-		// Resize render target to match screen size (at half resolution for performance)
+		// Adaptive refresh: every 2 frames during camera/sun motion, every 6 frames when stationary
+		refs.frameCounter++
+		const cameraMoved = !refs.prevCamMatrix.equals(camera.matrixWorld)
+		const sunMoved = !refs.prevSunDir.equals(state.sunDirection)
+		const interval = cameraMoved || sunMoved ? 2 : 6
+		if (refs.hasRenderedOnce && refs.frameCounter % interval !== 0) {
+			return
+		}
+
+		// Resize half-res reflection target on viewport change
 		const pixelRatio = gl.getPixelRatio()
-		const targetWidth = Math.floor(gl.domElement.clientWidth * pixelRatio * 0.5)
-		const targetHeight = Math.floor(gl.domElement.clientHeight * pixelRatio * 0.5)
+		const targetWidth = Math.max(64, Math.floor(gl.domElement.clientWidth * pixelRatio * 0.5))
+		const targetHeight = Math.max(64, Math.floor(gl.domElement.clientHeight * pixelRatio * 0.5))
 		if (refs.rtWidth !== targetWidth || refs.rtHeight !== targetHeight) {
 			refs.renderTarget.setSize(targetWidth, targetHeight)
 			refs.rtWidth = targetWidth
 			refs.rtHeight = targetHeight
 		}
 
-		const { renderTarget, mirrorCamera, textureMatrix, mirrorWorldPosition, normal, view, target, lookAtPosition, rotationMatrix, mirrorPlane, clipPlane, q } = refs
+		const {
+			renderTarget,
+			mirrorCamera,
+			textureMatrix,
+			mirrorWorldPosition,
+			normal,
+			view,
+			target,
+			lookAtPosition,
+			rotationMatrix,
+			mirrorPlane,
+			clipPlane,
+			q,
+		} = refs
 
-		// Water surface is at waterLevel, facing up
 		mirrorWorldPosition.set(cameraWorldPosition.x, waterLevel, cameraWorldPosition.z)
 		normal.set(0, 1, 0)
 
-		// Check if camera is above water (only render reflection from above)
 		view.subVectors(mirrorWorldPosition, cameraWorldPosition)
 		if (view.dot(normal) > 0) {
-			// Camera is below water, skip reflection
+			u.uMirrorValid.value = 0.0
 			return
 		}
 
-		// Calculate reflection camera position
-		view.reflect(normal).negate()
-		view.add(mirrorWorldPosition)
+		// Reflect camera position and look target across the water plane
+		view.reflect(normal).negate().add(mirrorWorldPosition)
 
-		// Calculate look-at target for reflection camera
 		rotationMatrix.extractRotation(camera.matrixWorld)
-		lookAtPosition.set(0, 0, -1)
-		lookAtPosition.applyMatrix4(rotationMatrix)
-		lookAtPosition.add(cameraWorldPosition)
-		target.subVectors(mirrorWorldPosition, lookAtPosition)
-		target.reflect(normal).negate()
-		target.add(mirrorWorldPosition)
+		lookAtPosition.set(0, 0, -1).applyMatrix4(rotationMatrix).add(cameraWorldPosition)
+		target.subVectors(mirrorWorldPosition, lookAtPosition).reflect(normal).negate().add(mirrorWorldPosition)
 
-		// Set up mirror camera
 		mirrorCamera.position.copy(view)
-		mirrorCamera.up.set(0, 1, 0)
-		mirrorCamera.up.applyMatrix4(rotationMatrix)
-		mirrorCamera.up.reflect(normal)
+		mirrorCamera.up.set(0, 1, 0).applyMatrix4(rotationMatrix).reflect(normal)
 		mirrorCamera.lookAt(target)
 
-		// Update mirror camera projection to match main camera
 		mirrorCamera.far = camera.far
 		mirrorCamera.near = camera.near
 		mirrorCamera.fov = camera.fov
 		mirrorCamera.aspect = camera.aspect
-
 		mirrorCamera.updateMatrixWorld()
 		mirrorCamera.updateProjectionMatrix()
 
-		// Calculate texture matrix
+		// Projective texture matrix (uses unclipped projection)
 		textureMatrix.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1)
 		textureMatrix.multiply(mirrorCamera.projectionMatrix)
 		textureMatrix.multiply(mirrorCamera.matrixWorldInverse)
 
-		// Set up clip plane for oblique frustum culling
+		// Oblique near-plane clipping along water surface
 		mirrorPlane.setFromNormalAndCoplanarPoint(normal, mirrorWorldPosition)
 		mirrorPlane.applyMatrix4(mirrorCamera.matrixWorldInverse)
 		clipPlane.set(mirrorPlane.normal.x, mirrorPlane.normal.y, mirrorPlane.normal.z, mirrorPlane.constant)
 
-		const projectionMatrix = mirrorCamera.projectionMatrix
-		const elements = projectionMatrix.elements // Cache array reference
+		const elements = mirrorCamera.projectionMatrix.elements
 		q.x = (Math.sign(clipPlane.x) + elements[8]) / elements[0]
 		q.y = (Math.sign(clipPlane.y) + elements[9]) / elements[5]
 		q.z = -1
@@ -256,39 +247,47 @@ const useWaterMaterial = () => {
 		elements[10] = clipPlane.z + 1
 		elements[14] = clipPlane.w
 
-		// Render reflection
+		// Cull GPU-instanced terrain specifically for mirrorCamera so reflected peaks aren't clipped
+		const cullTerrain = cullTerrainForCameraRef.current
+		if (cullTerrain) cullTerrain(mirrorCamera)
+
 		const currentRenderTarget = gl.getRenderTarget()
 		const currentXrEnabled = gl.xr.enabled
 		const currentShadowAutoUpdate = gl.shadowMap.autoUpdate
-		gl.getClearColor(refs.clearColor) // Reuse Color instance
+		gl.getClearColor(refs.clearColor)
 		const currentClearAlpha = gl.getClearAlpha()
 
-		// Temporarily hide water tiles by making material invisible
-		const originalVisible = waterMaterial.visible
-		waterMaterial.visible = false
+		const waterMesh = waterMeshRef.current
+		const prevWaterVisible = waterMesh ? waterMesh.visible : false
+		if (waterMesh) waterMesh.visible = false
 
 		gl.xr.enabled = false
 		gl.shadowMap.autoUpdate = false
 		gl.setRenderTarget(renderTarget)
 		gl.state.buffers.depth.setMask(true)
-
-		// Set clear color to sky horizon so unrendered areas blend with sky reflection
-		gl.setClearColor(shader.uniforms.skyHorizonColor.value, 1.0)
+		gl.setClearColor(u.skyHorizonColor.value, 1.0)
 		gl.clear(true, true, false)
 
 		gl.render(scene, mirrorCamera)
 
-		// Restore state
-		waterMaterial.visible = originalVisible
+		// Restore renderer state and re-cull terrain for main camera
+		if (waterMesh) waterMesh.visible = prevWaterVisible
 		gl.xr.enabled = currentXrEnabled
 		gl.shadowMap.autoUpdate = currentShadowAutoUpdate
 		gl.setClearColor(refs.clearColor, currentClearAlpha)
 		gl.setRenderTarget(currentRenderTarget)
 
+		if (cullTerrain) cullTerrain(camera)
+
 		const viewport = camera.viewport
 		if (viewport !== undefined) {
 			gl.state.viewport(viewport)
 		}
+
+		u.uMirrorValid.value = 1.0
+		refs.hasRenderedOnce = true
+		refs.prevCamMatrix.copy(camera.matrixWorld)
+		refs.prevSunDir.copy(state.sunDirection)
 	})
 
 	return waterMaterial

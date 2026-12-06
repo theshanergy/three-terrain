@@ -2,14 +2,14 @@ import { Leva } from 'leva'
 
 import Canvas from './Canvas'
 import GUI from './GUI'
+import HUD from './HUD'
 
 export default function App() {
 	return (
 		<div className='App'>
 			<Canvas />
-			{/* Terrain configuration controls */}
+			<HUD />
 			<GUI />
-			{/* Leva controls panel styling */}
 			<Leva
 				collapsed={false}
 				flat={false}

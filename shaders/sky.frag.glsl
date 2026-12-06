@@ -54,15 +54,16 @@ vec4 wispyClouds(vec3 dir, vec3 sunDir) {
 	float verticalFade = smoothstep(0.02, 0.2, dir.y) * smoothstep(0.9, 0.4, dir.y);
 	cloudShape *= verticalFade;
 
-	// Cloud lighting - bright white clouds with sun tint
-	float sunInfluence = max(0.0, dot(dir, sunDir));
-	float lightIntensity = 0.95 + 0.05 * sunInfluence;
+	// Cloud lighting — Henyey-Greenstein forward scattering gives subtle silver linings near the sun
+	float cosTheta = dot(dir, sunDir);
+	float mie = clamp(henyeyGreenstein(cosTheta, 0.65) * 1.4, 0.0, 1.5);
+	float sunInfluence = max(0.0, cosTheta);
+	float lightIntensity = 0.90 + 0.08 * sunInfluence;
 
-	// Cloud color - white with subtle sun color tint
-	vec3 cloudColor = vec3(1.0) * lightIntensity;
-	cloudColor += uSunColor * 0.02 * sunInfluence;
+	vec3 cloudColor = mix(uSkyHorizonColor * 0.95, vec3(1.0), 0.72) * lightIntensity;
+	cloudColor += uSunColor * (0.04 * sunInfluence + 0.22 * mie * (1.0 - cloudShape * 0.45));
 
-	return vec4(cloudColor, cloudShape * 0.6);
+	return vec4(cloudColor, cloudShape * 0.62);
 }
 
 void main() {

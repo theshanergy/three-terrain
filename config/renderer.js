@@ -1,24 +1,26 @@
 // Renderer and LOD engine constants.
 // These control how the world is rendered and tiled — not how the terrain looks.
-// No biome preset ever overrides these values.
 
-// GPU compute render target resolution. Shared between useErosionCompute and
-// useTerrainMaterial. Both the render target size and the GLSL texelSize
-// constant must use this value.
-export const BUFFER_SIZE = 1024
+// Static tiling detail noise texture resolution (rendered once at startup).
+export const DETAIL_TEXTURE_SIZE = 1024
+export const BUFFER_SIZE = DETAIL_TEXTURE_SIZE
 
-// Per-root terrain material blend-map resolution. Every quadtree child within a
-// root samples the same cached texture, which keeps layer blending stable
-// across LOD transitions without tying terrain shading to the camera-centered
-// sliding heightmap.
-export const ROOT_BLEND_MAP_SIZE = 128
+// Unified GPU Root Terrain Atlas configuration.
+// All active roots share a single pooled 2048×2048 RGBA32F heightmap atlas and
+// a companion 2048×2048 RGBA16F normal+slope atlas (16×16 = 256 root slots).
+// Each 128×128 slot reserves a 1-texel apron on all four sides so bilinear
+// filtering and central-difference normals are 100% seamless across root edges
+// with zero cross-slot bleeding.
+export const ROOT_SLOT_SIZE = 128
+export const ROOT_BLEND_MAP_SIZE = ROOT_SLOT_SIZE
+export const ROOT_APRON_TEXELS = 1
+export const ATLAS_GRID_SIZE = 16
+export const ATLAS_SIZE = ROOT_SLOT_SIZE * ATLAS_GRID_SIZE // 2048
+export const ATLAS_MAX_SLOTS = ATLAS_GRID_SIZE * ATLAS_GRID_SIZE // 256
 
 // Objects on this layer are skipped by secondary render passes (water
 // reflection). The main camera enables it; the reflection mirror camera keeps
-// the default layer mask. The grass patch lives here — its mirror image is
-// invisible after wave distortion at half resolution, but rendering it costs
-// 4M triangles plus a per-frame shader program switch between render-target
-// and screen color spaces.
+// the default layer mask.
 export const NO_REFLECTION_LAYER = 1
 
 // LOD / Quadtree defaults — camera-driven infinite terrain tiling.

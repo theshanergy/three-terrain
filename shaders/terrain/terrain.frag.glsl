@@ -1,7 +1,9 @@
-// Terrain tile fragment shader.
-// Uses Three.js standard Lambert lighting with CSM cascade shadow maps.
-
-#define HEIGHTMAP_SIZE (%%HEIGHTMAP_SIZE%%)
+// Terrain fragment shader for single-draw GPU-instanced quadtree terrain.
+// Features:
+// - Single-tap baked normal + slope lookup from companion normalAtlas (replaces 4× Float32 height taps)
+// - Live-uniform layer blending with branch early-out for zero-weight layers
+// - Dual-scale rotated anti-tiling + slope-aware cliff projection
+// - Erosion crevice ambient occlusion + Three.js Lambert/CSM lighting + sun-inscattered aerial fog
 
 #include <common>
 #include <packing>
@@ -11,40 +13,61 @@
 #include <lights_lambert_pars_fragment>
 
 uniform vec3 sunColor;
+uniform vec3 sunDirection;
 uniform vec3 fogColor;
 uniform float fogDensity;
 
-uniform sampler2D uHeightmap;
+uniform sampler2D uHeightmapAtlas;
+uniform sampler2D uNormalAtlas;
 uniform sampler2D uDetailNoise;
 uniform float uTerrainSize;
 uniform float uTerrainHeightScale;
-uniform vec2 uCoverageOrigin;
-uniform float uCoverageSize;
 %%LAYER_UNIFORMS%%
 
 varying vec3 vWorldPos;
-varying vec2 vTerrainUv;
+varying vec2 vAtlasUv;
 
-// Height-based texture blend (max-based).
-// Uses texture height to sharpen transitions so e.g. rock peaks poke
-// through grass and crevices fill first, instead of a smooth linear lerp.
-// hA = height of accumulated surface, hB = height of incoming layer,
-// blend = soft blend weight (0..1), contrast = sharpness (lower = sharper).
+// Clean height-based texture blend with exact 0 and 1 endpoints so inactive layers never ghost-bleed.
 float heightBlend(float hA, float hB, float blend, float contrast) {
-	float ha = hA + (1.0 - blend);
-	float hb = hB + blend;
+	if (blend <= 0.001) return 0.0;
+	if (blend >= 0.999) return 1.0;
+	float ha = hA * 0.5 + (1.0 - blend);
+	float hb = hB * 0.5 + blend;
 	float ma = max(ha, hb) - contrast;
 	float ba = max(ha - ma, 0.0);
 	float bb = max(hb - ma, 0.0);
 	return bb / max(ba + bb, 0.001);
 }
 
-%%TERRAIN_NORMAL%%
+// Rotated macro-scale UV matrix (37 deg) to break up distant texture tiling
+const mat2 MACRO_ROT = mat2(0.7986, -0.6018, 0.6018, 0.7986);
+
+vec3 sampleLayerAlbedo(sampler2D tex, vec2 worldXZ, float worldY, float uvScale, float macroW, float cliffW) {
+	vec2 uvNear = worldXZ * uvScale;
+	vec3 col = texture2D(tex, uvNear).rgb;
+
+	if (cliffW > 0.01) {
+		vec2 uvCliff = vec2((worldXZ.x + worldXZ.y) * 0.7071, worldY) * uvScale;
+		col = mix(col, texture2D(tex, uvCliff).rgb, cliffW);
+	}
+
+	if (macroW > 0.01) {
+		vec2 uvMacro = (MACRO_ROT * worldXZ) * (uvScale * 0.23);
+		col = mix(col, texture2D(tex, uvMacro).rgb, macroW);
+	}
+	return col;
+}
+
+vec3 sampleLayerNormal(sampler2D tex, vec2 uv, vec3 terrainNormal) {
+	vec3 ns = texture2D(tex, uv).xyz * 2.0 - 1.0;
+	return normalize(vec3(ns.x + terrainNormal.x, abs(ns.z) * terrainNormal.y, ns.y + terrainNormal.z));
+}
 
 void main() {
-	vec2 terrainUV = vTerrainUv;
-	vec4 hmData = texture2D(uHeightmap, terrainUV);
-	float erosion = clamp(hmData.g * 2.0 - 1.0 + 0.5, 0.0, 1.0);
+	vec4 hmData = texture2D(uHeightmapAtlas, vAtlasUv);
+	vec4 nmData = texture2D(uNormalAtlas, vAtlasUv);
+
+	float erosion = clamp(hmData.g * 2.0 - 0.5, 0.0, 1.0);
 	float grassCoverage = hmData.b;
 	float trees = hmData.a * 2.0 - 1.0;
 
@@ -52,10 +75,16 @@ void main() {
 	float breakup = texture2D(uDetailNoise, fract(vWorldPos.xz / uTerrainSize + 0.5)).x;
 
 	float normalizedHeight = vWorldPos.y / uTerrainHeightScale;
-	vec3 terrainNormal = getTerrainNormal(terrainUV);
-	float slopeAmount = 1.0 - terrainNormal.y;
+	vec3 terrainNormal = normalize(nmData.xyz * 2.0 - 1.0);
+	float slopeAmount = nmData.a;
 
-	float cameraHorizDist = length(vWorldPos.xz - cameraPosition.xz);
+	vec3 camToFrag = vWorldPos - cameraPosition;
+	float cameraHorizDist = length(camToFrag.xz);
+
+	// Anti-tiling macro blend ramps smoothly with distance; micro-normals skip beyond 650m
+	float macroWeight = smoothstep(90.0, 520.0, cameraHorizDist) * 0.48;
+	float detailNormalActive = step(cameraHorizDist, 650.0);
+	float cliffWeight = smoothstep(0.24, 0.56, slopeAmount) * (1.0 - smoothstep(500.0, 950.0, cameraHorizDist));
 
 	// --- Generated layer blend, sample, and composite ---
 	%%LAYER_BODY%%
@@ -63,7 +92,6 @@ void main() {
 	// ---------------------------------------------------------------
 	// Lighting — Three.js Lambert pipeline with CSM cascade shadows
 	// ---------------------------------------------------------------
-	// Transform blended world-space normal to view space for Three.js lighting
 	vec3 normal = normalize(mat3(viewMatrix) * normalize(fn));
 
 	LambertMaterial material;
@@ -75,14 +103,23 @@ void main() {
 	#include <lights_fragment_begin>
 	#include <lights_fragment_end>
 
-	vec3 finalColor = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + fc * sunColor * 0.45;
+	// Subtle erosion crevice ambient occlusion adds gully depth and ridge definition
+	float creviceAO = mix(0.76, 1.12, erosion);
+	vec3 finalColor = reflectedLight.directDiffuse
+		+ reflectedLight.indirectDiffuse * creviceAO
+		+ fc * sunColor * (0.45 * creviceAO);
 
 	// ---------------------------------------------------------------
-	// Fog — exponential-squared, same formula as grass fragment shader
+	// Aerial perspective fog — exponential-squared with sun forward-inscattering.
+	// Uses true Euclidean view distance (length(vViewPosition)) instead of gl_FragCoord.z/w
+	// so fog remains accurate under the water mirror camera's oblique near clip plane.
 	// ---------------------------------------------------------------
-	float depth = gl_FragCoord.z / gl_FragCoord.w;
+	float depth = length(vViewPosition);
 	float fogFactor = 1.0 - exp(-fogDensity * fogDensity * depth * depth);
-	finalColor = mix(finalColor, fogColor, clamp(fogFactor, 0.0, 1.0));
+	vec3 viewDir = normalize(camToFrag);
+	float sunScatter = pow(max(dot(viewDir, normalize(sunDirection)), 0.0), 6.0);
+	vec3 aerialFogColor = fogColor + sunColor * sunScatter * 0.22;
+	finalColor = mix(finalColor, aerialFogColor, clamp(fogFactor, 0.0, 1.0));
 
 	gl_FragColor = vec4(finalColor, 1.0);
 

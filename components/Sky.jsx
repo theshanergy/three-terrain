@@ -8,15 +8,15 @@ import { computeFogDensity } from '../utils/uniforms'
 import skyVertexShader from '../shaders/sky.vert.glsl'
 import skyFragmentShader from '../shaders/sky.frag.glsl'
 
-const SKY_GEOMETRY_ARGS = [500, 8, 8]
+const SKY_GEOMETRY_ARGS = [500, 32, 16]
 
-// Custom Atmospheric Sky component with procedural clouds
-// Uses shared atmosphere config for consistency with water shader
-// Automatically follows camera position each frame
+// Atmospheric Sky with Mie-scattered wispy clouds and shared horizon fog.
+// Static environment colors sync in useEffect; useFrame only tracks camera position and time.
 const AtmosphericSky = () => {
 	const meshRef = useRef()
 	const materialRef = useRef()
 	const fogRef = useRef()
+	const ambientRef = useRef()
 
 	const sunDirection = useTerrainStore((state) => state.sunDirection)
 	const sunColor = useTerrainStore((state) => state.sunColor)
@@ -25,7 +25,6 @@ const AtmosphericSky = () => {
 	const viewRange = useTerrainStore((state) => state.viewRange)
 	const rootSize = useTerrainStore((state) => state.rootSize)
 
-	// Create stable uniforms object once - values updated in useFrame
 	const uniforms = useMemo(
 		() => ({
 			uTime: { value: 0 },
@@ -37,35 +36,31 @@ const AtmosphericSky = () => {
 		[]
 	)
 
-	// Stable ambient light color
-	const ambientColor = useMemo(() => new Color(), [])
-
-	// Update fog parameters when dependencies change
+	// Sync fog, ambient light, and sky color uniforms only when store values change
 	useEffect(() => {
-		if (!fogRef.current) return
-		fogRef.current.color.set(skyColorHorizon)
-		fogRef.current.density = computeFogDensity(viewRange, rootSize)
-	}, [skyColorHorizon, viewRange, rootSize])
-
-	useFrame((state) => {
-		const mesh = meshRef.current
-		if (!mesh) return
-
-		// Update sky position to match camera position
-		mesh.position.copy(state.camera.position)
-
-		// Update uniforms with current values
+		if (fogRef.current) {
+			fogRef.current.color.set(skyColorHorizon)
+			fogRef.current.density = computeFogDensity(viewRange, rootSize)
+		}
+		if (ambientRef.current) {
+			ambientRef.current.color.set(skyColorZenith)
+		}
 		if (materialRef.current) {
 			const u = materialRef.current.uniforms
-			u.uTime.value = state.clock.elapsedTime
 			u.uSunDirection.value.copy(sunDirection)
 			u.uSunColor.value.set(sunColor)
 			u.uSkyColor.value.set(skyColorZenith)
 			u.uSkyHorizonColor.value.set(skyColorHorizon)
 		}
+	}, [sunDirection, sunColor, skyColorZenith, skyColorHorizon, viewRange, rootSize])
 
-		// Update ambient light color
-		ambientColor.set(skyColorZenith)
+	useFrame((state) => {
+		if (meshRef.current) {
+			meshRef.current.position.copy(state.camera.position)
+		}
+		if (materialRef.current) {
+			materialRef.current.uniforms.uTime.value = state.clock.elapsedTime
+		}
 	})
 
 	return (
@@ -74,11 +69,18 @@ const AtmosphericSky = () => {
 
 			<Environment files='assets/images/envmap/rustig_koppie_puresky_1k.hdr' environmentIntensity={0.3} />
 
-			<ambientLight ref={(light) => light && (light.color = ambientColor)} intensity={2.0} />
+			<ambientLight ref={ambientRef} color={skyColorZenith} intensity={2.0} />
 
 			<mesh ref={meshRef} frustumCulled={false}>
 				<sphereGeometry args={SKY_GEOMETRY_ARGS} />
-				<shaderMaterial ref={materialRef} uniforms={uniforms} vertexShader={skyVertexShader} fragmentShader={skyFragmentShader} side={BackSide} depthWrite={false} />
+				<shaderMaterial
+					ref={materialRef}
+					uniforms={uniforms}
+					vertexShader={skyVertexShader}
+					fragmentShader={skyFragmentShader}
+					side={BackSide}
+					depthWrite={false}
+				/>
 			</mesh>
 		</>
 	)

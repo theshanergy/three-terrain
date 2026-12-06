@@ -1,4 +1,4 @@
-import { useControls, folder } from 'leva'
+import { useControls, folder, button } from 'leva'
 import useTerrainStore from '../store/terrainStore'
 import { normalizeDirection } from '../utils/math'
 
@@ -9,7 +9,6 @@ const CONTROLS_CONFIG = {
 		continents: { key: 'continentFrequency', min: 0.1, max: 1.5, step: 0.01 },
 		moisture: { key: 'moistureFrequency', min: 0.05, max: 1.0, step: 0.01 },
 	},
-	// Matches terrain.js: Environment (sunDirection, sunColor, skyColor*)
 	Environment: {
 		Sun: {
 			type: 'folder',
@@ -28,7 +27,6 @@ const CONTROLS_CONFIG = {
 			},
 		},
 	},
-	// Matches terrain.js: Base height noise + Erosion
 	Heightmap: {
 		'Base Height': {
 			type: 'folder',
@@ -99,13 +97,19 @@ const CONTROLS_CONFIG = {
 			},
 		},
 	},
-	// Matches terrain.js: Terrain scale + material thresholds
 	Rendering: {
 		terrainSize: { key: 'terrainSize', min: 1024, max: 8192, step: 256 },
 		heightScale: { key: 'terrainHeightScale', min: 100, max: 8192, step: 50 },
 		waterHeight: { key: 'waterHeight', min: 0.0, max: 0.6, step: 0.005 },
+		'LOD & View': {
+			type: 'folder',
+			collapsed: true,
+			controls: {
+				viewRange: { key: 'viewRange', min: 2, max: 7, step: 1 },
+				lodSplitFactor: { key: 'lodSplitFactor', min: 1.5, max: 4.0, step: 0.1 },
+			},
+		},
 	},
-	// Matches terrain.js: Global vegetation controls + grass props from terrainLayers
 	Vegetation: {
 		Grass: {
 			type: 'folder',
@@ -124,7 +128,6 @@ const CONTROLS_CONFIG = {
 			},
 		},
 	},
-	// Matches terrain.js: Water params
 	Water: {
 		color: { type: 'color', key: 'waterColor' },
 		depth: {
@@ -195,13 +198,11 @@ const buildControls = (config, initialState, setValue) => {
 	return controls
 }
 
-// Slider bounds for blend condition inputs
 const blendInputRange = (inputName) => {
 	if (inputName === 'cameraDistance') return { min: 0, max: 500, step: 1 }
 	return { min: 0, max: 1, step: 0.01 }
 }
 
-// Update a single property on a named layer
 const updateLayer = (layerName, key, value) => {
 	const state = useTerrainStore.getState()
 	const layers = state.terrainLayers
@@ -212,7 +213,6 @@ const updateLayer = (layerName, key, value) => {
 	state.setValue('terrainLayers', updated)
 }
 
-// Update a blend condition field within a named layer
 const updateLayerBlend = (layerName, condIdx, key, value) => {
 	const state = useTerrainStore.getState()
 	const layers = state.terrainLayers
@@ -237,9 +237,6 @@ const updateLayerBlend = (layerName, condIdx, key, value) => {
 	state.setValue('terrainLayers', updated)
 }
 
-// Build a dynamic Leva schema reflecting the active preset's terrainLayers.
-// Leva requires globally unique keys across the entire store even in nested folders,
-// so every leaf key is prefixed with the layer name. `label` keeps the display clean.
 const buildLayerControls = (layers) => {
 	const schema = {}
 	for (const layer of layers) {
@@ -304,7 +301,22 @@ const GUI = () => {
 	const initialState = useTerrainStore.getState()
 	const { setValue } = initialState
 
-	useControls('World', buildControls(CONTROLS_CONFIG.World, initialState, setValue), { collapsed: false })
+	const [, setWorld] = useControls(
+		'World',
+		() => ({
+			...buildControls(CONTROLS_CONFIG.World, initialState, setValue),
+			'Randomize Seed': button(() => {
+				const nextSeed = Math.floor(Math.random() * 9999)
+				useTerrainStore.getState().setValue('worldSeed', nextSeed)
+				setWorld({ seed: nextSeed })
+			}),
+			'Find Scenic Vista': button(() => {
+				useTerrainStore.getState().requestCameraTeleport('scenic')
+			}),
+		}),
+		{ collapsed: false }
+	)
+
 	useControls('Environment', buildControls(CONTROLS_CONFIG.Environment, initialState, setValue), { collapsed: true })
 	useControls('Heightmap', buildControls(CONTROLS_CONFIG.Heightmap, initialState, setValue), { collapsed: true })
 	useControls('Rendering', buildControls(CONTROLS_CONFIG.Rendering, initialState, setValue), { collapsed: true })
