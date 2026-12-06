@@ -1,5 +1,6 @@
 import { useControls, folder, button } from 'leva'
 import useTerrainStore from '../store/terrainStore'
+import { ATMOSPHERE_MOODS } from '../config/terrain'
 import { normalizeDirection } from '../utils/math'
 
 const CONTROLS_CONFIG = {
@@ -317,7 +318,34 @@ const GUI = () => {
 		{ collapsed: false }
 	)
 
-	useControls('Environment', buildControls(CONTROLS_CONFIG.Environment, initialState, setValue), { collapsed: true })
+	const [, setEnvironment] = useControls(
+		'Environment',
+		() => ({
+			Mood: {
+				value: 'Golden Hour',
+				options: Object.keys(ATMOSPHERE_MOODS),
+				onChange: (moodName) => {
+					const mood = ATMOSPHERE_MOODS[moodName]
+					if (!mood) return
+					const st = useTerrainStore.getState()
+					const dir = normalizeDirection(mood.sunDirection)
+					st.setValue('sunDirection', dir)
+					st.setValue('sunColor', mood.sunColor)
+					st.setValue('skyColorZenith', mood.skyColorZenith)
+					st.setValue('skyColorHorizon', mood.skyColorHorizon)
+					st.setValue('waterColor', mood.waterColor)
+					setEnvironment({
+						direction: { x: dir.x, y: dir.y, z: dir.z },
+						color: mood.sunColor,
+						zenith: mood.skyColorZenith,
+						horizon: mood.skyColorHorizon,
+					})
+				},
+			},
+			...buildControls(CONTROLS_CONFIG.Environment, initialState, setValue),
+		}),
+		{ collapsed: false }
+	)
 	useControls('Heightmap', buildControls(CONTROLS_CONFIG.Heightmap, initialState, setValue), { collapsed: true })
 	useControls('Rendering', buildControls(CONTROLS_CONFIG.Rendering, initialState, setValue), { collapsed: true })
 	useControls('Terrain Layers', () => buildLayerControls(useTerrainStore.getState().terrainLayers), [])

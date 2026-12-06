@@ -1,8 +1,7 @@
 // Chunked dual-LOD instanced grass blade vertex shader.
 // Samples the unified Root Heightmap & Normal Atlases directly so every blade
 // sits flush on the terrain surface, driven live by the grass layer's blend uniforms.
-// Uses single-sided geometry with DoubleSide + gl_FrontFacing (50% fewer vertices),
-// plus CPU cell-level frustum and biome culling.
+// Features natural meadow root-to-golden-tip variation, macro mottling, and rolling wind gusts.
 
 #include <shadowmap_pars_vertex>
 
@@ -38,6 +37,8 @@ varying vec3 vWorldNormal;
 varying vec3 vViewPosition;
 varying vec3 vWorldPos;
 varying vec2 vUv;
+varying float vHeightPct;
+varying float vWindGust;
 
 vec2 rotate2D(float x, float y, vec2 r) {
 	return vec2(x * r.x - y * r.y, x * r.y + y * r.x);
@@ -81,10 +82,12 @@ void main() {
 	// Detail noise breakup (same world tiling UV as terrain fragment shader)
 	vec2 detailUV = fract(bladePos / uTerrainSize + vec2(0.5));
 	float breakup = texture2D(uDetailNoise, detailUV).x;
+	vec2 macroUV = fract(bladePos / (uTerrainSize * 0.28) + vec2(0.37));
+	float macroVar = texture2D(uDetailNoise, macroUV).x;
 
 	// Circular distance falloff near patch edge for seamless horizon transition
 	float patchDist = length(bladePos - drawPos);
-	float edgeFade = 1.0 - smoothstep(PATCH_RADIUS * 0.72, PATCH_RADIUS * 0.98, patchDist);
+	float edgeFade = 1.0 - smoothstep(PATCH_RADIUS * 0.68, PATCH_RADIUS * 0.98, patchDist);
 
 	// Placement mirrors the configured grass terrain layer (live uniforms)
 	float transitionNoise = breakup * 0.015 - 0.0075;
@@ -101,6 +104,8 @@ void main() {
 		vViewPosition = vec3(0.0);
 		vWorldPos = vec3(bladePos.x, altitude, bladePos.y);
 		vUv = vec2(0.0);
+		vHeightPct = 0.0;
+		vWindGust = 0.0;
 		return;
 	}
 
@@ -108,9 +113,10 @@ void main() {
 	float hpct = di / BLADE_SEGS;
 	float bedge = mod(vindex, 2.0);
 
-	// Tapered single-sided blade vertex
+	// Graceful tapered single-sided blade vertex
+	float taper = pow(1.0 - hpct, 0.68);
 	vec3 vpos = vec3(
-		shape.x * (bedge - 0.5) * (1.0 - hpct * hpct * hpct),
+		shape.x * (bedge - 0.5) * taper,
 		shape.y * hpct,
 		0.0
 	);
@@ -120,8 +126,8 @@ void main() {
 	vec2 yawCS = vec2(cos(yaw), sin(yaw));
 	vec3 normal = vec3(0.0, 0.0, 1.0);
 
-	// Natural blade curve + per-blade flutter sway
-	float curve = shape.w * 2.0 + 0.125 * sin(time * 4.0 + yaw * 0.2 * shape.y + bladePos.x * 0.4 + bladePos.y * 0.4);
+	// Natural blade curve + gentle per-blade flutter sway
+	float curve = shape.w * 2.1 + 0.11 * sin(time * 3.4 + yaw * 0.35 + bladePos.x * 0.45 + bladePos.y * 0.38);
 	float rot = shape.z + curve * hpct;
 	vec2 bendCS = vec2(cos(rot), sin(rot));
 	vec2 bent = rotate2D(vpos.z, vpos.y, bendCS);
@@ -135,15 +141,15 @@ void main() {
 	vpos.xz = rotate2D(vpos.x, vpos.z, yawCS);
 	normal.xz = rotate2D(normal.x, normal.z, yawCS);
 
-	// Rolling wind gusts driven by world-space tiling detail noise
+	// Rolling golden-meadow wind waves driven by world-space tiling detail noise
 	vec2 windUV = vec2(
-		bladePos.x / 350.0 - time * 0.08,
-		bladePos.y / 350.0 - time * 0.16
+		bladePos.x / 320.0 - time * 0.065,
+		bladePos.y / 320.0 - time * 0.11
 	);
-	float wind = texture2D(uDetailNoise, fract(windUV)).r;
-	wind = clamp((wind - 0.25) / 0.75, 0.0, 1.0);
-	wind = -(wind * wind * windIntensity * hpct);
-	vec2 windCS = vec2(cos(wind), sin(wind));
+	float windRaw = texture2D(uDetailNoise, fract(windUV)).r;
+	float windGust = clamp((windRaw - 0.22) / 0.78, 0.0, 1.0);
+	float windAngle = -(windGust * windGust * windIntensity * 0.72 * hpct);
+	vec2 windCS = vec2(cos(windAngle), sin(windAngle));
 	bent = rotate2D(vpos.z, vpos.y, windCS);
 	vpos.z = bent.x;
 	vpos.y = bent.y;
@@ -151,25 +157,33 @@ void main() {
 	normal.z = bentN.x;
 	normal.y = bentN.y;
 
-	vpos *= degenerate;
+	// Scale blade smoothly at biome borders
+	vpos *= smoothstep(0.01, 0.35, degenerate);
 
-	// Per-blade color variation + base AO darkening
-	vec3 color = min(vec3(grassColor.r * 1.25, grassColor.g * 1.25, grassColor.b * 0.95), 1.0);
-	float heightLight = 1.0 - hpct;
-	float base = max(1.0 - heightLight * heightLight * 0.5, 0.0);
+	// Natural alpine-meadow color harmony (linear space):
+	// Deep mossy root AO → warm olive-sage mid-blade → sun-kissed golden-wheat tips
+	float bladeHash = fract(sin(dot(floor(bladePos * 4.0), vec2(12.9898, 78.233))) * 43758.5453);
+	vec3 rootCol = grassColor * vec3(0.36, 0.44, 0.32);
+	vec3 midCol = grassColor * mix(vec3(0.84, 0.94, 0.76), vec3(1.12, 1.05, 0.74), macroVar * 0.65 + bladeHash * 0.35);
+	vec3 tipCol = grassColor * mix(vec3(1.22, 1.18, 0.76), vec3(1.56, 1.32, 0.68), smoothstep(0.32, 0.88, macroVar * 0.6 + bladeHash * 0.4));
 
-	vGrassColor = vec3(
-		base * 0.75 + cos(bladePos.x * 1.7) * 0.08,
-		base * 0.95 + sin(bladePos.y * 2.3) * 0.05,
-		base * 0.95 + sin(bladePos.x * 1.9) * 0.05
-	) * color;
+	vec3 bladeCol = mix(rootCol, midCol, smoothstep(0.0, 0.48, hpct));
+	bladeCol = mix(bladeCol, tipCol, smoothstep(0.46, 1.0, hpct));
 
-	vWorldNormal = normalize(normal + surfNormal * 0.65);
+	// Subtle cool mossy shadow grounding beneath pine stands (matches terrain forestFloor)
+	float forestUnderstory = smoothstep(0.05, 0.72, hdata.a * 2.0 - 1.0);
+	bladeCol = mix(bladeCol, bladeCol * vec3(0.74, 0.84, 0.72), forestUnderstory * 0.45);
+
+	vGrassColor = bladeCol;
+	// Blend strongly toward terrain normal at base so meadow reads as cohesive illuminated surface
+	vWorldNormal = normalize(mix(surfNormal, normalize(normal + surfNormal * 0.85), 0.35 + 0.45 * hpct));
 	vUv = vec2(bedge, di * 2.0);
+	vHeightPct = hpct;
+	vWindGust = windGust;
 
 	vpos.x += bladePos.x;
 	vpos.z += bladePos.y;
-	vpos.y += altitude;
+	vpos.y += altitude - 0.04;
 
 	vec4 worldPosition = modelMatrix * vec4(vpos, 1.0);
 	vec4 mvPosition = viewMatrix * worldPosition;

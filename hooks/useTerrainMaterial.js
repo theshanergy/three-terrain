@@ -1,5 +1,5 @@
 import { useMemo, useEffect, useLayoutEffect } from 'react'
-import { ShaderMaterial, TextureLoader, RepeatWrapping, Vector3 } from 'three'
+import { ShaderMaterial, TextureLoader, RepeatWrapping, SRGBColorSpace, Vector3 } from 'three'
 import { useShallow } from 'zustand/react/shallow'
 
 import useTerrainStore from '../store/terrainStore'
@@ -7,6 +7,7 @@ import useCSMMaterial from './useCSMMaterial'
 import { setColorHex, computeFogDensity, assignLightUniforms } from '../utils/uniforms'
 import { hexToFloat3 } from '../utils/math'
 
+import atmosphereGlsl from '../shaders/atmosphere.glsl?raw'
 import terrainVert from '../shaders/terrain/terrain.vert.glsl?raw'
 import terrainFrag from '../shaders/terrain/terrain.frag.glsl?raw'
 
@@ -23,14 +24,16 @@ const INPUT_VARS = {
 const _textureLoader = new TextureLoader()
 const _textureCache = new Map()
 
-function getCachedTexture(path) {
+function getCachedTexture(path, isSRGB = false) {
 	if (!path) return null
-	let tex = _textureCache.get(path)
+	const cacheKey = `${path}|${isSRGB ? 'srgb' : 'lin'}`
+	let tex = _textureCache.get(cacheKey)
 	if (!tex) {
 		tex = _textureLoader.load(path)
 		tex.wrapS = tex.wrapT = RepeatWrapping
 		tex.anisotropy = 8
-		_textureCache.set(path, tex)
+		if (isSRGB) tex.colorSpace = SRGBColorSpace
+		_textureCache.set(cacheKey, tex)
 	}
 	return tex
 }
@@ -134,9 +137,11 @@ const selectParams = (state) => ({
 	terrainLayers: state.terrainLayers,
 	terrainSize: state.terrainSize,
 	terrainHeightScale: state.terrainHeightScale,
+	waterHeight: state.waterHeight,
 	tileResolution: state.tileResolution,
 	sunDirection: state.sunDirection,
 	sunColor: state.sunColor,
+	skyColorZenith: state.skyColorZenith,
 	skyColorHorizon: state.skyColorHorizon,
 	viewRange: state.viewRange,
 	rootSize: state.rootSize,
@@ -158,14 +163,17 @@ const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTextur
 		const { uniformDecls, body } = generateShader(layers)
 		const fragSrc = terrainFrag
 			.replace('%%LAYER_UNIFORMS%%', uniformDecls)
+			.replace('%%ATMOSPHERE%%', atmosphereGlsl)
 			.replace('%%LAYER_BODY%%', body)
 
 		const state = useTerrainStore.getState()
 		const uniforms = {
 			sunColor: { value: hexToFloat3(state.sunColor) },
 			sunDirection: { value: state.sunDirection.clone() },
+			skyColor: { value: hexToFloat3(state.skyColorZenith) },
 			fogColor: { value: hexToFloat3(state.skyColorHorizon) },
 			fogDensity: { value: computeFogDensity(state.viewRange, state.rootSize) },
+			uWaterLevel: { value: state.waterHeight * state.terrainHeightScale },
 			uHeightmapAtlas: { value: heightAtlasTexture },
 			uNormalAtlas: { value: normalAtlasTexture },
 			uDetailNoise: { value: detailTexture },
@@ -181,8 +189,8 @@ const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTextur
 			const hasTint = layer.tint !== undefined
 			if (!hasAlbedo && !hasTint) return
 
-			if (hasAlbedo) uniforms[`${prefix}Albedo`] = { value: getCachedTexture(layer.textures.albedo) }
-			if (hasNormal) uniforms[`${prefix}Normal`] = { value: getCachedTexture(layer.textures.normal) }
+			if (hasAlbedo) uniforms[`${prefix}Albedo`] = { value: getCachedTexture(layer.textures.albedo, true) }
+			if (hasNormal) uniforms[`${prefix}Normal`] = { value: getCachedTexture(layer.textures.normal, false) }
 			uniforms[`${prefix}UVScale`] = { value: layer.uvScale ?? 0.02 }
 			uniforms[`${prefix}Opacity`] = { value: layer.opacity ?? 1.0 }
 			if (hasTint) uniforms[`${prefix}Tint`] = { value: hexToFloat3(layer.tint) }
@@ -214,9 +222,11 @@ const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTextur
 		u.uDetailNoise.value = detailTexture
 		u.uTerrainSize.value = params.terrainSize
 		u.uTerrainHeightScale.value = params.terrainHeightScale
+		u.uWaterLevel.value = params.waterHeight * params.terrainHeightScale
 		u.uSegments.value = params.tileResolution
 		u.sunDirection.value.copy(params.sunDirection)
 		setColorHex(u.sunColor, params.sunColor)
+		setColorHex(u.skyColor, params.skyColorZenith)
 		setColorHex(u.fogColor, params.skyColorHorizon)
 		u.fogDensity.value = computeFogDensity(params.viewRange, params.rootSize)
 
@@ -225,8 +235,8 @@ const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTextur
 			if (u[`${prefix}UVScale`]) u[`${prefix}UVScale`].value = layer.uvScale ?? 0.02
 			if (u[`${prefix}Opacity`]) u[`${prefix}Opacity`].value = layer.opacity ?? 1.0
 			if (u[`${prefix}Tint`] && layer.tint !== undefined) setColorHex(u[`${prefix}Tint`], layer.tint)
-			if (u[`${prefix}Albedo`] && layer.textures?.albedo) u[`${prefix}Albedo`].value = getCachedTexture(layer.textures.albedo)
-			if (u[`${prefix}Normal`] && layer.textures?.normal) u[`${prefix}Normal`].value = getCachedTexture(layer.textures.normal)
+			if (u[`${prefix}Albedo`] && layer.textures?.albedo) u[`${prefix}Albedo`].value = getCachedTexture(layer.textures.albedo, true)
+			if (u[`${prefix}Normal`] && layer.textures?.normal) u[`${prefix}Normal`].value = getCachedTexture(layer.textures.normal, false)
 
 			;(layer.blend || []).forEach((cond, cIdx) => {
 				const condUniform = u[`${prefix}C${cIdx}`]

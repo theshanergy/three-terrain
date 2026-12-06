@@ -1,12 +1,26 @@
-import { useMemo } from 'react'
-import { Matrix4 } from 'three'
+import { useMemo, useEffect } from 'react'
+import { Matrix4, Color, Vector3 } from 'three'
 import { useGLTF } from '@react-three/drei'
+import { useShallow } from 'zustand/react/shallow'
 
 import useTerrainStore from '../store/terrainStore'
 import { getModelVegetation } from '../utils/terrain/layerUtils'
+import { computeFogDensity } from '../utils/uniforms'
 import impostorAtlas from '../config/treeImpostorAtlas.json'
+import atmosphereGlsl from '../shaders/atmosphere.glsl?raw'
 
 const selectTerrainLayers = (state) => state.terrainLayers
+
+// Shared live uniforms for 3D tree aerial perspective so near 3D trees and distant
+// impostors dissolve identically into golden valley mist & Rayleigh distance haze.
+const _treeAerialUniforms = {
+	uAerialSunDir: { value: new Vector3(0.78, 0.27, 0.56).normalize() },
+	uAerialSunColor: { value: new Color('#ffd9a0') },
+	uAerialSkyColor: { value: new Color('#2c62a6') },
+	uAerialHorizonColor: { value: new Color('#d9c5b0') },
+	uAerialFogDensity: { value: 0.0001 },
+	uAerialWaterLevel: { value: 1474.56 },
+}
 
 // Offroadearth foliage tuning:
 // - Grazing-angle Fresnel F90 taming prevents dense pine crowns from glowing pale at rims.
@@ -16,20 +30,77 @@ const FOLIAGE_SPECULAR_F90 = 0.1
 const FOLIAGE_NEAR_ALPHA_TEST = 0.42
 const FOLIAGE_DISTANT_ALPHA_TEST = 0.24
 
-function tameTreeFoliageSpecular(material) {
+function enhanceTreeMaterial(material, isFoliage) {
 	const prevCompile = material.onBeforeCompile
 	material.onBeforeCompile = function (shader, renderer) {
 		prevCompile?.call(this, shader, renderer)
-		if (shader.fragmentShader.includes('// tree-foliage-specular')) return
-		shader.fragmentShader = shader.fragmentShader.replace(
-			'#include <lights_physical_fragment>',
-			`#include <lights_physical_fragment>
+		if (shader.fragmentShader.includes('// tree-aerial-perspective')) return
+
+		Object.assign(shader.uniforms, _treeAerialUniforms)
+
+		// Pass world position from vertex shader (works for InstancedMesh & static Mesh)
+		shader.vertexShader = shader.vertexShader
+			.replace(
+				'#include <common>',
+				`#include <common>
+varying vec3 vTreeWorldPos;`
+			)
+			.replace(
+				'#include <project_vertex>',
+				`vec4 treeWp = vec4( transformed, 1.0 );
+#ifdef USE_INSTANCING
+	treeWp = instanceMatrix * treeWp;
+#endif
+treeWp = modelMatrix * treeWp;
+vTreeWorldPos = treeWp.xyz;
+#include <project_vertex>`
+			)
+
+		if (isFoliage) {
+			shader.fragmentShader = shader.fragmentShader.replace(
+				'#include <lights_physical_fragment>',
+				`#include <lights_physical_fragment>
 // tree-foliage-specular
 material.specularF90 = ${FOLIAGE_SPECULAR_F90.toFixed(2)};`
-		)
+			)
+		}
+
+		// Replace built-in uniform fogExp2 with unified height-aware Mie aerial perspective
+		shader.fragmentShader = shader.fragmentShader
+			.replace(
+				'#include <common>',
+				`#include <common>
+varying vec3 vTreeWorldPos;
+uniform vec3 uAerialSunDir;
+uniform vec3 uAerialSunColor;
+uniform vec3 uAerialSkyColor;
+uniform vec3 uAerialHorizonColor;
+uniform float uAerialFogDensity;
+uniform float uAerialWaterLevel;
+${atmosphereGlsl}`
+			)
+			.replace(
+				'#include <fog_fragment>',
+				`// tree-aerial-perspective
+{
+	float treeDist = length(vTreeWorldPos - cameraPosition);
+	gl_FragColor.rgb = ApplyAerialPerspective(
+		gl_FragColor.rgb,
+		vTreeWorldPos,
+		cameraPosition,
+		treeDist,
+		uAerialWaterLevel,
+		uAerialFogDensity,
+		uAerialSkyColor,
+		uAerialHorizonColor,
+		normalize(uAerialSunDir),
+		uAerialSunColor
+	);
+}`
+			)
 	}
 	const prevKey = material.customProgramCacheKey?.bind(material)
-	material.customProgramCacheKey = () => `${prevKey ? prevKey() : ''}|treefoliagef90`
+	material.customProgramCacheKey = () => `${prevKey ? prevKey() : ''}|treeaerial:${isFoliage ? 1 : 0}`
 }
 
 /**
@@ -43,6 +114,28 @@ material.specularF90 = ${FOLIAGE_SPECULAR_F90.toFixed(2)};`
  */
 const useVegetation = () => {
 	const terrainLayers = useTerrainStore(selectTerrainLayers)
+	const env = useTerrainStore(
+		useShallow((s) => ({
+			sunDirection: s.sunDirection,
+			sunColor: s.sunColor,
+			skyColorZenith: s.skyColorZenith,
+			skyColorHorizon: s.skyColorHorizon,
+			viewRange: s.viewRange,
+			rootSize: s.rootSize,
+			waterHeight: s.waterHeight,
+			terrainHeightScale: s.terrainHeightScale,
+		}))
+	)
+
+	// Keep shared 3D tree aerial perspective uniforms live-synced with scene atmosphere
+	useEffect(() => {
+		_treeAerialUniforms.uAerialSunDir.value.copy(env.sunDirection)
+		_treeAerialUniforms.uAerialSunColor.value.set(env.sunColor)
+		_treeAerialUniforms.uAerialSkyColor.value.set(env.skyColorZenith)
+		_treeAerialUniforms.uAerialHorizonColor.value.set(env.skyColorHorizon)
+		_treeAerialUniforms.uAerialFogDensity.value = computeFogDensity(env.viewRange, env.rootSize)
+		_treeAerialUniforms.uAerialWaterLevel.value = env.waterHeight * env.terrainHeightScale
+	}, [env])
 
 	const vegConfigKey = useMemo(() => {
 		const types = getModelVegetation(terrainLayers)
@@ -73,6 +166,7 @@ const useVegetation = () => {
 
 		const cutoutClonesNear = new Map()
 		const cutoutClonesDistant = new Map()
+		const barkClones = new Map()
 
 		return vegetationTypes.map((type) => {
 			const lods = {}
@@ -115,8 +209,16 @@ const useVegetation = () => {
 							clone.transparent = false
 							clone.depthWrite = true
 							clone.alphaTest = alphaCutoff
-							tameTreeFoliageSpecular(clone)
+							enhanceTreeMaterial(clone, true)
 							cloneCache.set(mat, clone)
+						}
+						mat = clone
+					} else {
+						let clone = barkClones.get(mat)
+						if (!clone) {
+							clone = mat.clone()
+							enhanceTreeMaterial(clone, false)
+							barkClones.set(mat, clone)
 						}
 						mat = clone
 					}

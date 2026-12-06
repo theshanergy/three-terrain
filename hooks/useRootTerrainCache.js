@@ -553,12 +553,29 @@ const useRootTerrainCache = (activeRoots) => {
 
 	const sampleHeight = useCallback((worldX, worldZ) => sampleChannel(worldX, worldZ, 0), [sampleChannel])
 
-	// Scan loaded roots on CPU (< 0.5ms) to find a lush, open coastal/foothill overlook
-	// and aim the camera downhill toward open water/valley so it never faces a mountain wall.
-	const findScenicSpot = useCallback(() => {
-		const { waterHeight, terrainHeightScale: hScale } = useTerrainStore.getState()
-		let bestScore = -Infinity
-		let bestSpot = null
+	const scenicCycleIndexRef = useRef(0)
+
+	// Cinematographer vista finder: scans loaded roots on CPU (< 1ms) to discover
+	// dramatic layered overlooks (lush forested ridge foreground → coastal bay/valley
+	// midground → snow-streaked alpine peaks on the horizon, cross-lit by the sun).
+	// Strictly validates loaded terrain along sightlines so unloaded roots are never
+	// mistaken for water, and verifies local clearance so the lens never faces a cliff.
+	const findScenicSpot = useCallback((cycle = true) => {
+		const { waterHeight, terrainHeightScale: hScale, sunDirection } = useTerrainStore.getState()
+		const sunDirX = sunDirection?.x ?? 0.78
+		const sunDirZ = sunDirection?.z ?? 0.56
+		const sunLen = Math.hypot(sunDirX, sunDirZ) || 1
+		const sx = sunDirX / sunLen
+		const sz = sunDirZ / sunLen
+
+		const sampleLoadedChannel = (x, z, ch) => {
+			const e = getEntryForWorld(x, z)
+			if (!e) return null
+			return sampleRootPixels(e, x, z, ch)
+		}
+		const sampleLoadedHeight = (x, z) => sampleLoadedChannel(x, z, 0)
+
+		const candidates = []
 
 		for (const entry of cacheRef.current.values()) {
 			const blockWorld = entry.size / SUB_GRID_SIZE
@@ -567,53 +584,143 @@ const useRootTerrainCache = (activeRoots) => {
 					const idx = by * SUB_GRID_SIZE + bx
 					const minH = entry.minHeightGrid[idx]
 					const maxH = entry.maxHeightGrid[idx]
-					if (!Number.isFinite(minH) || maxH <= waterHeight + 0.015) continue
+					if (!Number.isFinite(minH) || maxH <= waterHeight + 0.016) continue
 
 					const wx = entry.origin[0] + (bx + 0.5) * blockWorld
 					const wz = entry.origin[1] + (by + 0.5) * blockWorld
 					const centerH = sampleRootPixels(entry, wx, wz, 0)
 
-					// Favor mid-elevation foothills & forest-coastal overlooks (not sheer alpine walls)
+					// Favor elevated forested coastal/foothill overlooks (not flat beaches or sheer alpine cliffs)
 					const elevAboveWater = centerH - waterHeight
-					if (elevAboveWater < 0.012 || elevAboveWater > 0.14) continue
+					if (elevAboveWater < 0.018 || elevAboveWater > 0.095) continue
+
+					// Reject steep cliff walls right under the camera position
+					const hE = sampleLoadedHeight(wx + 32, wz)
+					const hW = sampleLoadedHeight(wx - 32, wz)
+					const hN = sampleLoadedHeight(wx, wz + 32)
+					const hS = sampleLoadedHeight(wx, wz - 32)
+					if (hE === null || hW === null || hN === null || hS === null) continue
+					const localGrad = Math.hypot(hE - hW, hN - hS) * (hScale / 64)
+					if (localGrad > 0.34) continue
 
 					const relief = Math.min(maxH - minH, 0.12)
-					const hasCoast = minH < waterHeight && maxH > waterHeight + 0.02
+					const hasCoast = minH < waterHeight && maxH > waterHeight + 0.018
 					const hasForest = entry.treeGrid[idx] === 1
 					const hasGreen = entry.grassGrid[idx] === 1
 
-					const score =
-						(hasForest ? 2.2 : 0) +
-						(hasGreen ? 1.4 : 0) +
-						(hasCoast ? 1.6 : 0) +
-						relief * 10.0
+					// Require forested overlook for iconic foreground pine silhouettes
+					if (!hasForest) continue
 
-					if (score > bestScore) {
-						bestScore = score
-						const groundY = Math.max(centerH, waterHeight) * hScale
+					// Verify real local lushness (not just a single distant tree on the edge of the 256m block)
+					const localGrass = sampleRootPixels(entry, wx, wz, 2)
+					const localTree = sampleRootPixels(entry, wx, wz, 3)
 
-						// Sample 8 directions 450m out and face the most open (lowest-elevation) vista
-						let lowestDirH = Infinity
-						let bestYaw = 0
-						for (let a = 0; a < 8; a++) {
-							const angle = (a * Math.PI) / 4
-							const dx = -Math.sin(angle)
-							const dz = -Math.cos(angle)
-							const farH = sampleChannel(wx + dx * 450, wz + dz * 450, 0)
-							if (farH < lowestDirH) {
-								lowestDirH = farH
-								bestYaw = angle
-							}
+					const baseScore =
+						(hasGreen ? 1.8 : 0) +
+						(hasCoast ? 2.2 : 0) +
+						localGrass * 4.0 +
+						Math.max(0, localTree - 0.5) * 8.0 +
+						relief * 12.0
+
+					// Evaluate 16 viewing azimuths strictly across loaded terrain
+					let bestDirScore = -Infinity
+					let bestYaw = 0
+					let bestPitch = -0.105
+
+					const camNormH = centerH + 64 / hScale
+
+					for (let a = 0; a < 16; a++) {
+						const angle = (a * Math.PI * 2) / 16
+						const dx = -Math.sin(angle)
+						const dz = -Math.cos(angle)
+
+						// Near & mid sightline samples MUST be loaded and strictly below camera eye height
+						const near1 = sampleLoadedHeight(wx + dx * 100, wz + dz * 100)
+						const near2 = sampleLoadedHeight(wx + dx * 240, wz + dz * 240)
+						const mid1 = sampleLoadedHeight(wx + dx * 600, wz + dz * 600)
+						const mid2 = sampleLoadedHeight(wx + dx * 1250, wz + dz * 1250)
+						if (near1 === null || near2 === null || mid1 === null || mid2 === null) continue
+
+						// Reject any direction blocked by rising terrain in front of the camera
+						if (near1 > camNormH - 0.004 || near2 > camNormH - 0.002 || mid1 > camNormH + 0.012) continue
+
+						// Strongly reward actual foreground pine trees & lush meadow right in front of the lens!
+						const fgTree1 = sampleLoadedChannel(wx + dx * 120, wz + dz * 120, 3) ?? 0
+						const fgTree2 = sampleLoadedChannel(wx + dx * 250, wz + dz * 250, 3) ?? 0
+						const fgGrass = sampleLoadedChannel(wx + dx * 160, wz + dz * 160, 2) ?? 0
+						const fgForestScore =
+							Math.max(0, fgTree1 - 0.50) * 11.0 +
+							Math.max(0, fgTree2 - 0.50) * 9.0 +
+							fgGrass * 3.0
+
+						const far1 = sampleLoadedHeight(wx + dx * 2100, wz + dz * 2100)
+						const far2 = sampleLoadedHeight(wx + dx * 3200, wz + dz * 3200)
+						const far3 = sampleLoadedHeight(wx + dx * 4400, wz + dz * 4400)
+
+						const dropNear = Math.max(0, centerH - near2)
+						const midWater = (mid1 < waterHeight ? 1.0 : 0.0) + (mid2 < waterHeight ? 1.0 : 0.0)
+						const farSamples = [far1, far2, far3].filter((v) => v !== null)
+						const farPeakH = farSamples.length > 0 ? Math.max(...farSamples) : waterHeight
+						const peakProminence = Math.max(0, farPeakH - waterHeight - 0.055)
+
+						// Cross-light / golden-rim angle bonus (sweet spot: 25°–105° from sun)
+						const sunDot = dx * sx + dz * sz
+						const crossLight = 1.0 - Math.abs(sunDot - 0.35) * 0.85
+
+						const dirScore =
+							fgForestScore +
+							dropNear * 18.0 +
+							midWater * 5.8 +
+							peakProminence * 36.0 +
+							crossLight * 2.2
+
+						if (dirScore > bestDirScore) {
+							bestDirScore = dirScore
+							bestYaw = angle
+							bestPitch = peakProminence > 0.07 ? -0.085 : -0.11
 						}
-
-						bestSpot = { x: wx, y: groundY + 45, z: wz, yaw: bestYaw, pitch: -0.18 }
 					}
+
+					if (bestDirScore <= -100) continue
+					const totalScore = baseScore + bestDirScore
+					const groundY = Math.max(centerH, waterHeight) * hScale
+					candidates.push({
+						score: totalScore,
+						x: wx,
+						y: groundY + 64,
+						z: wz,
+						yaw: bestYaw,
+						pitch: bestPitch,
+					})
 				}
 			}
 		}
 
-		return bestSpot
-	}, [sampleChannel])
+		if (candidates.length === 0) return null
+		candidates.sort((a, b) => b.score - a.score)
+
+		// Deduplicate into spatially distinct overlooks (>= 700m apart)
+		const distinct = []
+		for (const c of candidates) {
+			let tooClose = false
+			for (const kept of distinct) {
+				const dx = c.x - kept.x
+				const dz = c.z - kept.z
+				if (dx * dx + dz * dz < 700 * 700) {
+					tooClose = true
+					break
+				}
+			}
+			if (!tooClose) {
+				distinct.push(c)
+				if (distinct.length >= 8) break
+			}
+		}
+
+		const pickIdx = cycle ? scenicCycleIndexRef.current % distinct.length : 0
+		scenicCycleIndexRef.current = (pickIdx + 1) % distinct.length
+		return distinct[pickIdx]
+	}, [getEntryForWorld])
 
 	const rootEntries = useMemo(() => new Map(cacheRef.current), [cacheVersion])
 

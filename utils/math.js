@@ -1,15 +1,18 @@
 // General-purpose math utilities.
-import { Vector3 } from 'three'
+import { Color, Vector3 } from 'three'
+
+const _tmpColor = new Color()
 
 export const normalizeDirection = (arr) => {
 	const len = Math.sqrt(arr[0] * arr[0] + arr[1] * arr[1] + arr[2] * arr[2])
 	return len > 0 ? new Vector3(arr[0] / len, arr[1] / len, arr[2] / len) : new Vector3(0, 1, 0)
 }
 
-// Convert a hex color string (e.g. '#ff8800') to a normalized [r, g, b] float array.
+// Convert a CSS sRGB hex color string (e.g. '#ff8800') to linear working-space [r, g, b] floats
+// so custom ShaderMaterials match Three.js PBR/ACES Filmic lighting and Color uniforms.
 export function hexToFloat3(hex) {
-	const n = parseInt(hex.slice(1), 16)
-	return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]
+	_tmpColor.set(hex)
+	return [_tmpColor.r, _tmpColor.g, _tmpColor.b]
 }
 
 // CPU mirror of GLSL smoothstep — used wherever blend conditions are evaluated on the CPU

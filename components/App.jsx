@@ -11,7 +11,7 @@ export default function App() {
 			<HUD />
 			<GUI />
 			<Leva
-				collapsed={false}
+				collapsed={true}
 				flat={false}
 				titleBar={{ title: 'Controls', position: { x: 0, y: 0 } }}
 				fill={false}
@@ -22,15 +22,15 @@ export default function App() {
 						controlWidth: '160px',
 					},
 					colors: {
-						elevation1: '#1c1917',
-						elevation2: '#292524',
-						elevation3: '#44403c',
-						accent1: '#22c55e',
-						accent2: '#4ade80',
-						accent3: '#86efac',
-						highlight1: '#fafaf9',
-						highlight2: '#e7e5e4',
-						highlight3: '#d6d3d1',
+						elevation1: 'rgba(18, 16, 15, 0.92)',
+						elevation2: 'rgba(28, 25, 22, 0.94)',
+						elevation3: 'rgba(50, 44, 39, 0.95)',
+						accent1: '#6e4718',
+						accent2: '#85571e',
+						accent3: '#a36c28',
+						highlight1: '#ffffff',
+						highlight2: '#efe9e0',
+						highlight3: '#cfc6ba',
 					},
 				}}
 			/>

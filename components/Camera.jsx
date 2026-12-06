@@ -66,18 +66,24 @@ const Camera = ({ speed = 150, sprintMultiplier = 2.5 }) => {
 		cameraRef.current?.layers.enable(NO_REFLECTION_LAYER)
 	}, [])
 
-	// Initial scenic spawn once core terrain around (0, 0) has streamed in
+	// Initial hero scenic spawn once core terrain around (0, 0) has streamed in
 	useEffect(() => {
 		if (!coreReady || hasInitialSpawned.current) return
 		const cam = cameraRef.current
 		const terrain = terrainRef.current
 		if (!cam || !terrain) return
 
-		const waterLevel = terrain.waterHeight * terrain.terrainHeightScale
-		const groundH = terrain.getHeight(cam.position.x, cam.position.z)
-		cam.position.y = Math.max(groundH, waterLevel) + INITIAL_SPAWN_ALTITUDE
+		const spot = terrain.findScenicSpot(false)
 		cam.rotation.order = 'YXZ'
-		cam.rotation.set(-0.22, 0.35, 0)
+		if (spot) {
+			cam.position.set(spot.x, spot.y, spot.z)
+			cam.rotation.set(spot.pitch ?? -0.11, spot.yaw ?? 0.35, 0)
+		} else {
+			const waterLevel = terrain.waterHeight * terrain.terrainHeightScale
+			const groundH = terrain.getHeight(cam.position.x, cam.position.z)
+			cam.position.y = Math.max(groundH, waterLevel) + INITIAL_SPAWN_ALTITUDE
+			cam.rotation.set(-0.18, 0.35, 0)
+		}
 		hasInitialSpawned.current = true
 	}, [coreReady, terrainRef])
 
@@ -170,15 +176,19 @@ const Camera = ({ speed = 150, sprintMultiplier = 2.5 }) => {
 			const req = store.cameraTeleport
 			store.clearCameraTeleport()
 			if (req === 'scenic') {
-				const spot = terrain.findScenicSpot()
+				const spot = terrain.findScenicSpot(true)
 				if (spot) {
 					camera.position.set(spot.x, spot.y, spot.z)
 					camera.rotation.order = 'YXZ'
-					camera.rotation.set(spot.pitch ?? -0.18, spot.yaw ?? camera.rotation.y, 0)
+					camera.rotation.set(spot.pitch ?? -0.11, spot.yaw ?? camera.rotation.y, 0)
 					velocity.current.set(0, 0, 0)
 				}
 			} else if (typeof req === 'object' && req.x !== undefined) {
 				camera.position.set(req.x, req.y, req.z)
+				if (req.pitch !== undefined || req.yaw !== undefined) {
+					camera.rotation.order = 'YXZ'
+					camera.rotation.set(req.pitch ?? camera.rotation.x, req.yaw ?? camera.rotation.y, 0)
+				}
 				velocity.current.set(0, 0, 0)
 			}
 		}
@@ -248,7 +258,7 @@ const Camera = ({ speed = 150, sprintMultiplier = 2.5 }) => {
 
 	return (
 		<>
-			<PerspectiveCamera ref={cameraRef} makeDefault position={[0, 1650, 0]} fov={60} near={0.5} far={50000} />
+			<PerspectiveCamera ref={cameraRef} makeDefault position={[0, 1650, 0]} fov={52} near={0.5} far={50000} />
 			<PointerLockControls ref={controlsRef} camera={cameraRef.current} selector='#canvas canvas' />
 		</>
 	)

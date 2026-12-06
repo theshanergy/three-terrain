@@ -1,7 +1,7 @@
 // Multi-angle baked tree impostor fragment shader.
 // Performs smooth 4-tap azimuth+elevation capture blending in premultiplied color
 // and coverage-weighted baked normals, lit via Three.js Lambert/CSM pipeline with
-// sun-inscattered aerial perspective fog matching Terrain and Sky.
+// golden-hour crown translucency and shared height-aware aerial perspective.
 
 #include <common>
 #include <packing>
@@ -20,13 +20,17 @@ uniform sampler2D uTreeAlbedo;
 uniform sampler2D uTreeNormal;
 uniform vec3 sunColor;
 uniform vec3 sunDirection;
+uniform vec3 skyColor;
 uniform vec3 fogColor;
 uniform float fogDensity;
+uniform float uWaterLevel;
 
 varying vec2 vUv;
 varying vec3 vWorldPos;
 varying vec4 vAtlasView;
 varying vec2 vYaw;
+
+%%ATMOSPHERE%%
 
 vec2 captureUv(vec2 view) {
 	float column = mod(view.x, COLUMNS);
@@ -69,7 +73,7 @@ void main() {
 	vec3 n = normalize(capturedN);
 	n.xz = mat2(vYaw.y, -vYaw.x, vYaw.x, vYaw.y) * n.xz;
 	// Modest upward bias prevents black speckles from aggregate downward-facing needle cards
-	n = normalize(vec3(n.x, max(n.y, 0.20), n.z));
+	n = normalize(vec3(n.x, max(n.y, 0.22), n.z));
 
 	vec3 normal = normalize(mat3(viewMatrix) * n);
 
@@ -82,15 +86,28 @@ void main() {
 	#include <lights_fragment_begin>
 	#include <lights_fragment_end>
 
-	vec3 finalColor = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + surfaceColor * sunColor * 0.28;
-
-	// True Euclidean view-space distance fog (safe in both main and oblique mirror passes)
-	float depth = length(vViewPosition);
-	float fogFactor = 1.0 - exp(-fogDensity * fogDensity * depth * depth);
 	vec3 viewDir = normalize(vWorldPos - cameraPosition);
-	float sunScatter = pow(max(dot(viewDir, normalize(sunDirection)), 0.0), 6.0);
-	vec3 aerialFogColor = fogColor + sunColor * sunScatter * 0.22;
-	finalColor = mix(finalColor, aerialFogColor, clamp(fogFactor, 0.0, 1.0));
+	vec3 sunDirN = normalize(sunDirection);
+	// Warm golden rim translucency when conifer needles are backlit by low sun
+	float backLight = pow(max(dot(viewDir, sunDirN), 0.0), 4.0);
+	vec3 crownScatter = surfaceColor * vec3(1.18, 1.08, 0.72) * sunColor * backLight * 0.42;
+
+	vec3 finalColor = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + crownScatter;
+
+	// Unified height-aware aerial perspective matching terrain, water, grass, and 3D trees
+	float depth = length(vViewPosition);
+	finalColor = ApplyAerialPerspective(
+		finalColor,
+		vWorldPos,
+		cameraPosition,
+		depth,
+		uWaterLevel,
+		fogDensity,
+		skyColor,
+		fogColor,
+		sunDirN,
+		sunColor
+	);
 
 	gl_FragColor = vec4(finalColor, 1.0);
 

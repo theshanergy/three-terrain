@@ -16,8 +16,10 @@ import { smoothstep } from '../math'
 const EMPTY_MATRICES = new Float32Array(0)
 const EMPTY_IMPOSTORS = { origins: new Float32Array(0), shapes: new Float32Array(0), count: 0 }
 
-// Sink trunk base slightly below sampled ground so sloped terrain never exposes root gaps.
-const ROOT_SINK = 0.12
+// Sink trunk base below sampled ground so sloped terrain and coarse-LOD distant ridge
+// silhouettes never expose floating roots.
+const ROOT_SINK = 0.55
+const IMPOSTOR_ROOT_SINK = 1.65
 
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v)
 const jitterScale = (random, amount) => {
@@ -153,7 +155,6 @@ function iterateTileVegetation(node, terrain, config, typeIndex, minTileSize, de
 
 				const normalizedHeight = sampleCh(vegX, vegZ, 0)
 				if (normalizedHeight <= waterHeight) continue
-				const vegY = normalizedHeight * terrainHeightScale - ROOT_SINK
 
 				let slopeAmount = 0
 				if (needsSlope) {
@@ -166,6 +167,7 @@ function iterateTileVegetation(node, terrain, config, typeIndex, minTileSize, de
 					const normalY = 1 / Math.sqrt(nx * nx + 1 + nz * nz)
 					slopeAmount = 1 - normalY
 				}
+				const vegY = normalizedHeight * terrainHeightScale - ROOT_SINK - slopeAmount * 2.5
 
 				const blendWeight = computeLayerBlendWeight(vegX, vegZ, layerBlend, sampleCh, slopeAmount)
 				if (blendWeight <= 0 || random() > blendWeight) continue
@@ -242,7 +244,7 @@ export const generateVegetationImpostorsForType = (
 			shapes = nextShapes
 		}
 		origins[oBase] = x
-		origins[oBase + 1] = y
+		origins[oBase + 1] = y - (IMPOSTOR_ROOT_SINK - ROOT_SINK)
 		origins[oBase + 2] = z
 
 		const sBase = count * 4

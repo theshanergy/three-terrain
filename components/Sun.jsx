@@ -32,15 +32,15 @@ const Sun = () => {
 			camera,
 			parent: scene,
 			cascades,
-			maxFar: 1500,
+			maxFar: performanceDegraded ? 1500 : 2200,
 			mode: 'practical',
 			shadowMapSize,
 			lightDirection: sunDirection.clone().negate().normalize(),
-			lightIntensity: Math.PI,
+			lightIntensity: 4.2,
 			lightNear: 0.1,
-			lightFar: 5000,
+			lightFar: 5500,
 			shadowBias: 0.000001,
-			lightMargin: 500,
+			lightMargin: 600,
 		})
 
 		// CSM constructor ignores data.fade and hardcodes false — enable explicitly

@@ -1,7 +1,7 @@
 import { Suspense, useEffect, lazy } from 'react'
 import { Canvas } from '@react-three/fiber'
 import { PerformanceMonitor } from '@react-three/drei'
-import { PCFSoftShadowMap } from 'three'
+import { ACESFilmicToneMapping, PCFSoftShadowMap } from 'three'
 
 import useTerrainStore from '../store/terrainStore'
 import { TerrainProvider, useTerrainContext } from '../context/TerrainContext'
@@ -50,6 +50,11 @@ const ThreeCanvas = () => {
 
 			<Canvas
 				onCreated={exposeState}
+				gl={{
+					antialias: true,
+					toneMapping: ACESFilmicToneMapping,
+					toneMappingExposure: 1.04,
+				}}
 				shadows={{ enabled: !performanceDegraded, type: PCFSoftShadowMap }}
 				dpr={performanceDegraded ? 1 : [1, 1.5]}
 				className='pointer-events-auto'

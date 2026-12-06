@@ -4,28 +4,18 @@ import useTerrainStore from '../store/terrainStore'
 export default function Loader() {
 	const sceneLoaded = useTerrainStore((state) => state.sceneLoaded)
 
+	if (sceneLoaded) return null
+
 	return (
-		<>
-			{!sceneLoaded && (
-				<div className='absolute top-0 left-0 w-full h-full flex items-center justify-center z-10'>
-					<div className='flex flex-col items-center'>
-						<div
-							className='w-[30px] h-[30px] relative animate-spin'
-							style={{ animation: 'rotate 1.5s infinite linear', transformStyle: 'preserve-3d' }}
-						>
-							<div className='absolute w-full h-full bg-green-500' style={{ transform: 'translateZ(15px)' }}></div>
-							<div className='absolute w-full h-full bg-green-500' style={{ transform: 'translateZ(-15px)' }}></div>
-							<div className='absolute w-full h-full bg-green-600' style={{ transform: 'translateX(-15px) rotateY(90deg)' }}></div>
-							<div className='absolute w-full h-full bg-green-700' style={{ transform: 'translateX(15px) rotateY(90deg)' }}></div>
-							<div className='absolute w-full h-full bg-green-400' style={{ transform: 'translateY(-15px) rotateX(90deg)' }}></div>
-							<div className='absolute w-full h-full bg-green-800' style={{ transform: 'translateY(15px) rotateX(90deg)' }}></div>
-						</div>
-						<div className='text-green-500 mt-4 text-center'>
-							<h3 className='text-lg font-semibold'>Loading Terrain</h3>
-						</div>
-					</div>
+		<div className='absolute inset-0 flex items-center justify-center z-20 bg-stone-950/92 backdrop-blur-sm'>
+			<div className='flex flex-col items-center gap-4'>
+				<div className='w-9 h-9 rounded-full border-2 border-amber-200/20 border-t-amber-300 animate-spin' />
+				<div className='text-center space-y-1'>
+					<h3 className='text-xs uppercase tracking-[0.25em] text-amber-100/90 font-medium'>
+						Loading Terrain
+					</h3>
 				</div>
-			)}
-		</>
+			</div>
+		</div>
 	)
 }

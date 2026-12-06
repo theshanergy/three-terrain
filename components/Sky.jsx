@@ -8,14 +8,15 @@ import { computeFogDensity } from '../utils/uniforms'
 import skyVertexShader from '../shaders/sky.vert.glsl'
 import skyFragmentShader from '../shaders/sky.frag.glsl'
 
-const SKY_GEOMETRY_ARGS = [500, 32, 16]
+const SKY_GEOMETRY_ARGS = [4000, 48, 24]
 
-// Atmospheric Sky with Mie-scattered wispy clouds and shared horizon fog.
-// Static environment colors sync in useEffect; useFrame only tracks camera position and time.
+// Atmospheric Sky with curved-shell cumulus & cirrus clouds, Mie solar scattering,
+// and balanced hemisphere sky/ground bounce lighting.
 const AtmosphericSky = () => {
 	const meshRef = useRef()
 	const materialRef = useRef()
 	const fogRef = useRef()
+	const hemiRef = useRef()
 	const ambientRef = useRef()
 
 	const sunDirection = useTerrainStore((state) => state.sunDirection)
@@ -36,11 +37,14 @@ const AtmosphericSky = () => {
 		[]
 	)
 
-	// Sync fog, ambient light, and sky color uniforms only when store values change
+	// Sync fog, hemisphere/ambient fill lights, and sky color uniforms when environment changes
 	useEffect(() => {
 		if (fogRef.current) {
 			fogRef.current.color.set(skyColorHorizon)
 			fogRef.current.density = computeFogDensity(viewRange, rootSize)
+		}
+		if (hemiRef.current) {
+			hemiRef.current.color.set(skyColorZenith).lerp(new Color(skyColorHorizon), 0.35)
 		}
 		if (ambientRef.current) {
 			ambientRef.current.color.set(skyColorZenith)
@@ -67,9 +71,11 @@ const AtmosphericSky = () => {
 		<>
 			<fogExp2 ref={fogRef} attach='fog' />
 
-			<Environment files='assets/images/envmap/rustig_koppie_puresky_1k.hdr' environmentIntensity={0.3} />
+			<Environment files='assets/images/envmap/rustig_koppie_puresky_1k.hdr' environmentIntensity={0.42} />
 
-			<ambientLight ref={ambientRef} color={skyColorZenith} intensity={2.0} />
+			{/* Cool luminous sky dome above + warm earthy ground bounce below (lifts shadows into readable blue-slate) */}
+			<hemisphereLight ref={hemiRef} color={skyColorZenith} groundColor='#78624b' intensity={1.65} />
+			<ambientLight ref={ambientRef} color={skyColorZenith} intensity={0.44} />
 
 			<mesh ref={meshRef} frustumCulled={false}>
 				<sphereGeometry args={SKY_GEOMETRY_ARGS} />

@@ -18,6 +18,7 @@ import useWaterMaterial from '../hooks/useWaterMaterial'
 import { SUB_GRID_SIZE } from '../hooks/useRootTerrainCache'
 import Vegetation from './Vegetation'
 import Grass from './Grass'
+import Wildlife from './Wildlife'
 
 // Initial instanced tile capacity — grows automatically if viewRange increases.
 const INITIAL_MAX_TILES = 1024
@@ -383,6 +384,7 @@ const Terrain = () => {
 			)}
 			<Vegetation leafTiles={readyLeafTiles} />
 			<Grass />
+			<Wildlife />
 		</group>
 	)
 }

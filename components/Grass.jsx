@@ -7,6 +7,7 @@ import {
 	ShaderMaterial,
 	TextureLoader,
 	RepeatWrapping,
+	SRGBColorSpace,
 	DoubleSide,
 	Vector2,
 	Vector3,
@@ -27,24 +28,25 @@ import { hexToFloat3 } from '../utils/math'
 import { createSeededRandom } from '../utils/seededRandom'
 import simplex from '../utils/simplex'
 
+import atmosphereGlsl from '../shaders/atmosphere.glsl?raw'
 import grassVert from '../shaders/grass/grass.vert.glsl?raw'
 import grassFrag from '../shaders/grass/grass.frag.glsl?raw'
 
 // Dual-LOD chunked grass constants (32m world-snapped cells)
 const CELL_SIZE = 32
-const PATCH_RADIUS = 155
-const NEAR_RADIUS = 72
+const PATCH_RADIUS = 165
+const NEAR_RADIUS = 76
 const MAX_NEAR_CELLS = 32
 const MAX_FAR_CELLS = 64
 
 const NEAR_SEGS = 4
 const FAR_SEGS = 2
-const BLADES_PER_CELL_NEAR = 4800 // ~4.7 blades/m² up close
-const BLADES_PER_CELL_FAR = 1800  // ~1.8 blades/m² at distance (wider blades keep full coverage)
+const BLADES_PER_CELL_NEAR = 5600 // ~5.5 blades/m² lush meadow up close
+const BLADES_PER_CELL_FAR = 2200  // ~2.1 blades/m² at distance (wider blades keep full coverage)
 
-const BLADE_WIDTH = 0.15
-const BLADE_HEIGHT_MIN = 2.25
-const BLADE_HEIGHT_MAX = 3.0
+const BLADE_WIDTH = 0.13
+const BLADE_HEIGHT_MIN = 0.75
+const BLADE_HEIGHT_MAX = 1.45
 
 // Scratch objects for zero-allocation per-frame cell culling
 const _projScreenMatrix = new Matrix4()
@@ -93,12 +95,12 @@ function buildGrassLodGeometry(segs, bladesPerCell, maxCells, widthScale, seedSa
 		baseOffsets[i * 4 + 2] = 0
 		baseOffsets[i * 4 + 3] = rand() * Math.PI * 2
 
-		let noise = Math.abs(simplex(lx * 0.06, lz * 0.06))
-		noise = noise * noise * noise * 4.5
-		baseShapes[i * 4 + 0] = (BLADE_WIDTH + rand() * BLADE_WIDTH * 0.5) * widthScale
-		baseShapes[i * 4 + 1] = BLADE_HEIGHT_MIN + Math.pow(rand(), 4.0) * (BLADE_HEIGHT_MAX - BLADE_HEIGHT_MIN) + noise
-		baseShapes[i * 4 + 2] = rand() * 0.3
-		baseShapes[i * 4 + 3] = 0.05 + rand() * 0.3
+		let noise = Math.abs(simplex(lx * 0.08, lz * 0.08))
+		noise = noise * noise * 0.85
+		baseShapes[i * 4 + 0] = (BLADE_WIDTH + rand() * BLADE_WIDTH * 0.45) * widthScale
+		baseShapes[i * 4 + 1] = BLADE_HEIGHT_MIN + Math.pow(rand(), 2.2) * (BLADE_HEIGHT_MAX - BLADE_HEIGHT_MIN) + noise
+		baseShapes[i * 4 + 2] = rand() * 0.36
+		baseShapes[i * 4 + 3] = 0.08 + rand() * 0.34
 	}
 
 	const offsetBuf = new Float32Array(totalBlades * 4)
@@ -128,6 +130,7 @@ function createGrassMaterial(segs, maxCells, { bladeTexture, heightAtlasTexture,
 		.replace('%%MAX_CELLS%%', String(maxCells))
 		.replace('%%CELL_SIZE%%', CELL_SIZE.toFixed(1))
 		.replace('%%PATCH_RADIUS%%', PATCH_RADIUS.toFixed(1))
+	const fragSrc = grassFrag.replace('%%ATMOSPHERE%%', atmosphereGlsl)
 
 	const cellOrigins = []
 	const cellAtlases = []
@@ -139,6 +142,7 @@ function createGrassMaterial(segs, maxCells, { bladeTexture, heightAtlasTexture,
 	const uniforms = {
 		sunColor: { value: hexToFloat3(state.sunColor) },
 		sunDirection: { value: state.sunDirection.clone() },
+		skyColor: { value: hexToFloat3(state.skyColorZenith) },
 		time: { value: 0.0 },
 		map: { value: bladeTexture },
 		uHeightmapAtlas: { value: heightAtlasTexture },
@@ -146,14 +150,15 @@ function createGrassMaterial(segs, maxCells, { bladeTexture, heightAtlasTexture,
 		uDetailNoise: { value: detailTexture },
 		uTerrainSize: { value: state.terrainSize },
 		uTerrainHeightScale: { value: state.terrainHeightScale },
+		uWaterLevel: { value: state.waterHeight * state.terrainHeightScale },
 		drawPos: { value: [0.0, 0.0] },
 		fogColor: { value: hexToFloat3(state.skyColorHorizon) },
 		fogDensity: { value: computeFogDensity(state.viewRange, state.rootSize) },
 		grassFogFar: { value: PATCH_RADIUS },
 		grassColor: { value: hexToFloat3(state.grassColor) },
 		windIntensity: { value: state.grassWindIntensity },
-		uGrassHeightRange: { value: new Vector2(0.375, 0.415) },
-		uGrassSlopeRange: { value: new Vector3(0.28, 0.035, 0.1) },
+		uGrassHeightRange: { value: new Vector2(0.369, 0.394) },
+		uGrassSlopeRange: { value: new Vector3(0.29, 0.055, 0.08) },
 		uCellOrigin: { value: cellOrigins },
 		uCellAtlas: { value: cellAtlases },
 	}
@@ -163,7 +168,7 @@ function createGrassMaterial(segs, maxCells, { bladeTexture, heightAtlasTexture,
 	return new ShaderMaterial({
 		uniforms,
 		vertexShader: vertSrc,
-		fragmentShader: grassFrag,
+		fragmentShader: fragSrc,
 		side: DoubleSide,
 		transparent: true,
 		depthWrite: true,
@@ -200,11 +205,13 @@ const Grass = () => {
 		grassEnabled,
 		sunColor,
 		sunDirection,
+		skyColorZenith,
 		skyColorHorizon,
 		viewRange,
 		rootSize,
 		terrainSize,
 		terrainHeightScale,
+		waterHeight,
 		terrainLayers,
 	} = useTerrainStore(
 		useShallow((s) => ({
@@ -213,11 +220,13 @@ const Grass = () => {
 			grassEnabled: s.vegetationEnabled && s.grassEnabled,
 			sunColor: s.sunColor,
 			sunDirection: s.sunDirection,
+			skyColorZenith: s.skyColorZenith,
 			skyColorHorizon: s.skyColorHorizon,
 			viewRange: s.viewRange,
 			rootSize: s.rootSize,
 			terrainSize: s.terrainSize,
 			terrainHeightScale: s.terrainHeightScale,
+			waterHeight: s.waterHeight,
 			terrainLayers: s.terrainLayers,
 		}))
 	)
@@ -225,6 +234,7 @@ const Grass = () => {
 	const bladeTexture = useLoader(TextureLoader, '/assets/images/ground/grass_blade.jpg')
 	useEffect(() => {
 		bladeTexture.wrapS = bladeTexture.wrapT = RepeatWrapping
+		bladeTexture.colorSpace = SRGBColorSpace
 		bladeTexture.needsUpdate = true
 	}, [bladeTexture])
 
@@ -270,15 +280,17 @@ const Grass = () => {
 			u.windIntensity.value = grassWindIntensity
 			u.uTerrainSize.value = terrainSize
 			u.uTerrainHeightScale.value = terrainHeightScale
+			u.uWaterLevel.value = waterHeight * terrainHeightScale
 			u.sunDirection.value.copy(sunDirection)
 			setColorHex(u.sunColor, sunColor)
+			setColorHex(u.skyColor, skyColorZenith)
 			setColorHex(u.grassColor, grassColor)
 			setColorHex(u.fogColor, skyColorHorizon)
 			u.fogDensity.value = fogDensity
 			u.uGrassHeightRange.value.set(hFrom, hTo)
 			u.uGrassSlopeRange.value.set(sFrom, sTo, sNoise)
 		}
-	}, [lods, grassColor, grassWindIntensity, sunColor, sunDirection, skyColorHorizon, viewRange, rootSize, terrainSize, terrainHeightScale, terrainLayers])
+	}, [lods, grassColor, grassWindIntensity, sunColor, sunDirection, skyColorZenith, skyColorHorizon, viewRange, rootSize, terrainSize, terrainHeightScale, waterHeight, terrainLayers])
 
 	useCSMMaterial(lods?.materials ?? null)
 

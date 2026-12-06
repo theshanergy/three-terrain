@@ -1,9 +1,40 @@
+export const ATMOSPHERE_MOODS = {
+	'Golden Hour': {
+		sunDirection: [0.78, 0.27, 0.56],
+		sunColor: '#ffd394',
+		skyColorZenith: '#1d56a8',
+		skyColorHorizon: '#b9cfe3',
+		waterColor: '#063345',
+	},
+	'Alpine Dawn': {
+		sunDirection: [-0.82, 0.22, 0.53],
+		sunColor: '#ffc290',
+		skyColorZenith: '#21488e',
+		skyColorHorizon: '#d6bfd0',
+		waterColor: '#093044',
+	},
+	'Highland Noon': {
+		sunDirection: [0.42, 0.72, 0.55],
+		sunColor: '#fff5e4',
+		skyColorZenith: '#246ec2',
+		skyColorHorizon: '#b8d7ee',
+		waterColor: '#063a4d',
+	},
+	'Nordic Mist': {
+		sunDirection: [0.62, 0.24, -0.75],
+		sunColor: '#f2d9be',
+		skyColorZenith: '#335378',
+		skyColorHorizon: '#b4c5d4',
+		waterColor: '#0b2936',
+	},
+}
+
 export const TERRAIN_DEFAULTS = {
-	// Environment
-	sunDirection: [0.545, 0.365, 0.4],
-	sunColor: '#fff1db',
-	skyColorZenith: '#5b99d2',
-	skyColorHorizon: '#bfdaf2',
+	// Environment — Golden-Hour Pacific-Alpine Wilderness (hero default)
+	sunDirection: [0.78, 0.27, 0.56],
+	sunColor: '#ffd394',
+	skyColorZenith: '#1d56a8',
+	skyColorHorizon: '#b9cfe3',
 
 	// World / climate — one seed-deterministic infinite world. Continentalness
 	// lays out oceans → shorelines → inland highlands; moisture changes landform
@@ -72,102 +103,108 @@ export const TERRAIN_DEFAULTS = {
 	terrainLayers: [
 		{
 			name: 'soil',
-			tint: '#8f7a5f',
+			tint: '#5b5347',
 			textures: {
 				albedo: '/assets/images/ground/brown_mud_dry_diff_1k.jpg',
 				normal: '/assets/images/ground/brown_mud_dry_nor_gl_1k.jpg',
 			},
-			uvScale: 0.035,
+			uvScale: 0.032,
 			blend: [],
 		},
 		{
 			name: 'rock',
+			tint: '#b8bfc7',
 			textures: {
-				albedo: '/assets/images/ground/dark_rough_rock_albedo.jpg',
-				normal: '/assets/images/ground/dark_rough_rock_normal.jpg',
+				albedo: '/assets/images/ground/slatecliffrock_albedo.jpg',
+				normal: '/assets/images/ground/slatecliffrock_normal.jpg',
 			},
-			uvScale: 0.02,
+			uvScale: 0.016,
 			blend: [
-				{ input: 'height', range: [0.43, 0.505], noise: 0.012 },
-				{ input: 'slope', range: [0.11, 0.32], noise: 0.06 },
+				{ input: 'height', range: [0.365, 0.41], noise: 0.014 },
+				{ input: 'slope', range: [0.085, 0.22], noise: 0.045 },
 			],
 		},
 		// Shoreline + seafloor sand: covers everything from below the waterline
 		// up through the beach band, restricted to gentle slopes so cliff coasts
-		// stay rocky. Independent of moisture — beaches ring every landmass.
+		// stay dramatic fractured slate.
 		{
 			name: 'beach',
-			tint: '#cbb98f',
+			tint: '#dfd0b3',
 			textures: {
 				albedo: '/assets/images/ground/sand.jpg',
 				normal: '/assets/images/ground/sand_normal.jpg',
 			},
-			uvScale: 0.03,
+			uvScale: 0.032,
 			blend: [
-				{ input: 'height', range: [0.39, 0.374], noise: 0.015 },
-				{ input: 'slope', range: [0.3, 0.1], noise: 0.1 },
+				{ input: 'height', range: [0.382, 0.369], noise: 0.007 },
+				{ input: 'slope', range: [0.24, 0.08], noise: 0.04 },
 			],
 		},
 		{
-			name: 'snow',
-			tint: '#ffffff',
-			textures: {
-				albedo: '/assets/images/ground/snow.jpg',
-				normal: '/assets/images/ground/snow_normal.jpg',
-			},
-			uvScale: 0.04,
-			blend: [{ input: 'height', range: [0.51, 0.58], noise: 0.02 }],
-		},
-		{
 			name: 'sand',
-			tint: '#bfa86f',
+			tint: '#d2bd92',
 			textures: { albedo: '/assets/images/ground/terrain_sand.jpg' },
-			uvScale: 0.021,
-			opacity: 0.68,
+			uvScale: 0.02,
+			opacity: 0.92,
 			blend: [
-				{ input: 'grassCoverage', range: [0.58, 0.05] },
-				{ input: 'height', range: [0.382, 0.405] },
-				{ input: 'height', range: [0.455, 0.415], noise: 0.015 },
-				{ input: 'slope', range: [0.22, 0.02], noise: 0.08 },
+				{ input: 'grassCoverage', range: [0.46, 0.04] },
+				{ input: 'height', range: [0.371, 0.388] },
+				{ input: 'height', range: [0.47, 0.415], noise: 0.015 },
+				{ input: 'slope', range: [0.24, 0.05], noise: 0.06 },
 			],
 		},
 		{
 			name: 'grass',
-			tint: '#638a3b',
-			textures: { albedo: '/assets/images/ground/terrain_grass.jpg' },
-			uvScale: 0.021,
+			tint: '#cedc96',
+			textures: {
+				albedo: '/assets/images/ground/wispy-grass-meadow_albedo.jpg',
+				normal: '/assets/images/ground/wispy-grass-meadow_normal.jpg',
+			},
+			uvScale: 0.028,
 			blend: [
 				{ input: 'grassCoverage' },
-				{ input: 'height', range: [0.375, 0.415] },
-				{ input: 'slope', range: [0.28, 0.035], noise: 0.1 },
+				{ input: 'height', range: [0.369, 0.394] },
+				{ input: 'slope', range: [0.29, 0.055], noise: 0.08 },
 			],
 			vegetation: [
 				{
 					type: 'grass',
-					color: '#556c0b',
-					windIntensity: 1.5,
+					color: '#8da647',
+					windIntensity: 1.35,
 				},
 			],
 		},
-		// Near-camera dirt: blends dirt over grass within the grass blade radius,
-		// so looking straight down you see dirt through the blades rather than the grass texture.
-		// cameraDistance range [150, 0] → 0 weight at 150 world units, 1 weight at the camera.
-		// The other conditions mirror the grass layer so it only activates where grass would appear.
+		// Subtle root-level forest loam within close grass blade radius
 		{
 			name: 'grassDirt',
-			tint: '#382b1f',
+			tint: '#4a3d2d',
 			textures: {
 				albedo: '/assets/images/ground/brown_mud_dry_diff_1k.jpg',
 				normal: '/assets/images/ground/brown_mud_dry_nor_gl_1k.jpg',
 			},
-			uvScale: 0.04,
+			uvScale: 0.042,
 			roughnessValue: 1.0,
-			opacity: 0.85,
+			opacity: 0.42,
 			blend: [
 				{ input: 'grassCoverage' },
-				{ input: 'height', range: [0.375, 0.415] },
-				{ input: 'slope', range: [0.28, 0.035], noise: 0.1 },
-				{ input: 'cameraDistance', range: [100, 0] },
+				{ input: 'height', range: [0.369, 0.394] },
+				{ input: 'slope', range: [0.29, 0.055], noise: 0.08 },
+				{ input: 'cameraDistance', range: [65, 0] },
+			],
+		},
+		// Slope-aware alpine snow: blankets high saddles & ridges while sheer
+		// eroded cliff walls shed snow to reveal dramatic dark slate granite.
+		{
+			name: 'snow',
+			tint: '#f6f8fc',
+			textures: {
+				albedo: '/assets/images/ground/snow.jpg',
+				normal: '/assets/images/ground/snow_normal.jpg',
+			},
+			uvScale: 0.032,
+			blend: [
+				{ input: 'height', range: [0.485, 0.555], noise: 0.022 },
+				{ input: 'slope', range: [0.38, 0.16], noise: 0.08 },
 			],
 		},
 		// Tree carrier layer — no textures, purely hosts forest vegetation.
@@ -176,8 +213,8 @@ export const TERRAIN_DEFAULTS = {
 		{
 			name: 'trees',
 			blend: [
-				{ input: 'trees', range: [0.1, 0.85] },
-				{ input: 'slope', range: [0.18, 0.035] },
+				{ input: 'trees', range: [0.08, 0.82] },
+				{ input: 'slope', range: [0.19, 0.035] },
 			],
 			vegetation: [
 				{
@@ -186,12 +223,12 @@ export const TERRAIN_DEFAULTS = {
 					meshes: { lod0: 'SM_Pine01', lod1: 'SM_Pine01_lod1', lod2: 'SM_Pine01_lod2' },
 					maxLod: 2,
 					impostor: true,
-					scale: { min: 1.05, max: 2.05 },
+					scale: { min: 1.05, max: 2.15 },
 					edgeScaleMin: 0.68,
 					edgeScalePower: 0.65,
-					radialScaleJitter: 0.1,
+					radialScaleJitter: 0.11,
 					heightScaleJitter: 0.18,
-					density: 720,
+					density: 860,
 				},
 				{
 					name: 'pine_large_02',
@@ -199,12 +236,12 @@ export const TERRAIN_DEFAULTS = {
 					meshes: { lod0: 'SM_Pine02', lod1: 'SM_Pine02_lod1', lod2: 'SM_Pine02_lod2' },
 					maxLod: 2,
 					impostor: true,
-					scale: { min: 1.05, max: 2.1 },
+					scale: { min: 1.05, max: 2.2 },
 					edgeScaleMin: 0.68,
 					edgeScalePower: 0.65,
-					radialScaleJitter: 0.1,
+					radialScaleJitter: 0.11,
 					heightScaleJitter: 0.18,
-					density: 680,
+					density: 820,
 				},
 				{
 					name: 'pine_dead',
@@ -217,7 +254,7 @@ export const TERRAIN_DEFAULTS = {
 					edgeScalePower: 0.75,
 					radialScaleJitter: 0.08,
 					heightScaleJitter: 0.14,
-					density: 26,
+					density: 32,
 				},
 				{
 					name: 'pine_medium',
@@ -225,12 +262,12 @@ export const TERRAIN_DEFAULTS = {
 					meshes: { lod0: 'SM_PineMedium01', lod1: 'SM_PineMedium01_lod1', lod2: 'SM_PineMedium01_lod2' },
 					maxLod: 2,
 					impostor: true,
-					scale: { min: 0.9, max: 1.45 },
+					scale: { min: 0.9, max: 1.5 },
 					edgeScaleMin: 0.72,
 					edgeScalePower: 0.7,
 					radialScaleJitter: 0.12,
 					heightScaleJitter: 0.2,
-					density: 180,
+					density: 240,
 				},
 			],
 		},
@@ -239,7 +276,7 @@ export const TERRAIN_DEFAULTS = {
 	// Water — depth thresholds sized for real oceans (world units)
 	waterShorelineDepthThreshold: 17,
 	waterShallowDepthThreshold: 137,
-	waterMaxVisibleDepth: 55,
-	waterEdgeFadeDistance: 0.25,
-	waterColor: '#001f0f',
+	waterMaxVisibleDepth: 68,
+	waterEdgeFadeDistance: 0.28,
+	waterColor: '#063345',
 }

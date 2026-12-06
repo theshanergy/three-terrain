@@ -3,6 +3,8 @@ import { useLoader, useFrame, useThree } from '@react-three/fiber'
 import {
 	TextureLoader,
 	RepeatWrapping,
+	ClampToEdgeWrapping,
+	LinearFilter,
 	ShaderMaterial,
 	Color,
 	Vector3,
@@ -52,8 +54,14 @@ const useWaterMaterial = (heightAtlasTexture, { waterVisibleRef, waterMeshRef, c
 	// Reflection render target + scratch math objects (zero per-frame allocations)
 	const reflectionRefs = useRef(null)
 	if (!reflectionRefs.current) {
+		const renderTarget = new WebGLRenderTarget(512, 512, {
+			minFilter: LinearFilter,
+			magFilter: LinearFilter,
+			wrapS: ClampToEdgeWrapping,
+			wrapT: ClampToEdgeWrapping,
+		})
 		reflectionRefs.current = {
-			renderTarget: new WebGLRenderTarget(512, 512),
+			renderTarget,
 			mirrorCamera: new PerspectiveCamera(),
 			textureMatrix: new Matrix4(),
 			mirrorWorldPosition: new Vector3(),
@@ -174,10 +182,10 @@ const useWaterMaterial = (heightAtlasTexture, { waterVisibleRef, waterMeshRef, c
 			return
 		}
 
-		// Resize half-res reflection target on viewport change
+		// Resize reflection target on viewport change (0.6x for crisp coastal silhouettes)
 		const pixelRatio = gl.getPixelRatio()
-		const targetWidth = Math.max(64, Math.floor(gl.domElement.clientWidth * pixelRatio * 0.5))
-		const targetHeight = Math.max(64, Math.floor(gl.domElement.clientHeight * pixelRatio * 0.5))
+		const targetWidth = Math.max(64, Math.floor(gl.domElement.clientWidth * pixelRatio * 0.6))
+		const targetHeight = Math.max(64, Math.floor(gl.domElement.clientHeight * pixelRatio * 0.6))
 		if (refs.rtWidth !== targetWidth || refs.rtHeight !== targetHeight) {
 			refs.renderTarget.setSize(targetWidth, targetHeight)
 			refs.rtWidth = targetWidth

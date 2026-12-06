@@ -254,14 +254,17 @@ vec4 Heightmap(vec2 pIn) {
             eroded += trees / 300.0;
         }
 
-        // Green ground coverage — bakes moisture + elevation so dry lowlands
-        // become desert while moist plains remain broad grassland.
+        // Green ground coverage — coastal meadows, lush forested foothills, and
+        // alpine pastures; arid lowlands still read as warm steppe/sand.
         float occ = clamp(h.x / h.w + 0.5, 0.0, 1.0);
-        float coverHeight = eroded + (occ - 0.8) * 0.04;
-        float lowlandFade = smoothRange(u_waterHeight + 0.018, u_waterHeight + 0.075, coverHeight);
-        float alpineGrassFade = 1.0 - smoothstep(u_grassHeight + 0.005, u_grassHeight + 0.105, coverHeight);
-        float greenMoisture = smoothRange(-0.56, -0.18, mD.x);
-        grassCoverage = clamp01(lowlandFade * alpineGrassFade * greenMoisture);
+        float coverHeight = eroded + (occ - 0.72) * 0.025;
+        float lowlandFade = smoothRange(u_waterHeight + 0.006, u_waterHeight + 0.032, coverHeight);
+        float alpineGrassFade = 1.0 - smoothstep(u_grassHeight + 0.015, u_grassHeight + 0.115, coverHeight);
+        float greenMoisture = smoothRange(-0.62, -0.20, mD.x);
+        float meadowCover = lowlandFade * alpineGrassFade * greenMoisture;
+        // Anchor pine stands onto mossy meadow/forest floor instead of bare dirt
+        float forestFloorBoost = clamp01(treesAmount * 1.15) * lowlandFade;
+        grassCoverage = clamp01(max(meadowCover, forestFloorBoost * 0.88));
     }
 
     // Output: height, erosion occlusion, grass coverage, tree amount

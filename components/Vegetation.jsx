@@ -25,6 +25,7 @@ import { generateVegetationForType, generateVegetationImpostorsForType } from '.
 import { computeFogDensity, assignLightUniforms } from '../utils/uniforms'
 
 import impostorAtlas from '../config/treeImpostorAtlas.json'
+import atmosphereGlsl from '../shaders/atmosphere.glsl?raw'
 import impostorVert from '../shaders/vegetation/impostor.vert.glsl?raw'
 import impostorFrag from '../shaders/vegetation/impostor.frag.glsl?raw'
 import impostorDepthVert from '../shaders/vegetation/impostorDepth.vert.glsl?raw'
@@ -255,13 +256,26 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 		}
 	}, [impostorAlbedo, impostorNormal])
 
-	const { sunColor, sunDirection, skyColorHorizon, viewRange, rootSize, grassWindIntensity } = useTerrainStore(
+	const {
+		sunColor,
+		sunDirection,
+		skyColorZenith,
+		skyColorHorizon,
+		viewRange,
+		rootSize,
+		waterHeight,
+		terrainHeightScale,
+		grassWindIntensity,
+	} = useTerrainStore(
 		useShallow((s) => ({
 			sunColor: s.sunColor,
 			sunDirection: s.sunDirection,
+			skyColorZenith: s.skyColorZenith,
 			skyColorHorizon: s.skyColorHorizon,
 			viewRange: s.viewRange,
 			rootSize: s.rootSize,
+			waterHeight: s.waterHeight,
+			terrainHeightScale: s.terrainHeightScale,
 			grassWindIntensity: s.grassWindIntensity,
 		}))
 	)
@@ -279,15 +293,17 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 			uWindIntensity: { value: state.grassWindIntensity },
 			sunColor: { value: new Color(state.sunColor) },
 			sunDirection: { value: state.sunDirection.clone() },
+			skyColor: { value: new Color(state.skyColorZenith) },
 			fogColor: { value: new Color(state.skyColorHorizon) },
 			fogDensity: { value: computeFogDensity(state.viewRange, state.rootSize) },
+			uWaterLevel: { value: state.waterHeight * state.terrainHeightScale },
 		}
 		assignLightUniforms(uniforms)
 
 		const mat = new ShaderMaterial({
 			uniforms,
 			vertexShader: resolveShaderTemplate(impostorVert),
-			fragmentShader: resolveShaderTemplate(impostorFrag),
+			fragmentShader: resolveShaderTemplate(impostorFrag).replace('%%ATMOSPHERE%%', atmosphereGlsl),
 			side: DoubleSide,
 			lights: true,
 		})
@@ -318,9 +334,11 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 		u.uWindIntensity.value = grassWindIntensity
 		u.sunDirection.value.copy(sunDirection)
 		u.sunColor.value.set(sunColor)
+		u.skyColor.value.set(skyColorZenith)
 		u.fogColor.value.set(skyColorHorizon)
 		u.fogDensity.value = computeFogDensity(viewRange, rootSize)
-	}, [impostorMaterial, sunColor, sunDirection, skyColorHorizon, viewRange, rootSize, grassWindIntensity])
+		u.uWaterLevel.value = waterHeight * terrainHeightScale
+	}, [impostorMaterial, sunColor, sunDirection, skyColorZenith, skyColorHorizon, viewRange, rootSize, waterHeight, terrainHeightScale, grassWindIntensity])
 
 	const terrainQueries = useMemo(() => ({
 		sampleHeight: terrain.sampleHeight,
