@@ -16,7 +16,7 @@ const INPUT_VARS = {
 	erosion: 'erosion',
 	grassCoverage: 'grassCoverage',
 	trees: 'trees',
-	cameraDistance: 'cameraHorizDist',
+	cameraDistance: 'cameraDist',
 }
 
 // Persistent URL-keyed texture cache so dragging layer sliders never re-downloads textures.
@@ -96,7 +96,7 @@ function generateShader(layers) {
 				body += `vec3 c0 = uL0Tint;\n`
 			}
 			if (hasNormal) {
-				body += `vec3 fn = detailNormalActive > 0.5 ? sampleLayerNormal(uL0Normal, vWorldPos.xz * uL0UVScale, terrainNormal) : terrainNormal;\n`
+				body += `vec3 fn = sampleLayerNormal(uL0Normal, vWorldPos.xz * uL0UVScale, terrainNormal, detailNormalWeight);\n`
 			} else {
 				body += `vec3 fn = terrainNormal;\n`
 			}
@@ -112,7 +112,7 @@ function generateShader(layers) {
 				body += `\tvec3 c${index} = ${prefix}Tint;\n`
 			}
 			if (hasNormal) {
-				body += `\tvec3 n${index} = detailNormalActive > 0.5 ? sampleLayerNormal(${prefix}Normal, vWorldPos.xz * ${prefix}UVScale, terrainNormal) : terrainNormal;\n`
+				body += `\tvec3 n${index} = sampleLayerNormal(${prefix}Normal, vWorldPos.xz * ${prefix}UVScale, terrainNormal, detailNormalWeight);\n`
 			} else {
 				body += `\tvec3 n${index} = terrainNormal;\n`
 			}

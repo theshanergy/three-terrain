@@ -58,9 +58,11 @@ vec3 sampleLayerAlbedo(sampler2D tex, vec2 worldXZ, float worldY, float uvScale,
 	return col;
 }
 
-vec3 sampleLayerNormal(sampler2D tex, vec2 uv, vec3 terrainNormal) {
+vec3 sampleLayerNormal(sampler2D tex, vec2 uv, vec3 terrainNormal, float weight) {
+	if (weight <= 0.001) return terrainNormal;
 	vec3 ns = texture2D(tex, uv).xyz * 2.0 - 1.0;
-	return normalize(vec3(ns.x + terrainNormal.x, abs(ns.z) * terrainNormal.y, ns.y + terrainNormal.z));
+	vec3 detailed = normalize(vec3(ns.x + terrainNormal.x, abs(ns.z) * terrainNormal.y, ns.y + terrainNormal.z));
+	return normalize(mix(terrainNormal, detailed, weight));
 }
 
 void main() {
@@ -79,12 +81,13 @@ void main() {
 	float slopeAmount = nmData.a;
 
 	vec3 camToFrag = vWorldPos - cameraPosition;
-	float cameraHorizDist = length(camToFrag.xz);
+	// True 3D camera distance so high-altitude flight never drags near-ground rings underneath the camera
+	float cameraDist = length(camToFrag);
 
-	// Anti-tiling macro blend ramps smoothly with distance; micro-normals skip beyond 650m
-	float macroWeight = smoothstep(90.0, 520.0, cameraHorizDist) * 0.48;
-	float detailNormalActive = step(cameraHorizDist, 650.0);
-	float cliffWeight = smoothstep(0.24, 0.56, slopeAmount) * (1.0 - smoothstep(500.0, 950.0, cameraHorizDist));
+	// Smooth distance fades eliminate circular rings while skipping micro-normal fetches beyond 620m
+	float macroWeight = smoothstep(80.0, 480.0, cameraDist) * 0.48;
+	float detailNormalWeight = 1.0 - smoothstep(220.0, 620.0, cameraDist);
+	float cliffWeight = smoothstep(0.24, 0.56, slopeAmount) * (1.0 - smoothstep(450.0, 950.0, cameraDist));
 
 	// --- Generated layer blend, sample, and composite ---
 	%%LAYER_BODY%%
