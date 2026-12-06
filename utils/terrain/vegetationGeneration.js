@@ -9,15 +9,15 @@ import { smoothstep } from '../math'
  * Vegetation Generation Utilities
  *
  * Generates vegetation at a FIXED grid resolution (minTileSize) across the world,
- * ensuring tree positions remain 100% stable across quadtree LOD splits/merges.
- *
- * Optimizations:
- * - O(1) root and 8×8 sub-block empty skipping (skips ocean/desert/alpine instantly).
- * - Direct Float32 pixel sampling against the owning root entry (zero Map/string overhead).
- * - Direct inline 4×4 TRS matrix writes (replaces Object3D Euler→Quaternion→Matrix4).
+ * ensuring tree positions, scales, and rotations remain 100% identical across
+ * quadtree LOD transitions (3D LOD0/1/2 meshes ↔ multi-angle impostor cards).
  */
 
 const EMPTY_MATRICES = new Float32Array(0)
+const EMPTY_IMPOSTORS = { origins: new Float32Array(0), shapes: new Float32Array(0), count: 0 }
+
+// Sink trunk base slightly below sampled ground so sloped terrain never exposes root gaps.
+const ROOT_SINK = 0.12
 
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v)
 const jitterScale = (random, amount) => {
@@ -71,121 +71,22 @@ function writeTreeMatrix(out, base, tx, ty, tz, rotY, scaleXZ, scaleY) {
 	out[base + 15] = 1
 }
 
-const generateCellVegetation = (
-	cellX,
-	cellZ,
-	sampleCh,
-	terrainHeightScale,
-	waterHeight,
-	config,
-	typeIndex,
-	minTileSize,
-	slopeEps,
-	needsSlope,
-	scaledInv2Eps,
-	densityMultiplier,
-	buf
-) => {
-	const {
-		scale,
-		density,
-		layerBlend = [],
-		edgeScaleMin = 1,
-		edgeScalePower = 1,
-		radialScaleJitter = 0,
-		heightScaleJitter = 0,
-	} = config
-
-	const halfCell = minTileSize * 0.5
-	const minX = cellX - halfCell
-	const minZ = cellZ - halfCell
-
-	const gridX = Math.floor(cellX / minTileSize)
-	const gridZ = Math.floor(cellZ / minTileSize)
-	const cellSeed = hashCoords(gridX, gridZ, 88888 + typeIndex * 1000)
-	const random = createSeededRandom(cellSeed)
-
-	const cellArea = minTileSize * minTileSize
-	const expectedCount = (density || 1.0) * densityMultiplier * (cellArea / 1000000)
-	const targetCount = expectedCount * (0.8 + random() * 0.4)
-
-	let count = Math.floor(targetCount)
-	if (random() < targetCount - count) count++
-	if (count === 0) return
-
-	const startCount = buf.count
-	const maxAttempts = count * 10
-	let attempts = 0
-	const scaleSpan = scale.max - scale.min
-	const powerClamped = Math.max(0.001, edgeScalePower)
-
-	while (buf.count - startCount < count && attempts < maxAttempts) {
-		attempts++
-
-		const vegX = minX + random() * minTileSize
-		const vegZ = minZ + random() * minTileSize
-
-		const normalizedHeight = sampleCh(vegX, vegZ, 0)
-		if (normalizedHeight <= waterHeight) continue
-		const vegY = normalizedHeight * terrainHeightScale
-
-		let slopeAmount = 0
-		if (needsSlope) {
-			const hL = sampleCh(vegX - slopeEps, vegZ, 0)
-			const hR = sampleCh(vegX + slopeEps, vegZ, 0)
-			const hD = sampleCh(vegX, vegZ - slopeEps, 0)
-			const hU = sampleCh(vegX, vegZ + slopeEps, 0)
-			const nx = -(hR - hL) * scaledInv2Eps
-			const nz = -(hU - hD) * scaledInv2Eps
-			const normalY = 1 / Math.sqrt(nx * nx + 1 + nz * nz)
-			slopeAmount = 1 - normalY
-		}
-
-		const blendWeight = computeLayerBlendWeight(vegX, vegZ, layerBlend, sampleCh, slopeAmount)
-		if (blendWeight <= 0 || random() > blendWeight) continue
-
-		let vegScale = scale.min + random() * scaleSpan
-		if (edgeScaleMin < 1) {
-			const suitability = Math.pow(clamp01(blendWeight), powerClamped)
-			vegScale *= edgeScaleMin + (1 - edgeScaleMin) * suitability
-		}
-		const scaleXZ = vegScale * jitterScale(random, radialScaleJitter)
-		const scaleY = vegScale * jitterScale(random, heightScaleJitter)
-		const rotY = random() * Math.PI * 2
-
-		const base = buf.count * 16
-		if (base + 16 > buf.data.length) {
-			const next = new Float32Array(buf.data.length * 2)
-			next.set(buf.data)
-			buf.data = next
-		}
-		writeTreeMatrix(buf.data, base, vegX, vegY, vegZ, rotY, scaleXZ, scaleY)
-		buf.count++
-	}
-}
-
-/**
- * Generate vegetation matrices for a quadtree tile.
- * Returns a Float32Array of flattened 4×4 matrices (16 floats per instance).
- */
-export const generateVegetationForType = (node, terrain, vegetationTypeConfig, typeIndex, minTileSize, densityMultiplier = 1) => {
+// Shared deterministic cell placement kernel — guarantees identical tree placement
+// between 3D meshes (LOD 0/1/2) and multi-angle impostors (LOD 3+).
+function iterateTileVegetation(node, terrain, config, typeIndex, minTileSize, densityMultiplier, emit) {
 	const { centerX, centerZ, size } = node
 	const { terrainSize, terrainHeightScale, waterHeight, getEntryForWorld, sampleChannel } = terrain
 
-	// Fast root-level skip: if this root has zero forest suitability or is completely submerged, bail in O(1)
 	const rootEntry = getEntryForWorld ? getEntryForWorld(centerX, centerZ) : null
-	if (rootEntry) {
-		if (!rootEntry.hasTrees || rootEntry.maxHeight <= waterHeight) {
-			return EMPTY_MATRICES
-		}
+	if (rootEntry && (!rootEntry.hasTrees || rootEntry.maxHeight <= waterHeight)) {
+		return
 	}
 
 	const slopeEps = terrainSize / 512
-	const layerBlend = vegetationTypeConfig.layerBlend || []
+	const layerBlend = config.layerBlend || []
 	const needsSlope = layerBlend.some((c) => c.input === 'slope')
 	const scaledInv2Eps = needsSlope ? terrainHeightScale / (2 * slopeEps) : 0
 
-	// Direct sampler bound to the owning root's pixels (apron covers slopeEps = 8m past edges!)
 	const sampleCh = rootEntry
 		? (wx, wz, ch) => samplePixelBilinear(rootEntry.pixels, ROOT_SLOT_SIZE, rootEntry.sampleOrigin, rootEntry.sampleSize, wx, wz, ch)
 		: sampleChannel
@@ -201,8 +102,19 @@ export const generateVegetationForType = (node, terrain, vegetationTypeConfig, t
 	const treeGrid = rootEntry ? rootEntry.treeGrid : null
 	const maxHeightGrid = rootEntry ? rootEntry.maxHeightGrid : null
 
-	const initialCapacity = Math.max(16, Math.min(cellsPerSide * cellsPerSide * 2, 4096))
-	const buf = { data: new Float32Array(initialCapacity * 16), count: 0 }
+	const {
+		scale,
+		density,
+		edgeScaleMin = 1,
+		edgeScalePower = 1,
+		radialScaleJitter = 0,
+		heightScaleJitter = 0,
+	} = config
+	const halfCell = minTileSize * 0.5
+	const cellArea = minTileSize * minTileSize
+	const expectedCount = (density || 1.0) * densityMultiplier * (cellArea / 1000000)
+	const scaleSpan = scale.max - scale.min
+	const powerClamped = Math.max(0.001, edgeScalePower)
 
 	for (let cx = 0; cx < cellsPerSide; cx++) {
 		const cellX = minX + (cx + 0.5) * minTileSize
@@ -211,31 +123,140 @@ export const generateVegetationForType = (node, terrain, vegetationTypeConfig, t
 		for (let cz = 0; cz < cellsPerSide; cz++) {
 			const cellZ = minZ + (cz + 0.5) * minTileSize
 
-			// O(1) 256m sub-block occupancy skip for barren/submerged parts of the tile
 			if (treeGrid) {
 				const bz = Math.max(0, Math.min(SUB_GRID_SIZE - 1, Math.floor((cellZ - rootOriginZ) / blockWorld)))
 				const bIdx = bz * SUB_GRID_SIZE + bx
 				if (!treeGrid[bIdx] || maxHeightGrid[bIdx] <= waterHeight) continue
 			}
 
-			generateCellVegetation(
-				cellX,
-				cellZ,
-				sampleCh,
-				terrainHeightScale,
-				waterHeight,
-				vegetationTypeConfig,
-				typeIndex,
-				minTileSize,
-				slopeEps,
-				needsSlope,
-				scaledInv2Eps,
-				densityMultiplier,
-				buf
-			)
+			const gridX = Math.floor(cellX / minTileSize)
+			const gridZ = Math.floor(cellZ / minTileSize)
+			const cellSeed = hashCoords(gridX, gridZ, 88888 + typeIndex * 1000)
+			const random = createSeededRandom(cellSeed)
+
+			const targetCount = expectedCount * (0.8 + random() * 0.4)
+			let count = Math.floor(targetCount)
+			if (random() < targetCount - count) count++
+			if (count === 0) continue
+
+			const cellMinX = cellX - halfCell
+			const cellMinZ = cellZ - halfCell
+			const maxAttempts = count * 10
+			let placed = 0
+			let attempts = 0
+
+			while (placed < count && attempts < maxAttempts) {
+				attempts++
+
+				const vegX = cellMinX + random() * minTileSize
+				const vegZ = cellMinZ + random() * minTileSize
+
+				const normalizedHeight = sampleCh(vegX, vegZ, 0)
+				if (normalizedHeight <= waterHeight) continue
+				const vegY = normalizedHeight * terrainHeightScale - ROOT_SINK
+
+				let slopeAmount = 0
+				if (needsSlope) {
+					const hL = sampleCh(vegX - slopeEps, vegZ, 0)
+					const hR = sampleCh(vegX + slopeEps, vegZ, 0)
+					const hD = sampleCh(vegX, vegZ - slopeEps, 0)
+					const hU = sampleCh(vegX, vegZ + slopeEps, 0)
+					const nx = -(hR - hL) * scaledInv2Eps
+					const nz = -(hU - hD) * scaledInv2Eps
+					const normalY = 1 / Math.sqrt(nx * nx + 1 + nz * nz)
+					slopeAmount = 1 - normalY
+				}
+
+				const blendWeight = computeLayerBlendWeight(vegX, vegZ, layerBlend, sampleCh, slopeAmount)
+				if (blendWeight <= 0 || random() > blendWeight) continue
+
+				let vegScale = scale.min + random() * scaleSpan
+				if (edgeScaleMin < 1) {
+					const suitability = Math.pow(clamp01(blendWeight), powerClamped)
+					vegScale *= edgeScaleMin + (1 - edgeScaleMin) * suitability
+				}
+				const scaleXZ = vegScale * jitterScale(random, radialScaleJitter)
+				const scaleY = vegScale * jitterScale(random, heightScaleJitter)
+				const rotY = random() * Math.PI * 2
+
+				emit(vegX, vegY, vegZ, scaleXZ, scaleY, rotY)
+				placed++
+			}
 		}
 	}
+}
 
-	if (buf.count === 0) return EMPTY_MATRICES
-	return buf.data.subarray(0, buf.count * 16)
+/**
+ * Generate flattened 4×4 matrices (16 floats per instance) for near/mid 3D tree LODs.
+ */
+export const generateVegetationForType = (node, terrain, vegetationTypeConfig, typeIndex, minTileSize, densityMultiplier = 1) => {
+	const cellsPerSide = Math.round(node.size / minTileSize)
+	const initialCapacity = Math.max(16, Math.min(cellsPerSide * cellsPerSide * 2, 4096))
+	let data = new Float32Array(initialCapacity * 16)
+	let count = 0
+
+	iterateTileVegetation(node, terrain, vegetationTypeConfig, typeIndex, minTileSize, densityMultiplier, (x, y, z, scaleXZ, scaleY, rotY) => {
+		const base = count * 16
+		if (base + 16 > data.length) {
+			const next = new Float32Array(data.length * 2)
+			next.set(data)
+			data = next
+		}
+		writeTreeMatrix(data, base, x, y, z, rotY, scaleXZ, scaleY)
+		count++
+	})
+
+	if (count === 0) return EMPTY_MATRICES
+	return data.subarray(0, count * 16)
+}
+
+/**
+ * Generate compact multi-angle impostor attributes for distant tiles (7 floats/tree):
+ * origins: Float32Array (3 floats: x, y, z)
+ * shapes:  Float32Array (4 floats: scaleXZ, scaleY, rotY, impostorTypeIndex)
+ */
+export const generateVegetationImpostorsForType = (
+	node,
+	terrain,
+	vegetationTypeConfig,
+	typeIndex,
+	impostorTypeIndex,
+	minTileSize,
+	densityMultiplier = 1
+) => {
+	const cellsPerSide = Math.round(node.size / minTileSize)
+	const initialCapacity = Math.max(16, Math.min(cellsPerSide * cellsPerSide * 2, 4096))
+	let origins = new Float32Array(initialCapacity * 3)
+	let shapes = new Float32Array(initialCapacity * 4)
+	let count = 0
+
+	iterateTileVegetation(node, terrain, vegetationTypeConfig, typeIndex, minTileSize, densityMultiplier, (x, y, z, scaleXZ, scaleY, rotY) => {
+		const oBase = count * 3
+		if (oBase + 3 > origins.length) {
+			const nextCap = (origins.length / 3) * 2
+			const nextOrigins = new Float32Array(nextCap * 3)
+			const nextShapes = new Float32Array(nextCap * 4)
+			nextOrigins.set(origins)
+			nextShapes.set(shapes)
+			origins = nextOrigins
+			shapes = nextShapes
+		}
+		origins[oBase] = x
+		origins[oBase + 1] = y
+		origins[oBase + 2] = z
+
+		const sBase = count * 4
+		shapes[sBase] = scaleXZ
+		shapes[sBase + 1] = scaleY
+		shapes[sBase + 2] = rotY
+		shapes[sBase + 3] = impostorTypeIndex
+		count++
+	})
+
+	if (count === 0) return EMPTY_IMPOSTORS
+	return {
+		origins: origins.subarray(0, count * 3),
+		shapes: shapes.subarray(0, count * 4),
+		count,
+	}
 }

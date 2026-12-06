@@ -1,0 +1,93 @@
+{
+  "generatorVersion": 2,
+  "source": "public/models/environment/pine_trees.glb",
+  "sourceSha256": "45edff2607fef346d18eb5a99bbec339198200fd6f5192e2def29cdd557c8f43",
+  "width": 1024,
+  "height": 2048,
+  "tileSize": 128,
+  "padding": 4,
+  "uBounds": [
+    0.1875,
+    0.8125
+  ],
+  "azimuths": [
+    0,
+    45,
+    90,
+    135,
+    180,
+    225,
+    270,
+    315
+  ],
+  "elevations": [
+    0,
+    30,
+    60,
+    90
+  ],
+  "albedo": "/assets/images/forest/tree-impostors-albedo.webp",
+  "normal": "/assets/images/forest/tree-impostors-normal.webp",
+  "types": [
+    {
+      "name": "pine_large",
+      "mesh": "SM_Pine01",
+      "centre": [
+        -0.5327053070068357,
+        12.247308194637299,
+        0.0184783935546875
+      ],
+      "frameSize": 31.275870974991903,
+      "foliageMeanLinearRGB": [
+        0.029952942684020822,
+        0.04406860780124157,
+        0.011452470822266754
+      ]
+    },
+    {
+      "name": "pine_large_02",
+      "mesh": "SM_Pine02",
+      "centre": [
+        0.44810259342193604,
+        11.340681552886963,
+        -0.051001548767089844
+      ],
+      "frameSize": 30.039240659539466,
+      "foliageMeanLinearRGB": [
+        0.03164549283620514,
+        0.04566628278190016,
+        0.012273502318525597
+      ]
+    },
+    {
+      "name": "pine_medium",
+      "mesh": "SM_PineMedium01",
+      "centre": [
+        0.21236467361450195,
+        7.7876405864953995,
+        0.0578610897064209
+      ],
+      "frameSize": 19.672835622500084,
+      "foliageMeanLinearRGB": [
+        0.03339993459006288,
+        0.049285807090353274,
+        0.012648652578229547
+      ]
+    },
+    {
+      "name": "pine_dead",
+      "mesh": "SM_PineDead01",
+      "centre": [
+        0.1301867961883545,
+        9.910804107785225,
+        -0.2983729839324951
+      ],
+      "frameSize": 24.051854009300953,
+      "foliageMeanLinearRGB": [
+        0.028293406328597018,
+        0.04032105288840014,
+        0.011080689547792474
+      ]
+    }
+  ]
+}

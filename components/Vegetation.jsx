@@ -1,31 +1,76 @@
 import { useRef, useMemo, useEffect } from 'react'
-import { useThree, useFrame } from '@react-three/fiber'
-import { InstancedMesh } from 'three'
+import { useThree, useFrame, useLoader } from '@react-three/fiber'
+import {
+	InstancedMesh,
+	InstancedBufferGeometry,
+	InstancedBufferAttribute,
+	BufferAttribute,
+	Mesh,
+	ShaderMaterial,
+	TextureLoader,
+	SRGBColorSpace,
+	LinearMipmapLinearFilter,
+	DoubleSide,
+	Color,
+	Vector4,
+	DynamicDrawUsage,
+} from 'three'
+import { useShallow } from 'zustand/react/shallow'
 
 import useVegetation from '../hooks/useVegetation'
 import useCSMMaterial from '../hooks/useCSMMaterial'
 import { useTerrainContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
-import { generateVegetationForType } from '../utils/terrain/vegetationGeneration'
+import { generateVegetationForType, generateVegetationImpostorsForType } from '../utils/terrain/vegetationGeneration'
+import { computeFogDensity, assignLightUniforms } from '../utils/uniforms'
 
-// Per-frame budget (ms) for generating vegetation for newly visible tiles and
-// rewriting bucket instance buffers.
+import impostorAtlas from '../config/treeImpostorAtlas.json'
+import impostorVert from '../shaders/vegetation/impostor.vert.glsl?raw'
+import impostorFrag from '../shaders/vegetation/impostor.frag.glsl?raw'
+import impostorDepthVert from '../shaders/vegetation/impostorDepth.vert.glsl?raw'
+import impostorDepthFrag from '../shaders/vegetation/impostorDepth.frag.glsl?raw'
+
+// Per-frame budget (ms) for streaming vegetation generation and buffer syncs.
 const FRAME_BUDGET_MS = 2.5
 
-// Tiles larger than this (size >= 1024m) sit beyond CSM maxFar (1500m), so they
-// go into non-shadow-casting buckets to save tens of thousands of wasted shadow vertices.
+// Tiles larger than this sit beyond CSM maxFar (1500m), so their impostors skip shadow casting.
 const SHADOW_MAX_TILE_SIZE = 512
+
+// Atlas layout constants derived from treeImpostorAtlas.json
+const ATLAS_COLUMNS = impostorAtlas.azimuths.length
+const ATLAS_ELEVATIONS = impostorAtlas.elevations.length
+const ATLAS_ROWS = impostorAtlas.types.length * ATLAS_ELEVATIONS
+const ATLAS_ELEV_STEP = (impostorAtlas.elevations[1] * Math.PI) / 180
+const ATLAS_MAX_MIP = Math.floor(Math.log2(impostorAtlas.tileSize / (impostorAtlas.padding * 2)))
+
+const QUAD_POSITIONS = new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, -0.5, 0.5, 0, 0.5, 0.5, 0])
+const QUAD_UVS = new Float32Array([0, 0, 1, 0, 0, 1, 1, 1])
+const QUAD_INDICES = new Uint16Array([0, 1, 2, 2, 1, 3])
+
+function resolveShaderTemplate(src) {
+	return src
+		.replaceAll('%%IMPOSTOR_TYPES%%', String(impostorAtlas.types.length))
+		.replaceAll('%%COLUMNS%%', ATLAS_COLUMNS.toFixed(1))
+		.replaceAll('%%ELEVATIONS%%', ATLAS_ELEVATIONS.toFixed(1))
+		.replaceAll('%%ROWS%%', ATLAS_ROWS.toFixed(1))
+		.replaceAll('%%ELEV_STEP%%', ATLAS_ELEV_STEP.toFixed(10))
+		.replaceAll('%%ELEV_MAX%%', (ATLAS_ELEVATIONS - 1).toFixed(1))
+		.replaceAll('%%TILE_SIZE%%', impostorAtlas.tileSize.toFixed(1))
+		.replaceAll('%%MAX_MIP%%', ATLAS_MAX_MIP.toFixed(1))
+		.replaceAll('%%U_MIN%%', impostorAtlas.uBounds[0].toFixed(8))
+		.replaceAll('%%U_MAX%%', impostorAtlas.uBounds[1].toFixed(8))
+}
 
 function resolveVegetationLod(nodeLod, vt) {
 	const { lods, maxAvailableLod, definition } = vt
 	const cap = definition.maxLod !== undefined ? Math.min(definition.maxLod, maxAvailableLod) : maxAvailableLod
+	if (nodeLod > cap && vt.impostorTypeIndex >= 0) return -2 // Use multi-angle impostor atlas
 	let lod = Math.min(nodeLod, cap)
 	while (lod <= cap && !lods[lod]) lod++
 	return lod <= cap ? lod : -1
 }
 
 // Fast inline column-major 4×4 matrix multiplication: out = A * B
-// Avoids Three.js Matrix4.fromArray / toArray object overhead on every tree instance.
 function composeInstanceMatrices(tileMatrices, b) {
 	const len = tileMatrices.length
 	const out = new Float32Array(len)
@@ -112,16 +157,171 @@ function syncBucketMesh(bucket, sceneGroup) {
 	mesh.instanceMatrix.needsUpdate = true
 }
 
+function syncImpostorBucketMesh(bucket, sceneGroup, material, depthMaterial) {
+	let total = 0
+	for (const chunk of bucket.chunks.values()) {
+		total += chunk.count
+	}
+
+	if (total === 0) {
+		if (bucket.mesh) {
+			sceneGroup.remove(bucket.mesh)
+			bucket.mesh.geometry.dispose()
+			bucket.mesh = null
+			bucket.capacity = 0
+		}
+		return
+	}
+
+	if (!bucket.mesh || bucket.capacity < total) {
+		const capacity = Math.max(1024, Math.ceil(total * 1.5))
+		const geo = new InstancedBufferGeometry()
+		geo.setIndex(new BufferAttribute(QUAD_INDICES, 1))
+		geo.setAttribute('position', new BufferAttribute(QUAD_POSITIONS, 3))
+		geo.setAttribute('uv', new BufferAttribute(QUAD_UVS, 2))
+
+		const originAttr = new InstancedBufferAttribute(new Float32Array(capacity * 3), 3)
+		const shapeAttr = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4)
+		originAttr.setUsage(DynamicDrawUsage)
+		shapeAttr.setUsage(DynamicDrawUsage)
+		geo.setAttribute('aTreeOrigin', originAttr)
+		geo.setAttribute('aTreeShape', shapeAttr)
+
+		const mesh = new Mesh(geo, material)
+		mesh.castShadow = bucket.castsShadow
+		// Impostor cards cast shadows onto terrain, but skip receiveShadow to avoid
+		// flat-card self-shadowing artifacts against their own depth silhouette.
+		mesh.receiveShadow = false
+		if (bucket.castsShadow && depthMaterial) {
+			mesh.customDepthMaterial = depthMaterial
+		}
+		mesh.frustumCulled = false
+		mesh.matrixAutoUpdate = false
+
+		if (bucket.mesh) {
+			sceneGroup.remove(bucket.mesh)
+			bucket.mesh.geometry.dispose()
+		}
+		bucket.mesh = mesh
+		bucket.capacity = capacity
+		sceneGroup.add(mesh)
+	}
+
+	const geo = bucket.mesh.geometry
+	const originAttr = geo.attributes.aTreeOrigin
+	const shapeAttr = geo.attributes.aTreeShape
+	const originArr = originAttr.array
+	const shapeArr = shapeAttr.array
+
+	let oOff = 0
+	let sOff = 0
+	for (const chunk of bucket.chunks.values()) {
+		originArr.set(chunk.origins, oOff)
+		shapeArr.set(chunk.shapes, sOff)
+		oOff += chunk.origins.length
+		sOff += chunk.shapes.length
+	}
+
+	geo.instanceCount = total
+	originAttr.clearUpdateRanges()
+	originAttr.addUpdateRange(0, oOff)
+	originAttr.needsUpdate = true
+	shapeAttr.clearUpdateRanges()
+	shapeAttr.addUpdateRange(0, sOff)
+	shapeAttr.needsUpdate = true
+}
+
 /**
- * VegetationInstances — Streams vegetation into capacity-managed InstancedMeshes
- * partitioned by (type, LOD, mesh, shadowTier).
- * - Mesh local transforms are pre-baked in useVegetation, so sub-meshes share one
- *   Float32Array with zero per-instance matrix composition.
- * - Far billboard tiles (>= 1024m) live in non-shadow-casting buckets to keep CSM fast.
+ * VegetationInstances — Streams near/mid 3D tree meshes (LOD 0–2) into per-mesh
+ * InstancedMeshes and all distant trees (LOD 3+) across all species into 2 unified
+ * multi-angle impostor draw calls (shadow-casting mid tier + non-shadow far tier).
  */
 const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensity }) => {
 	const camera = useThree((state) => state.camera)
 	const vegetationModels = useVegetation()
+
+	const [impostorAlbedo, impostorNormal] = useLoader(TextureLoader, [impostorAtlas.albedo, impostorAtlas.normal])
+	useEffect(() => {
+		if (impostorAlbedo) {
+			impostorAlbedo.colorSpace = SRGBColorSpace
+			impostorAlbedo.minFilter = LinearMipmapLinearFilter
+			impostorAlbedo.anisotropy = 4
+			impostorAlbedo.needsUpdate = true
+		}
+		if (impostorNormal) {
+			impostorNormal.minFilter = LinearMipmapLinearFilter
+			impostorNormal.anisotropy = 4
+			impostorNormal.needsUpdate = true
+		}
+	}, [impostorAlbedo, impostorNormal])
+
+	const { sunColor, sunDirection, skyColorHorizon, viewRange, rootSize, grassWindIntensity } = useTerrainStore(
+		useShallow((s) => ({
+			sunColor: s.sunColor,
+			sunDirection: s.sunDirection,
+			skyColorHorizon: s.skyColorHorizon,
+			viewRange: s.viewRange,
+			rootSize: s.rootSize,
+			grassWindIntensity: s.grassWindIntensity,
+		}))
+	)
+
+	// Shared multi-angle impostor material + lightweight 1-tap shadow depth material
+	const { impostorMaterial, impostorDepthMaterial } = useMemo(() => {
+		const state = useTerrainStore.getState()
+		const treeFrames = impostorAtlas.types.map((t) => new Vector4(t.centre[0], t.centre[1], t.centre[2], t.frameSize))
+
+		const uniforms = {
+			uTreeAlbedo: { value: impostorAlbedo },
+			uTreeNormal: { value: impostorNormal },
+			uTreeFrames: { value: treeFrames },
+			uTime: { value: 0 },
+			uWindIntensity: { value: state.grassWindIntensity },
+			sunColor: { value: new Color(state.sunColor) },
+			sunDirection: { value: state.sunDirection.clone() },
+			fogColor: { value: new Color(state.skyColorHorizon) },
+			fogDensity: { value: computeFogDensity(state.viewRange, state.rootSize) },
+		}
+		assignLightUniforms(uniforms)
+
+		const mat = new ShaderMaterial({
+			uniforms,
+			vertexShader: resolveShaderTemplate(impostorVert),
+			fragmentShader: resolveShaderTemplate(impostorFrag),
+			side: DoubleSide,
+			lights: true,
+		})
+
+		const depthMat = new ShaderMaterial({
+			uniforms: {
+				uTreeAlbedo: { value: impostorAlbedo },
+				uTreeFrames: { value: treeFrames },
+			},
+			vertexShader: resolveShaderTemplate(impostorDepthVert),
+			fragmentShader: resolveShaderTemplate(impostorDepthFrag),
+			side: DoubleSide,
+		})
+
+		return { impostorMaterial: mat, impostorDepthMaterial: depthMat }
+	}, [impostorAlbedo, impostorNormal])
+
+	useEffect(() => {
+		return () => {
+			impostorMaterial.dispose()
+			impostorDepthMaterial.dispose()
+		}
+	}, [impostorMaterial, impostorDepthMaterial])
+
+	// Sync live environment/wind uniforms on the impostor material (Color converts sRGB → linear)
+	useEffect(() => {
+		const u = impostorMaterial.uniforms
+		u.uWindIntensity.value = grassWindIntensity
+		u.sunDirection.value.copy(sunDirection)
+		u.sunColor.value.set(sunColor)
+		u.fogColor.value.set(skyColorHorizon)
+		u.fogDensity.value = computeFogDensity(viewRange, rootSize)
+	}, [impostorMaterial, sunColor, sunDirection, skyColorHorizon, viewRange, rootSize, grassWindIntensity])
+
 	const terrainQueries = useMemo(() => ({
 		sampleHeight: terrain.sampleHeight,
 		sampleChannel: terrain.sampleChannel,
@@ -140,9 +340,19 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 		terrain.paramsVersion,
 	])
 
+	// 3D mesh buckets (LOD 0–2)
 	const tileBucketsRef = useRef(new Map())
 	const bucketCache = useRef(new Map())
 	const dirtyBuckets = useRef(new Set())
+
+	// Unified multi-angle impostor buckets (2 total: 'mid' shadow-casting, 'far' non-shadow)
+	const tileImpostorTiersRef = useRef(new Map())
+	const impostorBucketsRef = useRef({
+		mid: { castsShadow: true, chunks: new Map(), mesh: null, capacity: 0 },
+		far: { castsShadow: false, chunks: new Map(), mesh: null, capacity: 0 },
+	})
+	const dirtyImpostorTiers = useRef(new Set())
+
 	const visibleTileKeys = useRef(new Set())
 	const pendingTiles = useRef([])
 	const queuedKeys = useRef(new Set())
@@ -160,6 +370,19 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 		bucketCache.current.clear()
 		tileBucketsRef.current.clear()
 		dirtyBuckets.current = new Set()
+
+		for (const tier of Object.values(impostorBucketsRef.current)) {
+			if (tier.mesh) {
+				sceneGroupRef.current?.remove(tier.mesh)
+				tier.mesh.geometry.dispose()
+				tier.mesh = null
+				tier.capacity = 0
+			}
+			tier.chunks.clear()
+		}
+		tileImpostorTiersRef.current.clear()
+		dirtyImpostorTiers.current = new Set()
+
 		visibleTileKeys.current = new Set()
 		pendingTiles.current = []
 		queuedKeys.current = new Set()
@@ -167,7 +390,7 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 
 	useEffect(() => {
 		if (!vegetationModels) {
-			if (bucketCache.current.size > 0 || tileBucketsRef.current.size > 0) {
+			if (bucketCache.current.size > 0 || tileBucketsRef.current.size > 0 || tileImpostorTiersRef.current.size > 0) {
 				teardown()
 				useTerrainStore.getState().invalidateShadows()
 			}
@@ -194,10 +417,24 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 				}
 			}
 			tileBucketsRef.current.delete(tileKey)
+
+			const impTier = tileImpostorTiersRef.current.get(tileKey)
+			if (impTier) {
+				if (impostorBucketsRef.current[impTier].chunks.delete(tileKey)) {
+					dirtyImpostorTiers.current.add(impTier)
+				}
+				tileImpostorTiersRef.current.delete(tileKey)
+			}
 		}
 
 		for (const { node } of leafTiles) {
-			if (tileBucketsRef.current.has(node.key) || queuedKeys.current.has(node.key)) continue
+			if (
+				tileBucketsRef.current.has(node.key) ||
+				tileImpostorTiersRef.current.has(node.key) ||
+				queuedKeys.current.has(node.key)
+			) {
+				continue
+			}
 			pendingTiles.current.push(node)
 			queuedKeys.current.add(node.key)
 		}
@@ -217,26 +454,51 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 		visibleTileKeys.current = nextVisibleTileKeys
 	}, [leafTiles, vegetationModels, terrainQueries, vegetationDensity, minTileSize, camera])
 
-	useFrame(() => {
+	useFrame(({ clock }) => {
+		impostorMaterial.uniforms.uTime.value = clock.getElapsedTime()
+
 		if (!vegetationModels || !sceneGroupRef.current) return
 		const queue = pendingTiles.current
 		const dirty = dirtyBuckets.current
-		if (queue.length === 0 && dirty.size === 0) return
+		const dirtyImp = dirtyImpostorTiers.current
+		if (queue.length === 0 && dirty.size === 0 && dirtyImp.size === 0) return
 
 		const start = performance.now()
 
 		while (queue.length > 0 && performance.now() - start < FRAME_BUDGET_MS) {
 			const node = queue.shift()
 			queuedKeys.current.delete(node.key)
-			if (!visibleTileKeys.current.has(node.key) || tileBucketsRef.current.has(node.key)) continue
+			if (!visibleTileKeys.current.has(node.key)) continue
+			if (tileBucketsRef.current.has(node.key) || tileImpostorTiersRef.current.has(node.key)) continue
 
 			const castsShadow = node.size <= SHADOW_MAX_TILE_SIZE
 			const bucketKeys = []
+			const impParts = []
+			let impTotalCount = 0
 
 			for (let typeIndex = 0; typeIndex < vegetationModels.length; typeIndex++) {
 				const vt = vegetationModels[typeIndex]
 				const actualLod = resolveVegetationLod(node.lod, vt)
-				if (actualLod < 0) continue
+				if (actualLod === -1) continue
+
+				if (actualLod === -2) {
+					// Distant LOD 3+: pack compact multi-angle impostor attributes
+					const imp = generateVegetationImpostorsForType(
+						node,
+						terrainQueries,
+						vt.definition,
+						typeIndex,
+						vt.impostorTypeIndex,
+						minTileSize,
+						vegetationDensity
+					)
+					if (imp.count > 0) {
+						impParts.push(imp)
+						impTotalCount += imp.count
+					}
+					continue
+				}
+
 				const lodMeshes = vt.lods[actualLod]
 				if (!lodMeshes) continue
 
@@ -258,6 +520,28 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 				}
 			}
 
+			if (impTotalCount > 0) {
+				let origins, shapes
+				if (impParts.length === 1) {
+					origins = impParts[0].origins
+					shapes = impParts[0].shapes
+				} else {
+					origins = new Float32Array(impTotalCount * 3)
+					shapes = new Float32Array(impTotalCount * 4)
+					let oOff = 0, sOff = 0
+					for (let i = 0; i < impParts.length; i++) {
+						origins.set(impParts[i].origins, oOff)
+						shapes.set(impParts[i].shapes, sOff)
+						oOff += impParts[i].origins.length
+						sOff += impParts[i].shapes.length
+					}
+				}
+				const tierKey = castsShadow ? 'mid' : 'far'
+				impostorBucketsRef.current[tierKey].chunks.set(node.key, { origins, shapes, count: impTotalCount })
+				tileImpostorTiersRef.current.set(node.key, tierKey)
+				dirtyImp.add(tierKey)
+			}
+
 			tileBucketsRef.current.set(node.key, bucketKeys)
 		}
 
@@ -273,7 +557,13 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 			if (performance.now() - start >= FRAME_BUDGET_MS) break
 		}
 
-		// Only invalidate CSM cascades when shadow-casting vegetation buckets actually changed
+		for (const tierKey of dirtyImp) {
+			dirtyImp.delete(tierKey)
+			const tier = impostorBucketsRef.current[tierKey]
+			syncImpostorBucketMesh(tier, sceneGroupRef.current, impostorMaterial, impostorDepthMaterial)
+			if (tier.castsShadow) shadowChanged = true
+		}
+
 		if (shadowChanged) useTerrainStore.getState().invalidateShadows()
 	})
 
@@ -281,16 +571,17 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 		return () => teardown()
 	}, [])
 
+	// Register all 3D tree materials + shared impostor material with CSM
 	const vegMaterials = useMemo(() => {
 		if (!vegetationModels) return null
-		const materials = new Set()
+		const materials = new Set([impostorMaterial])
 		for (const vt of vegetationModels) {
 			for (const meshes of Object.values(vt.lods)) {
 				for (const meshData of meshes) materials.add(meshData.material)
 			}
 		}
 		return Array.from(materials)
-	}, [vegetationModels])
+	}, [vegetationModels, impostorMaterial])
 	useCSMMaterial(vegMaterials)
 
 	return <group ref={sceneGroupRef} name='Vegetation' />

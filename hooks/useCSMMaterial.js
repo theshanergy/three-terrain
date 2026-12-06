@@ -1,24 +1,17 @@
 // Hook to register one or more materials with the Cascaded Shadow Map system.
-// Replaces the triplicated CSM registration pattern across Vegetation, Grass, and useTerrainMaterial.
+// Chains any existing material.onBeforeCompile hook so custom shader patches
+// (such as foliage specular taming) are preserved alongside CSM injection.
 
 import { useRef } from 'react'
 import { useFrame } from '@react-three/fiber'
 
 import useTerrainStore from '../store/terrainStore'
 
-/**
- * Registers materials with the CSM system when available.
- * Accepts either a single material or an iterable of materials.
- * Idempotent — already-registered materials are skipped.
- *
- * @param {Material|Iterable<Material>|null} materials
- */
 const useCSMMaterial = (materials) => {
 	const setupDone = useRef(new WeakSet())
 	const allDone = useRef(false)
 	const prevMaterials = useRef(materials)
 
-	// Reset allDone flag when materials change
 	if (prevMaterials.current !== materials) {
 		allDone.current = false
 		prevMaterials.current = materials
@@ -34,7 +27,15 @@ const useCSMMaterial = (materials) => {
 		for (const material of iter) {
 			if (!material) continue
 			if (setupDone.current.has(material)) continue
+			const prevCompile = material.onBeforeCompile
 			csm.setupMaterial(material)
+			if (prevCompile) {
+				const csmCompile = material.onBeforeCompile
+				material.onBeforeCompile = function (shader, renderer) {
+					csmCompile.call(this, shader, renderer)
+					prevCompile.call(this, shader, renderer)
+				}
+			}
 			material.needsUpdate = true
 			setupDone.current.add(material)
 			pending = true

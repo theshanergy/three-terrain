@@ -1,27 +1,49 @@
 import { useMemo } from 'react'
-import { BufferAttribute, Matrix4 } from 'three'
+import { Matrix4 } from 'three'
 import { useGLTF } from '@react-three/drei'
 
 import useTerrainStore from '../store/terrainStore'
 import { getModelVegetation } from '../utils/terrain/layerUtils'
+import impostorAtlas from '../config/treeImpostorAtlas.json'
 
 const selectTerrainLayers = (state) => state.terrainLayers
+
+// Offroadearth foliage tuning:
+// - Grazing-angle Fresnel F90 taming prevents dense pine crowns from glowing pale at rims.
+// - Near LODs use a sharper cutout (0.42); mid LOD2 uses a looser cutoff (0.24) so mipmapped
+//   canopies retain their visual mass instead of thinning to skeletal trunks.
+const FOLIAGE_SPECULAR_F90 = 0.1
+const FOLIAGE_NEAR_ALPHA_TEST = 0.42
+const FOLIAGE_DISTANT_ALPHA_TEST = 0.24
+
+function tameTreeFoliageSpecular(material) {
+	const prevCompile = material.onBeforeCompile
+	material.onBeforeCompile = function (shader, renderer) {
+		prevCompile?.call(this, shader, renderer)
+		if (shader.fragmentShader.includes('// tree-foliage-specular')) return
+		shader.fragmentShader = shader.fragmentShader.replace(
+			'#include <lights_physical_fragment>',
+			`#include <lights_physical_fragment>
+// tree-foliage-specular
+material.specularF90 = ${FOLIAGE_SPECULAR_F90.toFixed(2)};`
+		)
+	}
+	const prevKey = material.customProgramCacheKey?.bind(material)
+	material.customProgramCacheKey = () => `${prevKey ? prevKey() : ''}|treefoliagef90`
+}
 
 /**
  * useVegetation Hook
  *
- * Loads and caches vegetation models at different LOD levels based on layer vegetation config.
- * - Preserves compact Draco/KHR_mesh_quantization GPU vertex buffers directly without
- *   cloning or mutating quantized position attributes.
- * - Converts alpha-blended foliage/billboards to crisp alpha-cutout opaque materials so they
- *   benefit from early-Z and cast accurate leaf-shaped CSM shadows.
- * - Memoizes strictly on model-vegetation config so editing unrelated terrain layers never
- *   rebuilds vegetation.
+ * Loads and caches cleaned 3-LOD tree models from pine_trees.glb and binds each
+ * species to its multi-angle baked impostor row in treeImpostorAtlas.json.
+ * - Preserves compact Draco/KHR_mesh_quantization GPU vertex buffers directly.
+ * - Converts alpha-blended foliage to opaque alpha-cutout with tamed grazing Fresnel F90
+ *   and distance-tuned alphaTest for crisp shadows and full canopy mass.
  */
 const useVegetation = () => {
 	const terrainLayers = useTerrainStore(selectTerrainLayers)
 
-	// Derive stable model vegetation config keyed by serialized definition
 	const vegConfigKey = useMemo(() => {
 		const types = getModelVegetation(terrainLayers)
 		return JSON.stringify(types)
@@ -49,7 +71,8 @@ const useVegetation = () => {
 			modelMap.set(modelPath, gltfs[index])
 		})
 
-		const cutoutClones = new Map()
+		const cutoutClonesNear = new Map()
+		const cutoutClonesDistant = new Map()
 
 		return vegetationTypes.map((type) => {
 			const lods = {}
@@ -59,7 +82,7 @@ const useVegetation = () => {
 				return null
 			}
 
-			const lodLevels = ['lod0', 'lod1', 'lod2', 'lod3']
+			const lodLevels = ['lod0', 'lod1', 'lod2']
 			let lastValidMeshName = null
 
 			lodLevels.forEach((lodKey, lodIndex) => {
@@ -73,55 +96,33 @@ const useVegetation = () => {
 					return
 				}
 
+				const isDistantLod = lodIndex >= 2
+				const cloneCache = isDistantLod ? cutoutClonesDistant : cutoutClonesNear
+				const alphaCutoff = isDistantLod ? FOLIAGE_DISTANT_ALPHA_TEST : FOLIAGE_NEAR_ALPHA_TEST
+
 				const meshes = []
 				vegetation.traverse((child) => {
-					if (!child.isMesh) return
+					if (!child.isMesh || child.name.startsWith('UCX_')) return
 
-					const useSphericalNormals = type.sphericalNormals?.[lodKey]
-					const geometry = useSphericalNormals ? child.geometry.clone() : child.geometry
-
-					if (useSphericalNormals) {
-						const uvs = geometry.attributes.uv
-						const srcNorm = geometry.attributes.normal
-						if (srcNorm && uvs) {
-							const floatNorm = new Float32Array(srcNorm.count * 3)
-							for (let i = 0; i < srcNorm.count; i++) {
-								const centerU = (uvs.getX(i) - 0.5) * 2
-								const centerV = (uvs.getY(i) - 0.5) * 2
-								const nx = centerU * 0.5
-								const ny = 0.8 + centerV * 0.2
-								const nz = 0.1
-								const invLen = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz)
-								floatNorm[i * 3] = nx * invLen
-								floatNorm[i * 3 + 1] = ny * invLen
-								floatNorm[i * 3 + 2] = nz * invLen
-							}
-							geometry.setAttribute('normal', new BufferAttribute(floatNorm, 3))
-						}
-					}
-
-					// Capture child local transform (essential for KHR_mesh_quantization node scale/translation)
 					const meshTransform = new Matrix4()
 					meshTransform.compose(child.position, child.quaternion, child.scale)
 
-					// Convert transparent foliage/billboard materials to crisp opaque alpha-cutout:
-					// enables early-Z occlusion, eliminates transparent sort halos, and lets CSM
-					// shadow maps cast accurate needle silhouettes instead of solid cards.
 					let mat = child.material
 					if (mat.transparent && !mat.depthWrite) {
-						let clone = cutoutClones.get(mat)
+						let clone = cloneCache.get(mat)
 						if (!clone) {
 							clone = mat.clone()
 							clone.transparent = false
 							clone.depthWrite = true
-							clone.alphaTest = 0.35
-							cutoutClones.set(mat, clone)
+							clone.alphaTest = alphaCutoff
+							tameTreeFoliageSpecular(clone)
+							cloneCache.set(mat, clone)
 						}
 						mat = clone
 					}
 
 					meshes.push({
-						geometry,
+						geometry: child.geometry,
 						material: mat,
 						transform: meshTransform.elements,
 					})
@@ -135,12 +136,16 @@ const useVegetation = () => {
 
 			const lodKeys = Object.keys(lods).map(Number)
 			const maxAvailableLod = lodKeys.length > 0 ? Math.max(...lodKeys) : -1
+			const impostorTypeIndex = type.impostor
+				? impostorAtlas.types.findIndex((t) => t.name === type.name)
+				: -1
 
 			return {
 				name: type.name,
 				definition: type,
 				lods,
 				maxAvailableLod,
+				impostorTypeIndex,
 			}
 		}).filter(Boolean)
 	}, [gltfs, vegetationTypes, uniqueModels])
