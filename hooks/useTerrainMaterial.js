@@ -101,6 +101,8 @@ function generateShader(layers) {
 						? ' * snowBiomeMask'
 						: ''
 
+		const normalUvMult = layer.normalUvScale !== undefined ? layer.normalUvScale.toFixed(4) : '1.0'
+
 		if (index === 0) {
 			body += `float b0 = (${blendExpr}) * uL0Opacity${biomeGate};\n`
 			if (hasAlbedo) {
@@ -109,7 +111,7 @@ function generateShader(layers) {
 				body += `vec3 c0 = uL0Tint;\n`
 			}
 			if (hasNormal) {
-				body += `vec3 fn = sampleLayerNormal(uL0Normal, vWorldPos.xz * uL0UVScale, terrainNormal, detailNormalWeight);\n`
+				body += `vec3 fn = sampleLayerNormal(uL0Normal, vWorldPos.xz * (uL0UVScale * ${normalUvMult}), terrainNormal, detailNormalWeight);\n`
 			} else {
 				body += `vec3 fn = terrainNormal;\n`
 			}
@@ -125,7 +127,7 @@ function generateShader(layers) {
 				body += `\tvec3 c${index} = ${prefix}Tint;\n`
 			}
 			if (hasNormal) {
-				body += `\tvec3 n${index} = sampleLayerNormal(${prefix}Normal, vWorldPos.xz * ${prefix}UVScale, terrainNormal, detailNormalWeight);\n`
+				body += `\tvec3 n${index} = sampleLayerNormal(${prefix}Normal, vWorldPos.xz * (${prefix}UVScale * ${normalUvMult}), terrainNormal, detailNormalWeight);\n`
 			} else {
 				body += `\tvec3 n${index} = terrainNormal;\n`
 			}
@@ -137,8 +139,6 @@ function generateShader(layers) {
 			body += `}\n`
 		}
 	})
-
-	body += `fc *= 1.0 + breakup * 0.15;\n`
 
 	return { uniformDecls, body }
 }
@@ -191,6 +191,7 @@ const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTextur
 			uHeightmapAtlas: { value: heightAtlasTexture },
 			uNormalAtlas: { value: normalAtlasTexture },
 			uDetailNoise: { value: detailTexture },
+			uDesertSlopeAlbedo: { value: getCachedTexture('/assets/images/ground/terrain_sand.jpg', true) },
 			uTerrainSize: { value: state.terrainSize },
 			uTerrainHeightScale: { value: state.terrainHeightScale },
 			uSegments: { value: state.tileResolution },

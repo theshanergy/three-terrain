@@ -123,38 +123,39 @@ export const TERRAIN_DEFAULTS = {
 				{ input: 'slope', range: [0.09, 0.22], noise: 0.05 },
 			],
 		},
-		// Natural sandy beaches & shallow seafloor: stays full above the coastal
-		// grass start so beaches transition straight into meadows or dunes with
-		// zero exposed mud seam.
+		// Natural sandy beaches & shallow seafloor: uses the same clean sand albedo
+		// as dunes without a normal map so wave-washed shorelines stay smooth.
 		{
 			name: 'beach',
-			tint: '#e6d7b8',
+			tint: '#ffffff',
+			textures: {
+				albedo: '/assets/images/ground/sand.jpg',
+			},
+			uvScale: 0.25,
+			blend: [
+				{ input: 'height', range: [0.388, 0.375], noise: 0.008 },
+				{ input: 'slope', range: [0.28, 0.12], noise: 0.04 },
+			],
+		},
+		// Open desert & wind-sculpted sand dunes: pure sand.jpg + sand_normal.jpg
+		// at 0.33x normal scale (matching 4x4builder). Stays spotless on open
+		// dunes while climbing partway up foothills before handing off to gritty
+		// weathered desert slopes and sandstone ridges.
+		{
+			name: 'sand',
+			tint: '#ffffff',
 			textures: {
 				albedo: '/assets/images/ground/sand.jpg',
 				normal: '/assets/images/ground/sand_normal.jpg',
 			},
-			uvScale: 0.032,
-			blend: [
-				{ input: 'height', range: [0.388, 0.375], noise: 0.008 },
-				{ input: 'slope', range: [0.22, 0.06], noise: 0.045 },
-			],
-		},
-		// Open desert & wind-sculpted sand dunes (gated to arid/steppe climate zones)
-		// Stays full beneath sparse steppe grass so dunes blend straight into grass.
-		{
-			name: 'sand',
-			tint: '#dfc798',
-			textures: {
-				albedo: '/assets/images/ground/terrain_sand.jpg',
-				normal: '/assets/images/ground/sand_normal.jpg',
-			},
-			uvScale: 0.022,
+			uvScale: 0.25,
+			normalUvScale: 0.33,
 			opacity: 1.0,
 			blend: [
 				{ input: 'grassCoverage', range: [0.98, 0.45] },
-				{ input: 'height', range: [0.359, 0.364] },
-				{ input: 'height', range: [0.475, 0.430], noise: 0.024 },
-				{ input: 'slope', range: [0.24, 0.06], noise: 0.06 },
+				{ input: 'height', range: [0.365, 0.374], noise: 0.003 },
+				{ input: 'height', range: [0.445, 0.402], noise: 0.025 },
+				{ input: 'slope', range: [0.20, 0.065], noise: 0.055 },
 			],
 		},
 		{

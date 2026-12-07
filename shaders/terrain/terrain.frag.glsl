@@ -23,6 +23,7 @@ uniform float uWaterLevel;
 uniform sampler2D uHeightmapAtlas;
 uniform sampler2D uNormalAtlas;
 uniform sampler2D uDetailNoise;
+uniform sampler2D uDesertSlopeAlbedo;
 uniform float uTerrainSize;
 uniform float uTerrainHeightScale;
 %%LAYER_UNIFORMS%%
@@ -101,10 +102,13 @@ void main() {
 
 	// Deterministic climate masks (exact match with heightmap compute shader)
 	vec2 climateP = vWorldPos.xz / uTerrainSize + climateSeedOffset();
+	float climateC = climateContinent(climateP).x;
 	float climateM = climateMoisture(climateP).x;
+	float climateO = climateOrogeny(climateP).x;
 	float climateDry = climateDryW(climateM);
 	float climateHumid = climateHumidW(climateM);
 	float climateBeach = climateBeachW(climateP, climateM);
+	float climateMountain = climateInlandW(climateC) * climateOrogenyW(climateO);
 
 	// Natural sandy beach mask: seafloor stays sandy for bright turquoise shallows;
 	// above water, mask opens strictly wider than heightmap's beachSetback so every
@@ -123,21 +127,59 @@ void main() {
 	// --- Generated layer blend, sample, and composite ---
 	%%LAYER_BODY%%
 
-	// Organic painterly multi-scale tonal modulation (keeps mid-distance meadows rich and varied)
+	// Mask for pure open dunes & smooth sandy beaches (keeps them spotless like
+	// 4x4builder). As dunes transition and climb up into desert mountains or steep
+	// foothills, cleanSandMask drops back to 0 so gritty weathered desert slopes,
+	// rocky sandstone contrast, and full erosion gully AO return naturally.
+	float heightAboveWater = vWorldPos.y - uWaterLevel;
+	float mountainTransition = clamp(
+		smoothstep(0.05, 0.48, climateMountain)
+		+ smoothstep(0.05, 0.125, slopeAmount) * 0.85
+		+ smoothstep(0.398, 0.438, normalizedHeight + breakup * 0.018) * 0.85,
+		0.0, 1.0
+	);
+	float openDuneW = aridBiomeMask * smoothstep(0.04, -0.18, climateM)
+		* (1.0 - grassCoverage) * (1.0 - mountainTransition);
+	float smoothBeachW = beachBiomeMask * (1.0 - smoothstep(10.0, 48.0, heightAboveWater))
+		* (1.0 - grassCoverage) * (1.0 - smoothstep(0.08, 0.18, slopeAmount));
+	float cleanSandMask = clamp(max(openDuneW, smoothBeachW), 0.0, 1.0);
+
+	// Gritty weathered desert scree/alluvial slope texture (terrain_sand.jpg) where
+	// clean rolling dunes transition and climb up mountain foothills & rocky flanks.
+	float desertSlopeW = aridBiomeMask * (1.0 - grassCoverage) * mountainTransition
+		* (1.0 - smoothstep(0.20, 0.34, slopeAmount))
+		* smoothstep(uWaterLevel + 6.0, uWaterLevel + 28.0, vWorldPos.y);
+	if (desertSlopeW > 0.01) {
+		vec3 grittySlope = sampleLayerAlbedo(uDesertSlopeAlbedo, vWorldPos.xz, vWorldPos.y, 0.022, macroWeight, cliffWeight * 0.4)
+			* vec3(0.92, 0.84, 0.72);
+		float climbBlend = clamp(desertSlopeW * (0.72 + breakup * 0.25), 0.0, 0.92);
+		fc = mix(fc, grittySlope, climbBlend);
+		// Dampen dune-ripple normal slightly as windblown sand turns to gritty mountain scree
+		fn = normalize(mix(fn, terrainNormal, climbBlend * 0.55));
+	}
+
+	// Detail breakup + painterly tonal modulation (strong on mountains/foothills/meadows, restrained on pure open dunes)
+	fc *= 1.0 + breakup * mix(0.15, 0.025, cleanSandMask);
 	float macro01 = clamp(macroNoise * 0.5 + 0.5, 0.0, 1.0);
 	float micro01 = clamp(microPatch * 0.5 + 0.5, 0.0, 1.0);
 	vec3 warmCoolShift = mix(vec3(0.88, 0.94, 1.03), vec3(1.11, 1.04, 0.88), macro01);
 	float patchTone = mix(0.88, 1.12, micro01);
-	// Keep sweeping sand dunes slightly cleaner and more cohesive than mottled meadows
-	float toneStrength = mix(0.42, 0.24, climateDry * (1.0 - grassCoverage));
+	float toneStrength = mix(0.42, 0.06, cleanSandMask);
 	fc *= mix(vec3(1.0), warmCoolShift * patchTone, toneStrength);
 
-	// Biome-coherent rock & alpine scree shading:
-	// - Desert cliffs/mesas warm from cool slate toward sunlit desert sandstone/ochre
+	// Biome-coherent rock, desert foothill contrast & alpine scree shading:
+	// - Desert cliffs & rocky crags shift from dark cool slate toward warm sun-baked
+	//   sandstone/ochre so mountains harmonize naturally with gritty foothills & dunes.
 	// - High alpine bare ground above treeline shifts toward cool granite scree (no brown mud band)
-	float exposedRockMask = smoothstep(0.10, 0.26, slopeAmount);
+	float exposedRockMask = smoothstep(0.09, 0.24, slopeAmount);
 	if (exposedRockMask * climateDry > 0.01) {
-		fc = mix(fc, fc * vec3(1.22, 0.96, 0.72), exposedRockMask * climateDry * 0.72);
+		vec3 sandstoneRock = fc * vec3(1.48, 1.12, 0.82) + vec3(0.032, 0.020, 0.010);
+		fc = mix(fc, sandstoneRock, exposedRockMask * climateDry * 0.82);
+	}
+	float desertFoothillW = climateDry * (1.0 - grassCoverage) * mountainTransition * (1.0 - exposedRockMask * 0.45);
+	if (desertFoothillW > 0.01) {
+		float screeVar = mix(0.82, 1.08, clamp(erosion * 0.70 + micro01 * 0.30, 0.0, 1.0));
+		fc *= mix(vec3(1.0), vec3(1.03, 0.94, 0.82) * screeVar, desertFoothillW * 0.55);
 	}
 	float alpineScreeMask = smoothstep(0.45, 0.50, normalizedHeight + breakup * 0.02)
 		* (1.0 - grassCoverage) * (1.0 - aridBiomeMask) * (1.0 - smoothstep(0.50, 0.55, normalizedHeight));
@@ -162,30 +204,8 @@ void main() {
 		fc *= mix(1.0, strataTone, strataMask * 0.55);
 	}
 
-	// Wind-swept sand ripple micro-normal & warm dune crest shading on open dunes/beaches
-	float heightAboveWater = vWorldPos.y - uWaterLevel;
-	float drySandMask = clamp(
-		max(aridBiomeMask * (1.0 - grassCoverage), beachBiomeMask * (1.0 - smoothstep(10.0, 48.0, heightAboveWater)))
-		* (1.0 - smoothstep(0.12, 0.25, slopeAmount))
-		* smoothstep(0.5, 5.5, heightAboveWater),
-		0.0, 1.0
-	);
-	if (drySandMask > 0.01) {
-		// Delicate wind ripples aligned with dune wind axis (fades smoothly with distance)
-		float rippleFade = 1.0 - smoothstep(60.0, 260.0, cameraDist);
-		if (rippleFade > 0.01) {
-			vec2 windCoord = vec2(
-				dot(vWorldPos.xz, vec2(0.82, 0.5724)),
-				dot(vWorldPos.xz, vec2(-0.5724, 0.82))
-			);
-			float rPhase = windCoord.x * 2.1 + sin(windCoord.y * 0.24 + breakup * 2.5) * 1.4;
-			float rSlope = cos(rPhase) * 0.036 * drySandMask * rippleFade;
-			fn = normalize(fn + vec3(0.82, 0.0, 0.5724) * rSlope);
-		}
-		// Subtle warm golden lift on sunlit dune crests & deep ochre in slip-face troughs
-		float crestWarmth = smoothstep(-0.22, 0.22, dot(terrainNormal.xz, vec2(0.82, 0.5724)));
-		fc *= mix(vec3(0.92, 0.88, 0.84), vec3(1.06, 1.03, 0.96), crestWarmth * drySandMask * 0.55);
-	}
+	// Dry sand sheen mask (used below for subtle quartz-grain sun glint)
+	float drySandMask = cleanSandMask * smoothstep(0.5, 5.5, heightAboveWater);
 
 	// Mossy shaded pine-needle forest floor grounding under tree stands (kept rich, never muddy black)
 	float forestFloor = smoothstep(0.05, 0.72, trees) * (1.0 - smoothstep(0.22, 0.40, slopeAmount));
@@ -213,9 +233,10 @@ void main() {
 	#include <lights_fragment_begin>
 	#include <lights_fragment_end>
 
-	// Sculptural erosion crevice ambient occlusion (readable cool sky-lit gullies, crisp ridges)
-	float creviceAO = mix(0.68, 1.12, erosion);
-	float cavityDarken = mix(0.80, 1.06, erosion);
+	// Sculptural erosion crevice ambient occlusion (readable cool sky-lit gullies, crisp ridges;
+	// softened on pure wind-swept dunes/beaches so sand stays clean and luminous)
+	float creviceAO = mix(mix(0.68, 1.12, erosion), 1.0, cleanSandMask * 0.85);
+	float cavityDarken = mix(mix(0.80, 1.06, erosion), 1.0, cleanSandMask * 0.85);
 
 	// Subtle indirect sunlit bounce from sky/earth + shadow-preserving direct sun
 	vec3 finalColor = reflectedLight.directDiffuse * cavityDarken

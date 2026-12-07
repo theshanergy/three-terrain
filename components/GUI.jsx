@@ -255,7 +255,7 @@ const buildLayerControls = (layers) => {
 				label: 'uvScale',
 				value: layer.uvScale,
 				min: 0.001,
-				max: 0.1,
+				max: 1.0,
 				step: 0.001,
 				onChange: (v) => updateLayer(n, 'uvScale', v),
 			}
