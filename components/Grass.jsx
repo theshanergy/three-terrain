@@ -17,7 +17,7 @@ import { useShallow } from 'zustand/react/shallow'
 
 import { useTerrainContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
-import { getLighting, useLighting } from '../store/environmentStore'
+import { getLighting, useLighting, weatherFrame } from '../store/environmentStore'
 import useCSMMaterial from '../hooks/useCSMMaterial'
 import { TERRAIN_DEFAULTS } from '../config/terrain'
 import { NO_REFLECTION_LAYER } from '../config/renderer'
@@ -275,7 +275,7 @@ function GrassFieldSystem({ performanceDegraded }) {
 	}, [sharedUniforms, grassColor])
 
 	useEffect(() => {
-		sharedUniforms.uBounceColor.value.copy(lighting.bounceColor)
+		sharedUniforms.uBounceColor.value.copy(lighting.bounceColor).multiplyScalar(weatherFrame.atmosphere.envScale)
 	}, [sharedUniforms, lighting])
 
 	useEffect(() => {
@@ -304,6 +304,7 @@ function GrassFieldSystem({ performanceDegraded }) {
 		const store = useTerrainStore.getState()
 
 		sharedUniforms.drawPos.value.set(camX, camZ)
+		sharedUniforms.uBounceColor.value.copy(getLighting().bounceColor).multiplyScalar(weatherFrame.atmosphere.envScale)
 
 		const hScale = store.terrainHeightScale
 		const waterLevel = store.waterHeight * hScale

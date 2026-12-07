@@ -57,12 +57,12 @@ float smoothRange(float a, float b, float x) {
 	return t * t * (3.0 - 2.0 * t);
 }
 
-// Exact match with terrain.frag.glsl heightBlend.
+// Exact match with terrain.frag.glsl heightBlend (ORE full luminance contrast).
 float heightBlend(float hA, float hB, float blend, float contrast) {
 	if (blend <= 0.001) return 0.0;
 	if (blend >= 0.999) return 1.0;
-	float ha = hA * 0.5 + (1.0 - blend);
-	float hb = hB * 0.5 + blend;
+	float ha = hA + (1.0 - blend);
+	float hb = hB + blend;
 	float ma = max(ha, hb) - contrast;
 	float ba = max(ha - ma, 0.0);
 	float bb = max(hb - ma, 0.0);

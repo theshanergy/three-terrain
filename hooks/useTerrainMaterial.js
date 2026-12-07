@@ -60,6 +60,19 @@ function generateShader(layers) {
 	let uniformDecls = ''
 	let body = ''
 
+	// Deduplicate albedo/normal sampler2D declarations across layers sharing identical texture paths
+	const albedoSamplerMap = new Map()
+	const normalSamplerMap = new Map()
+	const internSampler = (map, path, prefix) => {
+		let name = map.get(path)
+		if (!name) {
+			name = `${prefix}${map.size}`
+			map.set(path, name)
+			uniformDecls += `uniform sampler2D ${name};\n`
+		}
+		return name
+	}
+
 	layers.forEach((layer, index) => {
 		const prefix = `uL${index}`
 		const hasAlbedo = !!layer.textures?.albedo
@@ -69,8 +82,8 @@ function generateShader(layers) {
 
 		if (!isRenderable) return
 
-		if (hasAlbedo) uniformDecls += `uniform sampler2D ${prefix}Albedo;\n`
-		if (hasNormal) uniformDecls += `uniform sampler2D ${prefix}Normal;\n`
+		const albedoSampler = hasAlbedo ? internSampler(albedoSamplerMap, layer.textures.albedo, 'uTexA') : null
+		const normalSampler = hasNormal ? internSampler(normalSamplerMap, layer.textures.normal, 'uTexN') : null
 		uniformDecls += `uniform float ${prefix}UVScale;\n`
 		uniformDecls += `uniform float ${prefix}CoarseUVScale;\n`
 		uniformDecls += `uniform float ${prefix}Opacity;\n`
@@ -101,42 +114,54 @@ function generateShader(layers) {
 				? ' * beachBiomeMask'
 				: layer.name === 'sand'
 					? ' * aridBiomeMask'
-					: layer.name === 'snow'
-						? ' * snowBiomeMask'
-						: ''
+					: layer.name === 'dryMeadow'
+						? ' * (1.0 - aridBiomeMask)'
+						: layer.name === 'snow'
+							? ' * snowBiomeMask'
+							: ''
 
 		const normalUvMult = layer.normalUvScale !== undefined ? layer.normalUvScale.toFixed(4) : '1.0'
-		const antiTileExpr = layer.antiTile ? 'antiTileBlend' : '0.0'
+		const useAntiTile = !!layer.antiTile
 
 		if (index === 0) {
 			body += `float b0 = (${blendExpr}) * uL0Opacity${biomeGate};\n`
+			body += `float altMix0 = 0.0;\n`
 			if (hasAlbedo) {
-				body += `vec3 c0 = sampleLayerAlbedo(uL0Albedo, vWorldPos.xz, vWorldPos.y, uL0UVScale, uL0CoarseUVScale, ${antiTileExpr}, macroWeight, cliffWeight * 0.5)${hasTint ? ' * uL0Tint' : ''};\n`
+				body += useAntiTile
+					? `vec3 c0 = sampleAntiTileAlbedo(${albedoSampler}, vWorldPos.xz, uL0UVScale, uL0CoarseUVScale, farBlend, midBlend, altWeight, meadowBreakup, altMix0)${hasTint ? ' * uL0Tint' : ''};\n`
+					: `vec3 c0 = sampleLayerAlbedo(${albedoSampler}, vWorldPos.xz, vWorldPos.y, uL0UVScale, uL0CoarseUVScale, macroWeight, cliffWeight * 0.5)${hasTint ? ' * uL0Tint' : ''};\n`
 			} else {
 				body += `vec3 c0 = uL0Tint;\n`
 			}
 			if (hasNormal) {
-				body += `vec3 fn = sampleLayerNormal(uL0Normal, vWorldPos.xz * (uL0UVScale * ${normalUvMult}), terrainNormal, detailNormalWeight);\n`
+				body += useAntiTile
+					? `vec3 fn = sampleAntiTileNormal(${normalSampler}, vWorldPos.xz, uL0UVScale * ${normalUvMult}, terrainNormal, farBlend, altMix0);\n`
+					: `vec3 fn = sampleLayerNormal(${normalSampler}, vWorldPos.xz * (uL0UVScale * ${normalUvMult}), terrainNormal, detailNormalWeight);\n`
 			} else {
 				body += `vec3 fn = terrainNormal;\n`
 			}
 			body += `vec3 fc = c0 * b0;\n`
-			body += `float fh = dot(c0, vec3(0.299, 0.587, 0.114));\n`
+			body += `float fh = dot(c0, LUMA);\n`
 		} else {
 			body += `float b${index} = (${blendExpr}) * ${prefix}Opacity${biomeGate};\n`
-			body += `if (b${index} > 0.001) {\n`
+			body += `if (b${index} > 0.004) {\n`
+			body += `\tfloat altMix${index} = 0.0;\n`
 			if (hasAlbedo) {
 				const cliffScale = layer.name === 'rock' ? 'cliffWeight' : '0.0'
-				body += `\tvec3 c${index} = sampleLayerAlbedo(${prefix}Albedo, vWorldPos.xz, vWorldPos.y, ${prefix}UVScale, ${prefix}CoarseUVScale, ${antiTileExpr}, macroWeight, ${cliffScale})${hasTint ? ` * ${prefix}Tint` : ''};\n`
+				body += useAntiTile
+					? `\tvec3 c${index} = sampleAntiTileAlbedo(${albedoSampler}, vWorldPos.xz, ${prefix}UVScale, ${prefix}CoarseUVScale, farBlend, midBlend, altWeight, meadowBreakup, altMix${index})${hasTint ? ` * ${prefix}Tint` : ''};\n`
+					: `\tvec3 c${index} = sampleLayerAlbedo(${albedoSampler}, vWorldPos.xz, vWorldPos.y, ${prefix}UVScale, ${prefix}CoarseUVScale, macroWeight, ${cliffScale})${hasTint ? ` * ${prefix}Tint` : ''};\n`
 			} else {
 				body += `\tvec3 c${index} = ${prefix}Tint;\n`
 			}
 			if (hasNormal) {
-				body += `\tvec3 n${index} = sampleLayerNormal(${prefix}Normal, vWorldPos.xz * (${prefix}UVScale * ${normalUvMult}), terrainNormal, detailNormalWeight);\n`
+				body += useAntiTile
+					? `\tvec3 n${index} = sampleAntiTileNormal(${normalSampler}, vWorldPos.xz, ${prefix}UVScale * ${normalUvMult}, terrainNormal, farBlend, altMix${index});\n`
+					: `\tvec3 n${index} = sampleLayerNormal(${normalSampler}, vWorldPos.xz * (${prefix}UVScale * ${normalUvMult}), terrainNormal, detailNormalWeight);\n`
 			} else {
 				body += `\tvec3 n${index} = terrainNormal;\n`
 			}
-			body += `\tfloat h${index} = dot(c${index}, vec3(0.299, 0.587, 0.114));\n`
+			body += `\tfloat h${index} = dot(c${index}, LUMA);\n`
 			body += `\tfloat hb${index} = heightBlend(fh, h${index}, b${index}, 0.2);\n`
 			body += `\tfc = mix(fc, c${index}, hb${index});\n`
 			body += `\tfn = mix(fn, n${index}, hb${index});\n`
@@ -145,7 +170,7 @@ function generateShader(layers) {
 		}
 	})
 
-	return { uniformDecls, body }
+	return { uniformDecls, body, albedoSamplerMap, normalSamplerMap }
 }
 
 const selectParams = (state) => ({
@@ -168,7 +193,7 @@ const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTextur
 		if (!heightAtlasTexture || !normalAtlasTexture || !detailTexture) return null
 
 		const layers = useTerrainStore.getState().terrainLayers
-		const { uniformDecls, body } = generateShader(layers)
+		const { uniformDecls, body, albedoSamplerMap, normalSamplerMap } = generateShader(layers)
 		const fragSrc = terrainFrag
 			.replace('%%LAYER_UNIFORMS%%', uniformDecls)
 			.replace('%%CLIMATE%%', climateGlsl)
@@ -200,18 +225,22 @@ const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTextur
 			...weatherUniforms,
 		}
 
+		for (const [path, samplerName] of albedoSamplerMap.entries()) {
+			uniforms[samplerName] = { value: getCachedTexture(path, true) }
+		}
+		for (const [path, samplerName] of normalSamplerMap.entries()) {
+			uniforms[samplerName] = { value: getCachedTexture(path, false) }
+		}
+
 		layers.forEach((layer, index) => {
 			const prefix = `uL${index}`
 			const hasAlbedo = !!layer.textures?.albedo
-			const hasNormal = !!layer.textures?.normal
 			const hasTint = layer.tint !== undefined
 			if (!hasAlbedo && !hasTint) return
 
 			const uvScale = layer.uvScale ?? 0.02
-			if (hasAlbedo) uniforms[`${prefix}Albedo`] = { value: getCachedTexture(layer.textures.albedo, true) }
-			if (hasNormal) uniforms[`${prefix}Normal`] = { value: getCachedTexture(layer.textures.normal, false) }
 			uniforms[`${prefix}UVScale`] = { value: uvScale }
-			uniforms[`${prefix}CoarseUVScale`] = { value: layer.coarseUvScale ?? uvScale * 0.21 }
+			uniforms[`${prefix}CoarseUVScale`] = { value: layer.coarseUvScale ?? uvScale * 0.193 }
 			uniforms[`${prefix}Opacity`] = { value: layer.opacity ?? 1.0 }
 			if (hasTint) uniforms[`${prefix}Tint`] = { value: hexToFloat3(layer.tint) }
 
@@ -255,11 +284,9 @@ const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTextur
 			const prefix = `uL${index}`
 			const uvScale = layer.uvScale ?? 0.02
 			if (u[`${prefix}UVScale`]) u[`${prefix}UVScale`].value = uvScale
-			if (u[`${prefix}CoarseUVScale`]) u[`${prefix}CoarseUVScale`].value = layer.coarseUvScale ?? uvScale * 0.21
+			if (u[`${prefix}CoarseUVScale`]) u[`${prefix}CoarseUVScale`].value = layer.coarseUvScale ?? uvScale * 0.193
 			if (u[`${prefix}Opacity`]) u[`${prefix}Opacity`].value = layer.opacity ?? 1.0
 			if (u[`${prefix}Tint`] && layer.tint !== undefined) setColorHex(u[`${prefix}Tint`], layer.tint)
-			if (u[`${prefix}Albedo`] && layer.textures?.albedo) u[`${prefix}Albedo`].value = getCachedTexture(layer.textures.albedo, true)
-			if (u[`${prefix}Normal`] && layer.textures?.normal) u[`${prefix}Normal`].value = getCachedTexture(layer.textures.normal, false)
 
 			;(layer.blend || []).forEach((cond, cIdx) => {
 				const condUniform = u[`${prefix}C${cIdx}`]
@@ -273,7 +300,7 @@ const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTextur
 	// Live lighting/bounce sync
 	useEffect(() => {
 		if (!material) return
-		material.uniforms.uBounceColor.value.copy(lighting.bounceColor)
+		material.uniforms.uBounceColor.value.copy(lighting.bounceColor).multiplyScalar(weatherFrame.atmosphere.envScale)
 		material.uniforms.uSunDirection.value.copy(lighting.lightDirection)
 	}, [material, lighting])
 
@@ -283,6 +310,7 @@ const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTextur
 		const sunScale = l.lightIntensity * weatherFrame.atmosphere.sunScale
 		material.uniforms.uSunColor.value.copy(l.lightColor).multiplyScalar(sunScale)
 		material.uniforms.uSunDirection.value.copy(l.lightDirection)
+		material.uniforms.uBounceColor.value.copy(l.bounceColor).multiplyScalar(weatherFrame.atmosphere.envScale)
 	})
 
 	useCSMMaterial(material)

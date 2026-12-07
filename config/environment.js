@@ -127,8 +127,13 @@ export const GRASS_WIND = {
 }
 
 export const TREE_WIND = {
+	enabled: true,
+	maxCrownBend: 8.5,
+	maxBendHeightRatio: 0.27,
 	halfLoadSpeed: 5.8,
 	responseTime: 0.85,
+	flutterSpeed: 3.2,
+	flutterStrength: 0.18,
 }
 
 export const WIND_PARTICLES = {

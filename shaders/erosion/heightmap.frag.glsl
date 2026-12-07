@@ -216,33 +216,34 @@ vec3 SandDunes(vec2 p) {
 
 // --- Tree coverage determination ---
 // Trees thrive in BOTH lush flatland forests (broken by sunlit meadows) and up
-// humid mountain foothills & saddles, while keeping clear of open dunes/deserts,
-// sandy beaches, sheer cliffs, and high alpine snow zones.
+// humid mountain foothills & saddles, while staying strictly clear of open
+// dunes/deserts, semi-arid sand basins, sandy beaches, sheer cliffs, and snowfields.
 float GetTreesAmount(
     float height, float normalY, float occlusion, float ridgeMap,
     float waterHeight, float grassHeight, float moisture, float humidW,
-    float beachW, float mountainW, vec2 p
+    float dryW, float beachW, float mountainW, vec2 p
 ) {
     // Neutral occlusion bias on flatlands (occlusion ≈ 0.5) so flatland forests
     // are not pushed below shoreline threshold; gullies still soften treeline.
     float treeHeight = height + (occlusion - 0.50) * 0.018;
 
-    // Trees grow close to humid rocky/grassy shores (~20m+) and step cleanly back
-    // behind wide sandy beaches (~45m+).
+    // Trees grow near humid rocky/grassy shores (~24m+) and step cleanly back
+    // behind wide sandy beaches (~65m+) so pines never stand on beach sand.
     float shoreNoise = noised((p + vec2(23.4, -61.8)) * 9.0).x * 0.004;
-    float shoreStart = waterHeight + mix(0.0045, 0.012, beachW) + shoreNoise;
-    float shoreFade = smoothRange(shoreStart, shoreStart + 0.011, treeHeight);
+    float shoreStart = waterHeight + mix(0.0055, 0.016, beachW) + shoreNoise;
+    float shoreFade = smoothRange(shoreStart, shoreStart + 0.012, treeHeight);
 
-    // Strictly tree-free in open deserts/dunes; rich forests in humid zones
-    float dryNoise = noised((p + vec2(-15.7, 48.2)) * 5.2).x * 0.14;
-    float dryFade = smoothRange(-0.10, 0.20, moisture + dryNoise);
-    dryFade = pow(dryFade, 1.05);
+    // Strictly tree-free in open deserts, sand dunes, and dry arid margins
+    // (dryW > 0 whenever moisture < +0.06; keep forests strictly in humid soil/meadows).
+    float dryNoise = noised((p + vec2(-15.7, 48.2)) * 5.2).x * 0.08;
+    float dryFade = smoothRange(0.10, 0.36, moisture + dryNoise) * (1.0 - smoothRange(0.02, 0.25, dryW));
+    dryFade = pow(dryFade, 1.15);
 
     float treelineNoise = noised((p + vec2(-71.2, 9.6)) * 5.5).x * 0.5 + 0.5;
-    float localTreeline = grassHeight + mix(0.0, 0.048, humidW) + (treelineNoise - 0.5) * 0.036;
-    float alpineFade = smoothRange(localTreeline + 0.025, localTreeline - 0.035, treeHeight);
+    float localTreeline = grassHeight + mix(0.0, 0.032, humidW) + (treelineNoise - 0.5) * 0.028;
+    float alpineFade = smoothRange(localTreeline + 0.018, localTreeline - 0.035, treeHeight);
 
-    float slopeFade = smoothRange(0.84, 0.975, normalY);
+    float slopeFade = smoothRange(0.87, 0.975, normalY);
     float stableSoil = smoothRange(-0.08, 0.24, occlusion);
     float ridgeFade = mix(0.10, 1.0, smoothRange(-1.25, -0.08, ridgeMap));
 
@@ -342,7 +343,7 @@ vec4 Heightmap(vec2 pIn) {
         float occ = h.x / max(h.w, 1e-5) + 0.5;
         float treesAmount = GetTreesAmount(
             eroded, normalY, occ, ridgeMap,
-            u_waterHeight, u_grassHeight, mD.x, humidW, beachW, mountainW, p
+            u_waterHeight, u_grassHeight, mD.x, humidW, dryW, beachW, mountainW, p
         );
 
         // Stand & glade structure: cohesive forests with natural clearings

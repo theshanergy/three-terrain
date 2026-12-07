@@ -160,6 +160,25 @@ export const TERRAIN_DEFAULTS = {
 				{ input: 'slope', range: [0.20, 0.065], noise: 0.055 },
 			],
 		},
+		// Dry meadow patches where grass thins out — shares the woven meadow texture
+		// under a warm straw tint (matching offroadearth's dryMeadow layer).
+		{
+			name: 'dryMeadow',
+			tint: '#f2e0a8',
+			textures: {
+				albedo: '/assets/images/ground/terrain_grass_desat_512.webp',
+			},
+			uvScale: 1 / 1.9,
+			coarseUvScale: 1 / 16.5,
+			opacity: 0.48,
+			antiTile: true,
+			blend: [
+				{ input: 'grassCoverage', range: [0.55, 0.12] },
+				{ input: 'height', range: [0.360, 0.365], noise: 0.002 },
+				{ input: 'height', range: [0.465, 0.415], noise: 0.02 },
+				{ input: 'slope', range: [0.30, 0.08], noise: 0.08 },
+			],
+		},
 		{
 			name: 'grass',
 			tint: '#ffffff',
@@ -172,7 +191,7 @@ export const TERRAIN_DEFAULTS = {
 			blend: [
 				{ input: 'grassCoverage' },
 				{ input: 'height', range: [0.359, 0.3615], noise: 0.002 },
-				{ input: 'slope', range: [0.28, 0.06], noise: 0.08 },
+				{ input: 'slope', range: [0.30, 0.06], noise: 0.08 },
 			],
 			vegetation: [
 				{
@@ -194,12 +213,30 @@ export const TERRAIN_DEFAULTS = {
 			coarseUvScale: 1 / 21,
 			antiTile: true,
 			roughnessValue: 1.0,
-			opacity: 0.22,
+			opacity: 0.20,
 			blend: [
 				{ input: 'grassCoverage' },
 				{ input: 'height', range: [0.359, 0.3615], noise: 0.002 },
-				{ input: 'slope', range: [0.28, 0.06], noise: 0.08 },
-				{ input: 'cameraDistance', range: [45, 4] },
+				{ input: 'slope', range: [0.30, 0.06], noise: 0.08 },
+				{ input: 'cameraDistance', range: [36, 4] },
+			],
+		},
+		// Forest floor — compact pine-needle dirt under dense tree cover (exact ORE layer)
+		{
+			name: 'forestFloor',
+			tint: '#91856d',
+			textures: {
+				albedo: '/assets/images/ground/trail_dirt_diff_1k.webp',
+				normal: '/assets/images/ground/trail_dirt_normal_512.webp',
+			},
+			uvScale: 1 / 4,
+			coarseUvScale: 1 / 36,
+			antiTile: true,
+			opacity: 0.60,
+			blend: [
+				{ input: 'trees', range: [0.32, 0.78] },
+				{ input: 'grassCoverage', range: [0.25, 0.65] },
+				{ input: 'slope', range: [0.24, 0.06], noise: 0.04 },
 			],
 		},
 		// Slope-aware alpine snow: blankets high saddles & ridges while sheer
@@ -218,13 +255,16 @@ export const TERRAIN_DEFAULTS = {
 			],
 		},
 		// Tree carrier layer — no textures, purely hosts forest vegetation.
-		// Placement follows the GPU-baked forest suitability channel, with a
-		// final CPU slope gate to prevent bilinear mask bleed onto cliff faces.
+		// Strictly gated to vegetated humid ground above beaches/water and below snowfields
+		// so pines never sprout on open desert dunes, beaches, cliffs, or snowpacks.
 		{
 			name: 'trees',
 			blend: [
-				{ input: 'trees', range: [0.08, 0.82] },
-				{ input: 'slope', range: [0.20, 0.035] },
+				{ input: 'trees', range: [0.12, 0.82] },
+				{ input: 'grassCoverage', range: [0.38, 0.72] },
+				{ input: 'height', range: [0.365, 0.372] },
+				{ input: 'height', range: [0.490, 0.455] },
+				{ input: 'slope', range: [0.18, 0.035] },
 			],
 			vegetation: [
 				{

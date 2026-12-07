@@ -59,6 +59,7 @@ const ThreeCanvas = () => {
 			<Canvas
 				onCreated={exposeState}
 				gl={{
+					alpha: false,
 					antialias: true,
 					toneMapping: ACESFilmicToneMapping,
 					toneMappingExposure: SKY.exposure,

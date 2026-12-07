@@ -1,6 +1,7 @@
 // Multi-angle baked tree impostor vertex shader (8 azimuths × 4 elevations).
-// Renders distant trees across all pine species in a single instanced draw call
-// with exact camera-facing billboard alignment, subtle crown wind sway, and CSM coords.
+// Direct port of offroadearth's distantForestMaterial cardVertex:
+// renders distant trees across all pine species in a single instanced draw call
+// with camera-facing alignment, ORE unified squall wind sway, and CSM coords.
 
 #include <common>
 #include <shadowmap_pars_vertex>
@@ -16,8 +17,9 @@ attribute vec3 aTreeOrigin; // (worldX, worldY, worldZ)
 attribute vec4 aTreeShape;  // (scaleXZ, scaleY, rotY, impostorTypeIndex)
 
 uniform vec4 uTreeFrames[IMPOSTOR_TYPES]; // (centreX, centreY, centreZ, frameSize)
-uniform float uTime;
-uniform float uWindIntensity;
+uniform vec3 uWindFrame;
+%%WIND%%
+%%TREE_SQUALL%%
 
 varying vec2 vUv;
 varying vec3 vWorldPos;
@@ -52,12 +54,19 @@ void main() {
 	float verticalScale = mix(aTreeShape.y, aTreeShape.x, dir.y * dir.y);
 	vWorldPos = worldCentre + frame.w * (right * (vUv.x - 0.5) * aTreeShape.x + up * position.y * verticalScale);
 
-	// Subtle crown wind sway synchronized with global wind intensity
-	if (uWindIntensity > 0.01 && uv.y > 0.05) {
-		float phase = root.x * 0.045 + root.z * 0.037;
-		float sway = sin(uTime * 1.45 + phase) * 0.55 + sin(uTime * 0.72 + phase * 0.6) * 0.45;
-		float amp = min(1.8, frame.w * aTreeShape.y * 0.04) * uWindIntensity * 0.35 * uv.y * uv.y;
-		vWorldPos.xz += vec2(0.78, 0.62) * (sway * amp);
+	// Keep distant forest ridges rolling in lockstep with near 3D pine squalls (exact ORE)
+	if (uTreeWindLoad > 0.005 && uv.y > 0.05) {
+		vec2 fixedXZ = root.xz * uWindFrame.z + uWindFrame.xy;
+		float gustWave = treeWindSquall(fixedXZ);
+		float phase = fixedXZ.x * %%TREE_PHASE_X%% + fixedXZ.y * %%TREE_PHASE_Z%%;
+		float swing = sin(uWindFlutterPhase * 0.95 + phase);
+		float gust = uWindGust - 1.0;
+		float cardHeight = frame.w * aTreeShape.y;
+		float maxBend = min(%%MAX_CROWN_BEND%%, cardHeight * %%MAX_BEND_RATIO%%);
+		float pulse = (0.34 + 0.44 * gustWave + (0.22 + 0.14 * gustWave) * swing) * (1.0 + gust * (0.34 + 0.22 * gustWave));
+		float bend = min(maxBend * 1.15, maxBend * uTreeWindLoad * max(0.04, pulse)) * uv.y * uv.y;
+		float crossBend = maxBend * uTreeWindLoad * 0.22 * (0.55 + 0.45 * gustWave) * cos(uWindFlutterPhase * 1.12 + phase * 1.3) * uv.y * uv.y;
+		vWorldPos.xz += uWindDir * bend + vec2(-uWindDir.y, uWindDir.x) * crossBend;
 	}
 
 	vec4 mvPosition = viewMatrix * vec4(vWorldPos, 1.0);

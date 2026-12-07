@@ -1,5 +1,6 @@
-// Multi-angle baked tree impostor fragment shader.
-// Lit via Three.js Lambert/CSM + ORE bounce lighting, cloud shadows, and analytic aerial perspective.
+// Multi-angle baked tree impostor fragment shader (exact offroadearth distantForestMaterial).
+// Lit via Three.js Lambert/CSM + ORE bounce lighting (cavity 0.90), cloud shadows,
+// MSAA alphaToCoverage edge anti-aliasing, and analytic 3-layer aerial perspective.
 
 #include <common>
 #include <packing>
@@ -17,8 +18,6 @@
 uniform sampler2D uTreeAlbedo;
 uniform sampler2D uTreeNormal;
 uniform sampler2D uMeadowNoise;
-uniform vec3 uSunColor;
-uniform vec3 uSunDirection;
 uniform vec3 uBounceColor;
 uniform float uHazeDensity;
 
@@ -68,9 +67,11 @@ void main() {
 	if (albedo.a < 0.24) discard;
 
 	vec3 surfaceColor = albedo.rgb / max(albedo.a, 0.001);
-	vec3 n = normalize(capturedN);
+	float nLen = length(capturedN);
+	vec3 n = nLen > 1e-4 ? (capturedN / nLen) : vec3(0.0, 1.0, 0.0);
 	n.xz = mat2(vYaw.y, -vYaw.x, vYaw.x, vYaw.y) * n.xz;
-	n = normalize(vec3(n.x, max(n.y, 0.22), n.z));
+	// Aggregate crown upward bias matching offroadearth distantForestMaterial
+	n = normalize(vec3(n.x, max(n.y, 0.20), n.z));
 
 	vec3 normal = normalize(mat3(viewMatrix) * n);
 
@@ -86,12 +87,8 @@ void main() {
 	float cShadow = cloudShadow(vWorldPos, uApSunDir, uMeadowNoise);
 	reflectedLight.directDiffuse *= cShadow;
 
-	vec3 viewDir = normalize(vWorldPos - cameraPosition);
-	vec3 sunDirN = normalize(uSunDirection);
-	float backLight = pow(max(dot(viewDir, sunDirN), 0.0), 4.0);
-	vec3 crownScatter = surfaceColor * vec3(1.18, 1.08, 0.72) * uSunColor * cShadow * backLight * 0.42;
-
-	vec3 finalColor = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + surfaceColor * uBounceColor * 0.35 + crownScatter;
+	// Exact ORE distantForestMaterial indirect bounce + cavity (0.90), matching 3D MeshPhysicalMaterial IBL
+	vec3 finalColor = reflectedLight.directDiffuse + (reflectedLight.indirectDiffuse + surfaceColor * uBounceColor) * 0.90;
 
 	vec3 apInscatter;
 	vec3 apT = aerialPerspective(vWorldPos, cameraPosition, uHazeDensity, apInscatter);

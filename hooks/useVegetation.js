@@ -1,106 +1,79 @@
-import { useMemo, useEffect } from 'react'
-import { Matrix4, Color, Vector3 } from 'three'
+import { useMemo } from 'react'
+import { Box3, Matrix4, MeshDepthMaterial, RGBADepthPacking, Vector3 } from 'three'
 import { useGLTF } from '@react-three/drei'
-import { useShallow } from 'zustand/react/shallow'
 
 import useTerrainStore from '../store/terrainStore'
 import { getModelVegetation } from '../utils/terrain/layerUtils'
-import { computeFogDensity } from '../utils/uniforms'
+import { getMeadowNoiseTexture } from '../utils/grass/meadowNoiseTexture'
+import { AP_UNIFORMS } from '../utils/environment/aerialPerspective'
+import { CLOUD_SHADOW_GLSL } from '../utils/environment/cloudShadowGlsl'
+import { applyTreeWind } from '../utils/environment/windField'
 import impostorAtlas from '../config/treeImpostorAtlas.json'
-import atmosphereGlsl from '../shaders/atmosphere.glsl?raw'
 
 const selectTerrainLayers = (state) => state.terrainLayers
 
-// Shared live uniforms for 3D tree aerial perspective so near 3D trees and distant
-// impostors dissolve identically into golden valley mist & Rayleigh distance haze.
-const _treeAerialUniforms = {
-	uAerialSunDir: { value: new Vector3(0.78, 0.27, 0.56).normalize() },
-	uAerialSunColor: { value: new Color('#ffd9a0') },
-	uAerialSkyColor: { value: new Color('#2c62a6') },
-	uAerialHorizonColor: { value: new Color('#d9c5b0') },
-	uAerialFogDensity: { value: 0.0001 },
-	uAerialWaterLevel: { value: 1474.56 },
-}
-
-// Offroadearth foliage tuning:
+// Direct port of offroadearth foliage tuning (treeMaterial.ts & treeMeshAssets.ts):
 // - Grazing-angle Fresnel F90 taming prevents dense pine crowns from glowing pale at rims.
-// - Near LODs use a sharper cutout (0.42); mid LOD2 uses a looser cutoff (0.24) so mipmapped
-//   canopies retain their visual mass instead of thinning to skeletal trunks.
+// - Near LOD0 uses ORE's 2-pass soft foliage (solid cutout core 0.50 + depth-reading alpha fringe 0.05)
+//   so needles look soft and feathery up close.
+// - Distant mesh LODs (LOD1/LOD2) use a single 0.24 cutout pass matching the impostor atlas threshold
+//   so canopy mass stays continuous across every LOD transition.
 const FOLIAGE_SPECULAR_F90 = 0.1
-const FOLIAGE_NEAR_ALPHA_TEST = 0.42
-const FOLIAGE_DISTANT_ALPHA_TEST = 0.24
+const FOLIAGE_SOLID_ALPHA = 0.5
+const FOLIAGE_DISTANT_SOLID_ALPHA = 0.24
+const FOLIAGE_FRINGE_ALPHA = 0.05
 
+/**
+ * Patch a 3D tree MeshPhysicalMaterial/MeshStandardMaterial with:
+ * - ORE grazing Fresnel F90 taming on foliage
+ * - ORE altitude-aware drifting cloud shadows (synced with terrain & impostors)
+ * Note: Aerial perspective is handled automatically by installAerialPerspective()
+ * patching Three.js's built-in #include <fog_fragment> — never override fog_fragment here!
+ */
 function enhanceTreeMaterial(material, isFoliage) {
 	const prevCompile = material.onBeforeCompile
 	material.onBeforeCompile = function (shader, renderer) {
 		prevCompile?.call(this, shader, renderer)
-		if (shader.fragmentShader.includes('// tree-aerial-perspective')) return
+		Object.assign(shader.uniforms, AP_UNIFORMS)
+		shader.uniforms.uMeadowNoise = { value: getMeadowNoiseTexture() }
 
-		Object.assign(shader.uniforms, _treeAerialUniforms)
-
-		// Pass world position from vertex shader (works for InstancedMesh & static Mesh)
-		shader.vertexShader = shader.vertexShader
-			.replace(
-				'#include <common>',
-				`#include <common>
-varying vec3 vTreeWorldPos;`
-			)
-			.replace(
-				'#include <project_vertex>',
-				`vec4 treeWp = vec4( transformed, 1.0 );
-#ifdef USE_INSTANCING
-	treeWp = instanceMatrix * treeWp;
-#endif
-treeWp = modelMatrix * treeWp;
-vTreeWorldPos = treeWp.xyz;
-#include <project_vertex>`
-			)
+		if (shader.fragmentShader.includes('// tree-ore-shading')) return
 
 		if (isFoliage) {
 			shader.fragmentShader = shader.fragmentShader.replace(
 				'#include <lights_physical_fragment>',
 				`#include <lights_physical_fragment>
 // tree-foliage-specular
-material.specularF90 = ${FOLIAGE_SPECULAR_F90.toFixed(2)};`
+material.specularF90 = ${FOLIAGE_SPECULAR_F90.toFixed(2)};`,
 			)
 		}
 
-		// Replace built-in uniform fogExp2 with unified height-aware Mie aerial perspective
+		// Inject ORE cloud shadows right after fog_pars_fragment (where installAerialPerspective
+		// defines uApSunDir & vFogWorldPos, and UniformsLib.fog binds uApCloudShadow/uWindFrame/uApWaterLevel).
+		// Attenuate direct sun/moon lighting right before lights_fragment_end so it composes cleanly with CSM.
 		shader.fragmentShader = shader.fragmentShader
 			.replace(
-				'#include <common>',
-				`#include <common>
-varying vec3 vTreeWorldPos;
-uniform vec3 uAerialSunDir;
-uniform vec3 uAerialSunColor;
-uniform vec3 uAerialSkyColor;
-uniform vec3 uAerialHorizonColor;
-uniform float uAerialFogDensity;
-uniform float uAerialWaterLevel;
-${atmosphereGlsl}`
+				'#include <fog_pars_fragment>',
+				`#include <fog_pars_fragment>
+// tree-ore-shading
+uniform sampler2D uMeadowNoise;
+${CLOUD_SHADOW_GLSL}`,
 			)
 			.replace(
-				'#include <fog_fragment>',
-				`// tree-aerial-perspective
+				'#include <lights_fragment_end>',
+				`#ifdef FOG_EXP2
 {
-	float treeDist = length(vTreeWorldPos - cameraPosition);
-	gl_FragColor.rgb = ApplyAerialPerspective(
-		gl_FragColor.rgb,
-		vTreeWorldPos,
-		cameraPosition,
-		treeDist,
-		uAerialWaterLevel,
-		uAerialFogDensity,
-		uAerialSkyColor,
-		uAerialHorizonColor,
-		normalize(uAerialSunDir),
-		uAerialSunColor
-	);
-}`
+	float treeCloudVis = cloudShadow( vFogWorldPos, uApSunDir, uMeadowNoise );
+	reflectedLight.directDiffuse *= treeCloudVis;
+	reflectedLight.directSpecular *= treeCloudVis;
+}
+#endif
+#include <lights_fragment_end>`,
 			)
 	}
 	const prevKey = material.customProgramCacheKey?.bind(material)
-	material.customProgramCacheKey = () => `${prevKey ? prevKey() : ''}|treeaerial:${isFoliage ? 1 : 0}`
+	material.customProgramCacheKey = () => `${prevKey ? prevKey() : ''}|treeore:${isFoliage ? 1 : 0}`
+	material.needsUpdate = true
 }
 
 /**
@@ -108,34 +81,14 @@ ${atmosphereGlsl}`
  *
  * Loads and caches cleaned 3-LOD tree models from pine_trees.glb and binds each
  * species to its multi-angle baked impostor row in treeImpostorAtlas.json.
- * - Preserves compact Draco/KHR_mesh_quantization GPU vertex buffers directly.
- * - Converts alpha-blended foliage to opaque alpha-cutout with tamed grazing Fresnel F90
- *   and distance-tuned alphaTest for crisp shadows and full canopy mass.
+ * Matches offroadearth's exact tree shader stack:
+ * - Automatic ORE analytic aerial perspective via installAerialPerspective()
+ * - Live ORE drifting cloud shadows
+ * - Unified ORE trunk/bough squall wind sway (core, soft fringe, and shadow depth pass)
+ * - 2-pass soft foliage fringe on near LOD0 + 0.24 mass-preserving cutout on LOD1/LOD2
  */
 const useVegetation = () => {
 	const terrainLayers = useTerrainStore(selectTerrainLayers)
-	const env = useTerrainStore(
-		useShallow((s) => ({
-			sunDirection: s.sunDirection,
-			sunColor: s.sunColor,
-			skyColorZenith: s.skyColorZenith,
-			skyColorHorizon: s.skyColorHorizon,
-			viewRange: s.viewRange,
-			rootSize: s.rootSize,
-			waterHeight: s.waterHeight,
-			terrainHeightScale: s.terrainHeightScale,
-		}))
-	)
-
-	// Keep shared 3D tree aerial perspective uniforms live-synced with scene atmosphere
-	useEffect(() => {
-		_treeAerialUniforms.uAerialSunDir.value.copy(env.sunDirection)
-		_treeAerialUniforms.uAerialSunColor.value.set(env.sunColor)
-		_treeAerialUniforms.uAerialSkyColor.value.set(env.skyColorZenith)
-		_treeAerialUniforms.uAerialHorizonColor.value.set(env.skyColorHorizon)
-		_treeAerialUniforms.uAerialFogDensity.value = computeFogDensity(env.viewRange, env.rootSize)
-		_treeAerialUniforms.uAerialWaterLevel.value = env.waterHeight * env.terrainHeightScale
-	}, [env])
 
 	const vegConfigKey = useMemo(() => {
 		const types = getModelVegetation(terrainLayers)
@@ -164,92 +117,112 @@ const useVegetation = () => {
 			modelMap.set(modelPath, gltfs[index])
 		})
 
-		const cutoutClonesNear = new Map()
-		const cutoutClonesDistant = new Map()
-		const barkClones = new Map()
-
-		return vegetationTypes.map((type) => {
-			const lods = {}
-			const gltf = modelMap.get(type.model)
-			if (!gltf) {
-				console.warn(`[useVegetation] Could not load model for ${type.name}`)
-				return null
-			}
-
-			const lodLevels = ['lod0', 'lod1', 'lod2']
-			let lastValidMeshName = null
-
-			lodLevels.forEach((lodKey, lodIndex) => {
-				const meshName = type.meshes?.[lodKey]
-				const actualMeshName = meshName || lastValidMeshName
-				if (!actualMeshName) return
-
-				const vegetation = gltf.scene.getObjectByName(actualMeshName)
-				if (!vegetation) {
-					console.warn(`[useVegetation] Could not find ${actualMeshName} in model for ${type.name}`)
-					return
+		return vegetationTypes
+			.map((type) => {
+				const lods = {}
+				const gltf = modelMap.get(type.model)
+				if (!gltf) {
+					console.warn(`[useVegetation] Could not load model for ${type.name}`)
+					return null
 				}
 
-				const isDistantLod = lodIndex >= 2
-				const cloneCache = isDistantLod ? cutoutClonesDistant : cutoutClonesNear
-				const alphaCutoff = isDistantLod ? FOLIAGE_DISTANT_ALPHA_TEST : FOLIAGE_NEAR_ALPHA_TEST
+				gltf.scene.updateMatrixWorld(true)
 
-				const meshes = []
-				vegetation.traverse((child) => {
-					if (!child.isMesh || child.name.startsWith('UCX_')) return
+				const lodLevels = ['lod0', 'lod1', 'lod2']
+				let lastValidMeshName = null
 
-					const meshTransform = new Matrix4()
-					meshTransform.compose(child.position, child.quaternion, child.scale)
+				lodLevels.forEach((lodKey, lodIndex) => {
+					const meshName = type.meshes?.[lodKey]
+					const actualMeshName = meshName || lastValidMeshName
+					if (!actualMeshName) return
 
-					let mat = child.material
-					if (mat.transparent && !mat.depthWrite) {
-						let clone = cloneCache.get(mat)
-						if (!clone) {
-							clone = mat.clone()
-							clone.transparent = false
-							clone.depthWrite = true
-							clone.alphaTest = alphaCutoff
-							enhanceTreeMaterial(clone, true)
-							cloneCache.set(mat, clone)
-						}
-						mat = clone
-					} else {
-						let clone = barkClones.get(mat)
-						if (!clone) {
-							clone = mat.clone()
-							enhanceTreeMaterial(clone, false)
-							barkClones.set(mat, clone)
-						}
-						mat = clone
+					const vegetation = gltf.scene.getObjectByName(actualMeshName)
+					if (!vegetation) {
+						console.warn(`[useVegetation] Could not find ${actualMeshName} in model for ${type.name}`)
+						return
 					}
 
-					meshes.push({
-						geometry: child.geometry,
-						material: mat,
-						transform: meshTransform.elements,
+					const near = lodIndex === 0
+					const nodeInv = vegetation.matrixWorld.clone().invert()
+					const parts = []
+					const treeBounds = new Box3()
+					const partBounds = new Box3()
+
+					vegetation.traverse((child) => {
+						if (!child.isMesh || child.name.startsWith('UCX_')) return
+						if (!child.geometry.boundingBox) child.geometry.computeBoundingBox()
+						const transform =
+							child === vegetation ? vegetation.matrix.clone() : nodeInv.clone().multiply(child.matrixWorld)
+						treeBounds.union(partBounds.copy(child.geometry.boundingBox).applyMatrix4(transform))
+						parts.push({ geometry: child.geometry, material: child.material, transform })
 					})
+
+					const meshes = parts.map(({ geometry, material: srcMat, transform }) => {
+						const inverse = transform.clone().invert()
+						const windRoot = new Vector3().applyMatrix4(inverse)
+						const min = new Vector3(0, treeBounds.min.y, 0).applyMatrix4(inverse)
+						const max = new Vector3(0, treeBounds.max.y, 0).applyMatrix4(inverse)
+						const windBounds = [min.y, max.y]
+
+						const isFoliage = Boolean(srcMat.transparent)
+						const mat = srcMat.clone()
+						let fringeMaterial = null
+						let alphaCutoff = 0
+
+						if (isFoliage) {
+							alphaCutoff = near ? FOLIAGE_SOLID_ALPHA : FOLIAGE_DISTANT_SOLID_ALPHA
+							mat.transparent = false
+							mat.depthWrite = true
+							mat.alphaTest = alphaCutoff
+							if (near) {
+								fringeMaterial = srcMat.clone()
+								fringeMaterial.depthWrite = false
+								fringeMaterial.alphaTest = FOLIAGE_FRINGE_ALPHA
+								fringeMaterial.forceSinglePass = true
+							}
+						}
+
+						for (const m of fringeMaterial ? [mat, fringeMaterial] : [mat]) {
+							enhanceTreeMaterial(m, isFoliage)
+							applyTreeWind(m, windRoot, windBounds)
+						}
+
+						const depthMaterial = new MeshDepthMaterial({
+							depthPacking: RGBADepthPacking,
+							map: isFoliage ? srcMat.map : null,
+							alphaTest: isFoliage ? alphaCutoff : 0,
+							side: srcMat.side,
+						})
+						applyTreeWind(depthMaterial, windRoot, windBounds)
+
+						return {
+							geometry,
+							material: mat,
+							fringeMaterial,
+							depthMaterial,
+							transform: transform.elements,
+						}
+					})
+
+					if (meshes.length > 0) {
+						lods[lodIndex] = meshes
+						if (meshName) lastValidMeshName = meshName
+					}
 				})
 
-				if (meshes.length > 0) {
-					lods[lodIndex] = meshes
-					if (meshName) lastValidMeshName = meshName
+				const lodKeys = Object.keys(lods).map(Number)
+				const maxAvailableLod = lodKeys.length > 0 ? Math.max(...lodKeys) : -1
+				const impostorTypeIndex = type.impostor ? impostorAtlas.types.findIndex((t) => t.name === type.name) : -1
+
+				return {
+					name: type.name,
+					definition: type,
+					lods,
+					maxAvailableLod,
+					impostorTypeIndex,
 				}
 			})
-
-			const lodKeys = Object.keys(lods).map(Number)
-			const maxAvailableLod = lodKeys.length > 0 ? Math.max(...lodKeys) : -1
-			const impostorTypeIndex = type.impostor
-				? impostorAtlas.types.findIndex((t) => t.name === type.name)
-				: -1
-
-			return {
-				name: type.name,
-				definition: type,
-				lods,
-				maxAvailableLod,
-				impostorTypeIndex,
-			}
-		}).filter(Boolean)
+			.filter(Boolean)
 	}, [gltfs, vegetationTypes, uniqueModels])
 }
 

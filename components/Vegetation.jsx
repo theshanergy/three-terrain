@@ -21,13 +21,21 @@ import useVegetation from '../hooks/useVegetation'
 import useCSMMaterial from '../hooks/useCSMMaterial'
 import { useTerrainContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
+import { TREE_WIND } from '../config/environment'
 import { getLighting, useLighting, weatherFrame } from '../store/environmentStore'
 import { generateVegetationForType, generateVegetationImpostorsForType } from '../utils/terrain/vegetationGeneration'
 import { assignLightUniforms } from '../utils/uniforms'
 import { getMeadowNoiseTexture } from '../utils/grass/meadowNoiseTexture'
 import { AERIAL_PERSPECTIVE_GLSL, AP_UNIFORMS, hazeDensityUniform } from '../utils/environment/aerialPerspective'
 import { CLOUD_SHADOW_GLSL } from '../utils/environment/cloudShadowGlsl'
-import { currentWindSpeed } from '../utils/environment/windField'
+import {
+	TREE_PHASE_X,
+	TREE_PHASE_Z,
+	TREE_SQUALL_GLSL,
+	WIND_GLSL,
+	windFrameUniform,
+	windUniforms,
+} from '../utils/environment/windField'
 
 import impostorAtlas from '../config/treeImpostorAtlas.json'
 import impostorVert from '../shaders/vegetation/impostor.vert.glsl?raw'
@@ -64,6 +72,10 @@ function resolveShaderTemplate(src) {
 		.replaceAll('%%MAX_MIP%%', ATLAS_MAX_MIP.toFixed(1))
 		.replaceAll('%%U_MIN%%', impostorAtlas.uBounds[0].toFixed(8))
 		.replaceAll('%%U_MAX%%', impostorAtlas.uBounds[1].toFixed(8))
+		.replaceAll('%%TREE_PHASE_X%%', TREE_PHASE_X.toFixed(4))
+		.replaceAll('%%TREE_PHASE_Z%%', TREE_PHASE_Z.toFixed(4))
+		.replaceAll('%%MAX_CROWN_BEND%%', TREE_WIND.maxCrownBend.toFixed(3))
+		.replaceAll('%%MAX_BEND_RATIO%%', TREE_WIND.maxBendHeightRatio.toFixed(3))
 }
 
 function resolveVegetationLod(nodeLod, vt) {
@@ -130,6 +142,11 @@ function syncBucketMesh(bucket, sceneGroup) {
 			bucket.mesh = null
 			bucket.capacity = 0
 		}
+		if (bucket.fringeMesh) {
+			sceneGroup.remove(bucket.fringeMesh)
+			bucket.fringeMesh.dispose()
+			bucket.fringeMesh = null
+		}
 		return
 	}
 
@@ -138,6 +155,9 @@ function syncBucketMesh(bucket, sceneGroup) {
 		const mesh = new InstancedMesh(bucket.meshData.geometry, bucket.meshData.material, capacity)
 		mesh.castShadow = bucket.castsShadow
 		mesh.receiveShadow = bucket.castsShadow
+		if (bucket.castsShadow && bucket.meshData.depthMaterial) {
+			mesh.customDepthMaterial = bucket.meshData.depthMaterial
+		}
 		mesh.frustumCulled = false
 		mesh.matrixAutoUpdate = false
 		if (bucket.mesh) {
@@ -147,6 +167,23 @@ function syncBucketMesh(bucket, sceneGroup) {
 		bucket.mesh = mesh
 		bucket.capacity = capacity
 		sceneGroup.add(mesh)
+
+		// ORE 2-pass soft foliage fringe: borrows core's instanceMatrix buffer and draws no shadows
+		if (bucket.fringeMesh) {
+			sceneGroup.remove(bucket.fringeMesh)
+			bucket.fringeMesh.dispose()
+			bucket.fringeMesh = null
+		}
+		if (bucket.meshData.fringeMaterial) {
+			const fringe = new InstancedMesh(bucket.meshData.geometry, bucket.meshData.fringeMaterial, 0)
+			fringe.instanceMatrix = mesh.instanceMatrix
+			fringe.castShadow = false
+			fringe.receiveShadow = bucket.castsShadow
+			fringe.frustumCulled = false
+			fringe.matrixAutoUpdate = false
+			bucket.fringeMesh = fringe
+			sceneGroup.add(fringe)
+		}
 	}
 
 	const mesh = bucket.mesh
@@ -160,6 +197,9 @@ function syncBucketMesh(bucket, sceneGroup) {
 	mesh.instanceMatrix.clearUpdateRanges()
 	mesh.instanceMatrix.addUpdateRange(0, offset)
 	mesh.instanceMatrix.needsUpdate = true
+	if (bucket.fringeMesh) {
+		bucket.fringeMesh.count = total
+	}
 }
 
 function syncImpostorBucketMesh(bucket, sceneGroup, material, depthMaterial) {
@@ -272,28 +312,32 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 			uTreeNormal: { value: impostorNormal },
 			uMeadowNoise: { value: getMeadowNoiseTexture() },
 			uTreeFrames: { value: treeFrames },
-			uTime: { value: 0 },
-			uWindIntensity: { value: 1.0 },
-			uSunColor: { value: initLighting.lightColor.clone() },
-			uSunDirection: { value: initLighting.lightDirection.clone() },
 			uBounceColor: { value: initLighting.bounceColor.clone() },
 			uHazeDensity: hazeDensityUniform,
+			uWindFrame: windFrameUniform,
 			...AP_UNIFORMS,
+			...windUniforms,
 		}
 		assignLightUniforms(uniforms)
 
+		const vertSrc = resolveShaderTemplate(impostorVert)
+			.replace('%%WIND%%', WIND_GLSL)
+			.replace('%%TREE_SQUALL%%', TREE_SQUALL_GLSL)
 		const fragSrc = resolveShaderTemplate(impostorFrag)
 			.replace('%%AERIAL_PERSPECTIVE%%', AERIAL_PERSPECTIVE_GLSL)
 			.replace('%%CLOUD_SHADOW%%', CLOUD_SHADOW_GLSL)
 
 		const mat = new ShaderMaterial({
 			uniforms,
-			vertexShader: resolveShaderTemplate(impostorVert),
+			vertexShader: vertSrc,
 			fragmentShader: fragSrc,
 			side: DoubleSide,
 			lights: true,
 		})
-		Object.assign(mat.uniforms, AP_UNIFORMS, { uHazeDensity: hazeDensityUniform })
+		Object.assign(mat.uniforms, AP_UNIFORMS, windUniforms, {
+			uHazeDensity: hazeDensityUniform,
+			uWindFrame: windFrameUniform,
+		})
 
 		const depthMat = new ShaderMaterial({
 			uniforms: {
@@ -316,8 +360,7 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 	}, [impostorMaterial, impostorDepthMaterial])
 
 	useEffect(() => {
-		impostorMaterial.uniforms.uBounceColor.value.copy(lighting.bounceColor)
-		impostorMaterial.uniforms.uSunDirection.value.copy(lighting.lightDirection)
+		impostorMaterial.uniforms.uBounceColor.value.copy(lighting.bounceColor).multiplyScalar(weatherFrame.atmosphere.envScale)
 	}, [impostorMaterial, lighting])
 
 	const terrainQueries = useMemo(() => ({
@@ -328,6 +371,7 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 		terrainHeightScale: terrain.terrainHeightScale,
 		waterHeight: terrain.waterHeight,
 		paramsVersion: terrain.paramsVersion,
+		computeVersion: terrain.computeVersion,
 	}), [
 		terrain.sampleHeight,
 		terrain.sampleChannel,
@@ -336,6 +380,7 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 		terrain.terrainHeightScale,
 		terrain.waterHeight,
 		terrain.paramsVersion,
+		terrain.computeVersion,
 	])
 
 	// 3D mesh buckets (LOD 0–2)
@@ -363,6 +408,10 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 			if (bucket.mesh) {
 				sceneGroupRef.current?.remove(bucket.mesh)
 				bucket.mesh.dispose()
+			}
+			if (bucket.fringeMesh) {
+				sceneGroupRef.current?.remove(bucket.fringeMesh)
+				bucket.fringeMesh.dispose()
 			}
 		}
 		bucketCache.current.clear()
@@ -433,6 +482,12 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 			) {
 				continue
 			}
+			// Wait until this tile's root heightmap has finished baking for the active paramsVersion
+			// so seed/moisture/erosion changes never place stale trees on outdated terrain.
+			const rootEntry = terrainQueries.getEntryForWorld?.(node.centerX, node.centerZ)
+			if (!rootEntry || rootEntry.paramsVersion !== terrainQueries.paramsVersion) {
+				continue
+			}
 			pendingTiles.current.push(node)
 			queuedKeys.current.add(node.key)
 		}
@@ -452,14 +507,9 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 		visibleTileKeys.current = nextVisibleTileKeys
 	}, [leafTiles, vegetationModels, terrainQueries, vegetationDensity, minTileSize, camera])
 
-	useFrame(({ clock }) => {
-		const u = impostorMaterial.uniforms
-		u.uTime.value = clock.getElapsedTime()
-		u.uWindIntensity.value = Math.min(3.5, currentWindSpeed() * 0.45)
+	useFrame(() => {
 		const l = getLighting()
-		const sunScale = l.lightIntensity * weatherFrame.atmosphere.sunScale
-		u.uSunColor.value.copy(l.lightColor).multiplyScalar(sunScale)
-		u.uSunDirection.value.copy(l.lightDirection)
+		impostorMaterial.uniforms.uBounceColor.value.copy(l.bounceColor).multiplyScalar(weatherFrame.atmosphere.envScale)
 
 		if (!vegetationModels || !sceneGroupRef.current) return
 		const queue = pendingTiles.current
@@ -474,6 +524,8 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 			queuedKeys.current.delete(node.key)
 			if (!visibleTileKeys.current.has(node.key)) continue
 			if (tileBucketsRef.current.has(node.key) || tileImpostorTiersRef.current.has(node.key)) continue
+			const rootEntry = terrainQueries.getEntryForWorld?.(node.centerX, node.centerZ)
+			if (!rootEntry || rootEntry.paramsVersion !== terrainQueries.paramsVersion) continue
 
 			const castsShadow = node.size <= SHADOW_MAX_TILE_SIZE
 			const bucketKeys = []
@@ -575,13 +627,16 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 		return () => teardown()
 	}, [])
 
-	// Register all 3D tree materials + shared impostor material with CSM
+	// Register all 3D tree materials (core + soft fringe) + shared impostor material with CSM
 	const vegMaterials = useMemo(() => {
 		if (!vegetationModels) return null
 		const materials = new Set([impostorMaterial])
 		for (const vt of vegetationModels) {
 			for (const meshes of Object.values(vt.lods)) {
-				for (const meshData of meshes) materials.add(meshData.material)
+				for (const meshData of meshes) {
+					materials.add(meshData.material)
+					if (meshData.fringeMaterial) materials.add(meshData.fringeMaterial)
+				}
 			}
 		}
 		return Array.from(materials)
