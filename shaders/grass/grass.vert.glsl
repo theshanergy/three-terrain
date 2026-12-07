@@ -170,6 +170,10 @@ void main() {
 	vec3 bladeCol = mix(rootCol, midCol, smoothstep(0.0, 0.48, hpct));
 	bladeCol = mix(bladeCol, tipCol, smoothstep(0.46, 1.0, hpct));
 
+	// Warm golden-straw tint on sparse steppe/dune-edge grass fringes
+	float dryFringe = smoothstep(0.68, 0.14, hdata.b);
+	bladeCol = mix(bladeCol, bladeCol * vec3(1.22, 1.06, 0.68), dryFringe * 0.58);
+
 	// Subtle cool mossy shadow grounding beneath pine stands (matches terrain forestFloor)
 	float forestUnderstory = smoothstep(0.05, 0.72, hdata.a * 2.0 - 1.0);
 	bladeCol = mix(bladeCol, bladeCol * vec3(0.74, 0.84, 0.72), forestUnderstory * 0.45);

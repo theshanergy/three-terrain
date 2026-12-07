@@ -590,9 +590,9 @@ const useRootTerrainCache = (activeRoots) => {
 					const wz = entry.origin[1] + (by + 0.5) * blockWorld
 					const centerH = sampleRootPixels(entry, wx, wz, 0)
 
-					// Favor elevated forested coastal/foothill overlooks (not flat beaches or sheer alpine cliffs)
+					// Favor scenic overlooks across flatland forests, coastal coves, dunes, and alpine foothills
 					const elevAboveWater = centerH - waterHeight
-					if (elevAboveWater < 0.018 || elevAboveWater > 0.095) continue
+					if (elevAboveWater < 0.010 || elevAboveWater > 0.095) continue
 
 					// Reject steep cliff walls right under the camera position
 					const hE = sampleLoadedHeight(wx + 32, wz)
@@ -608,19 +608,19 @@ const useRootTerrainCache = (activeRoots) => {
 					const hasForest = entry.treeGrid[idx] === 1
 					const hasGreen = entry.grassGrid[idx] === 1
 
-					// Require forested overlook for iconic foreground pine silhouettes
-					if (!hasForest) continue
-
-					// Verify real local lushness (not just a single distant tree on the edge of the 256m block)
+					// Verify real local lushness when forested, while still allowing
+					// dramatic pure-desert dune/mesa and coastal overlooks when a
+					// macro-biome contains no trees at all.
 					const localGrass = sampleRootPixels(entry, wx, wz, 2)
 					const localTree = sampleRootPixels(entry, wx, wz, 3)
 
 					const baseScore =
+						(hasForest ? 5.0 : 0) +
 						(hasGreen ? 1.8 : 0) +
-						(hasCoast ? 2.2 : 0) +
-						localGrass * 4.0 +
+						(hasCoast ? 2.6 : 0) +
+						localGrass * 3.5 +
 						Math.max(0, localTree - 0.5) * 8.0 +
-						relief * 12.0
+						relief * 16.0
 
 					// Evaluate 16 viewing azimuths strictly across loaded terrain
 					let bestDirScore = -Infinity

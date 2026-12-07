@@ -8,6 +8,7 @@ import { setColorHex, computeFogDensity, assignLightUniforms } from '../utils/un
 import { hexToFloat3 } from '../utils/math'
 
 import atmosphereGlsl from '../shaders/atmosphere.glsl?raw'
+import climateGlsl from '../shaders/erosion/climate.glsl?raw'
 import terrainVert from '../shaders/terrain/terrain.vert.glsl?raw'
 import terrainFrag from '../shaders/terrain/terrain.frag.glsl?raw'
 
@@ -91,8 +92,17 @@ function generateShader(layers) {
 
 		const blendExpr = exprs.length > 0 ? exprs.join(' * ') : '1.0'
 
+		const biomeGate =
+			layer.name === 'beach'
+				? ' * beachBiomeMask'
+				: layer.name === 'sand'
+					? ' * aridBiomeMask'
+					: layer.name === 'snow'
+						? ' * snowBiomeMask'
+						: ''
+
 		if (index === 0) {
-			body += `float b0 = (${blendExpr}) * uL0Opacity;\n`
+			body += `float b0 = (${blendExpr}) * uL0Opacity${biomeGate};\n`
 			if (hasAlbedo) {
 				body += `vec3 c0 = sampleLayerAlbedo(uL0Albedo, vWorldPos.xz, vWorldPos.y, uL0UVScale, macroWeight, cliffWeight * 0.5)${hasTint ? ' * uL0Tint' : ''};\n`
 			} else {
@@ -106,7 +116,7 @@ function generateShader(layers) {
 			body += `vec3 fc = c0 * b0;\n`
 			body += `float fh = dot(c0, vec3(0.299, 0.587, 0.114));\n`
 		} else {
-			body += `float b${index} = (${blendExpr}) * ${prefix}Opacity;\n`
+			body += `float b${index} = (${blendExpr}) * ${prefix}Opacity${biomeGate};\n`
 			body += `if (b${index} > 0.001) {\n`
 			if (hasAlbedo) {
 				const cliffScale = layer.name === 'rock' ? 'cliffWeight' : '0.0'
@@ -138,6 +148,9 @@ const selectParams = (state) => ({
 	terrainSize: state.terrainSize,
 	terrainHeightScale: state.terrainHeightScale,
 	waterHeight: state.waterHeight,
+	worldSeed: state.worldSeed,
+	continentFrequency: state.continentFrequency,
+	moistureFrequency: state.moistureFrequency,
 	tileResolution: state.tileResolution,
 	sunDirection: state.sunDirection,
 	sunColor: state.sunColor,
@@ -163,6 +176,7 @@ const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTextur
 		const { uniformDecls, body } = generateShader(layers)
 		const fragSrc = terrainFrag
 			.replace('%%LAYER_UNIFORMS%%', uniformDecls)
+			.replace('%%CLIMATE%%', climateGlsl)
 			.replace('%%ATMOSPHERE%%', atmosphereGlsl)
 			.replace('%%LAYER_BODY%%', body)
 
@@ -180,6 +194,9 @@ const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTextur
 			uTerrainSize: { value: state.terrainSize },
 			uTerrainHeightScale: { value: state.terrainHeightScale },
 			uSegments: { value: state.tileResolution },
+			u_seed: { value: state.worldSeed },
+			u_continentFrequency: { value: state.continentFrequency },
+			u_moistureFrequency: { value: state.moistureFrequency },
 		}
 
 		layers.forEach((layer, index) => {
@@ -224,6 +241,9 @@ const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTextur
 		u.uTerrainHeightScale.value = params.terrainHeightScale
 		u.uWaterLevel.value = params.waterHeight * params.terrainHeightScale
 		u.uSegments.value = params.tileResolution
+		u.u_seed.value = params.worldSeed
+		u.u_continentFrequency.value = params.continentFrequency
+		u.u_moistureFrequency.value = params.moistureFrequency
 		u.sunDirection.value.copy(params.sunDirection)
 		setColorHex(u.sunColor, params.sunColor)
 		setColorHex(u.skyColor, params.skyColorZenith)

@@ -161,23 +161,99 @@ float smoothRange(float a, float b, float x) {
     return t * t * (3.0 - 2.0 * t);
 }
 
+// --- Wind-sculpted asymmetric sand dunes with analytical derivatives ---
+// Wavelengths (~260m primary, ~165m secondary at terrainSize=4096) stay cleanly
+// above the root atlas Nyquist limit so dune crests render silky-smooth.
+vec3 SandDunes(vec2 p) {
+    // Wind-aligned basis (crests cross-lit by prevailing sun for crisp slip-face shadow)
+    const vec2 uDir = vec2(0.82, 0.5724);
+    const vec2 vDir = vec2(-0.5724, 0.82);
+
+    // Gentle low-frequency domain warp so dune chains curve, fork, and breathe organically
+    vec3 w1 = noised(p * 3.2 + vec2(41.2, -18.6));
+    vec2 dw1 = w1.yz * 3.2;
+
+    float k1 = 14.5;
+    float vCoord = dot(p, vDir) * 4.8;
+    float phase1 = dot(p, uDir) * k1 + w1.x * 2.6 + sin(vCoord) * 0.65;
+    vec2 dPhase1 = uDir * k1 + dw1 * 2.6 + vDir * (cos(vCoord) * 0.65 * 4.8);
+
+    // Asymmetric wave (gentle windward back-slope, steeper leeward slip-face)
+    float asym1 = phase1 + 0.34 * sin(phase1);
+    float dAsym1 = 1.0 + 0.34 * cos(phase1);
+    float wave1 = sin(asym1);
+    float dWave1 = cos(asym1) * dAsym1;
+
+    float r1 = sqrt(wave1 * wave1 + 0.055);
+    float dune1 = 1.0 - r1;
+    vec2 dDune1 = (-wave1 / r1) * dWave1 * dPhase1;
+
+    // Secondary cross-rippling dune chains at slightly shifted angle
+    const vec2 uDir2 = vec2(0.66, 0.7513);
+    vec3 w2 = noised(p * 5.2 + vec2(-27.4, 63.1));
+    vec2 dw2 = w2.yz * 5.2;
+    float k2 = 23.0;
+    float phase2 = dot(p, uDir2) * k2 + w2.x * 2.1;
+    vec2 dPhase2 = uDir2 * k2 + dw2 * 2.1;
+    float asym2 = phase2 + 0.25 * sin(phase2);
+    float wave2 = sin(asym2);
+    float dWave2 = cos(asym2) * (1.0 + 0.25 * cos(phase2));
+    float r2 = sqrt(wave2 * wave2 + 0.14);
+    float dune2 = 1.0 - r2;
+    vec2 dDune2 = (-wave2 / r2) * dWave2 * dPhase2;
+
+    // Vary dune height across multi-kilometer open desert basins and towering ergs
+    float ergNoise = noised(p * 0.85 + vec2(-82.5, 19.3)).x;
+    float ergAmp = 0.38 + 0.62 * smoothRange(-0.32, 0.42, ergNoise);
+
+    float h = (dune1 * 0.72 + dune2 * 0.28) * ergAmp;
+    vec2 dh = (dDune1 * 0.72 + dDune2 * 0.28) * ergAmp;
+
+    // Broad rolling desert swells underneath the dune chains
+    vec3 swell = FractalNoise(p + vec2(57.3, -23.7), 3.4, 2, 2.0, 0.45);
+    return vec3(h * 0.064 + swell.x * 0.022, dh * 0.064 + swell.yz * 0.022);
+}
+
 // --- Tree coverage determination ---
-// Trees prefer moist, stable, shallow mid-elevation slopes. Shoreline, ridge,
-// and treeline fades stay soft so forests break into stands instead of bands.
-float GetTreesAmount(float height, float normalY, float occlusion, float ridgeMap, float waterHeight, float grassHeight, float moisture, float humidW, vec2 p) {
-    float treeHeight = height + (occlusion - 0.75) * 0.035;
-    float shoreFade = smoothRange(waterHeight + 0.012, waterHeight + 0.06, treeHeight);
-    float dryFade = smoothRange(-0.56, -0.16, moisture);
-    dryFade = pow(dryFade, 1.1);
+// Trees thrive in BOTH lush flatland forests (broken by sunlit meadows) and up
+// humid mountain foothills & saddles, while keeping clear of open dunes/deserts,
+// sandy beaches, sheer cliffs, and high alpine snow zones.
+float GetTreesAmount(
+    float height, float normalY, float occlusion, float ridgeMap,
+    float waterHeight, float grassHeight, float moisture, float humidW,
+    float beachW, float mountainW, vec2 p
+) {
+    // Neutral occlusion bias on flatlands (occlusion ≈ 0.5) so flatland forests
+    // are not pushed below shoreline threshold; gullies still soften treeline.
+    float treeHeight = height + (occlusion - 0.50) * 0.018;
+
+    // Trees grow close to humid rocky/grassy shores (~20m+) and step cleanly back
+    // behind wide sandy beaches (~45m+).
+    float shoreNoise = noised((p + vec2(23.4, -61.8)) * 9.0).x * 0.004;
+    float shoreStart = waterHeight + mix(0.0045, 0.012, beachW) + shoreNoise;
+    float shoreFade = smoothRange(shoreStart, shoreStart + 0.011, treeHeight);
+
+    // Strictly tree-free in open deserts/dunes; rich forests in humid zones
+    float dryNoise = noised((p + vec2(-15.7, 48.2)) * 5.2).x * 0.14;
+    float dryFade = smoothRange(-0.10, 0.20, moisture + dryNoise);
+    dryFade = pow(dryFade, 1.05);
 
     float treelineNoise = noised((p + vec2(-71.2, 9.6)) * 5.5).x * 0.5 + 0.5;
-    float localTreeline = grassHeight + mix(0.005, 0.045, humidW) + (treelineNoise - 0.5) * 0.03;
+    float localTreeline = grassHeight + mix(0.0, 0.048, humidW) + (treelineNoise - 0.5) * 0.036;
     float alpineFade = smoothRange(localTreeline + 0.025, localTreeline - 0.035, treeHeight);
 
-    float slopeFade = smoothRange(0.86, 0.985, normalY);
-    float stableSoil = smoothRange(-0.04, 0.28, occlusion);
-    float ridgeFade = mix(0.08, 1.0, smoothRange(-1.25, -0.08, ridgeMap));
-    return clamp01(shoreFade * alpineFade * slopeFade * stableSoil * ridgeFade * dryFade);
+    float slopeFade = smoothRange(0.84, 0.975, normalY);
+    float stableSoil = smoothRange(-0.08, 0.24, occlusion);
+    float ridgeFade = mix(0.10, 1.0, smoothRange(-1.25, -0.08, ridgeMap));
+
+    // Flatlands break into expansive multi-kilometer forests and broad sunlit meadows
+    float flatW = 1.0 - mountainW;
+    float woodlandNoise = noised((p + vec2(33.7, -51.2)) * 1.35).x * 0.5 + 0.5;
+    float woodlandDetail = noised((p + vec2(-84.2, 17.9)) * 4.8).x * 0.5 + 0.5;
+    float flatWoodland = smoothRange(0.28, 0.58, woodlandNoise * 0.80 + woodlandDetail * 0.20);
+    float biomePattern = mix(1.0, mix(0.04, 1.15, flatWoodland), flatW);
+
+    return clamp01(shoreFade * alpineFade * slopeFade * stableSoil * ridgeFade * dryFade * biomePattern);
 }
 
 // --- Main heightmap generation ---
@@ -185,36 +261,62 @@ vec4 Heightmap(vec2 pIn) {
     // World seed offsets every noise domain — same seed, same world.
     vec2 p = pIn + climateSeedOffset();
 
-    // Climate fields: continentalness shapes elevation; moisture changes relief.
+    // Climate fields:
+    // - continentalness: ocean → coastline → inland
+    // - moisture: arid open dunes/deserts ↔ steppe ↔ lush humid forests/alpine
+    // - orogeny: broad flatlands (forests & dune seas) vs mountain ranges/mesas
     vec3 cD = climateContinent(p);
     vec3 mD = climateMoisture(p);
+    vec3 oD = climateOrogeny(p);
     float landW = climateLandW(cD.x);
     float inlandW = climateInlandW(cD.x);
     float humidW = climateHumidW(mD.x);
-    float mountainW = inlandW * humidW;
+    float dryW = climateDryW(mD.x);
+    float orogenyW = climateOrogenyW(oD.x);
+    float beachW = climateBeachW(p, mD.x);
 
-    // Continental base elevation (ocean floor → coast → lowland → highland)
-    vec3 cont = climateContinentalOffset(cD, u_waterHeight, humidW);
+    float mountainW = inlandW * orogenyW;
+    float alpineW = mountainW * humidW;
+    float duneW = landW * dryW * (1.0 - mountainW * 0.85);
+    float flatHumidW = landW * humidW * (1.0 - mountainW);
 
-    // Local relief: full mountain fbm in humid inland zones, gentle rolling
-    // dunes elsewhere. A separate low-frequency hill term fills the mid-height
-    // grass/tree band without lifting the immediate shoreline.
-    // The 1.3 boost pushes alpine peaks into the snow band.
-    vec3 mRelief = FractalNoise(p, u_heightFrequency, u_heightOctaves, u_heightLacunarity, u_heightGain) * (u_heightAmp * 1.3);
-    vec3 dRelief = FractalNoise(p + vec2(57.3, -23.7), 6.0, 2, 2.0, 0.4) * 0.035;
-    float reliefScale = mix(0.35, mix(0.3, 1.0, inlandW), landW);
-    vec3 hillNoise = FractalNoise(p + vec2(-112.4, 68.9), 1.45, 3, 2.0, 0.45);
-    float hillAmp = mix(0.026, 0.06, humidW);
-    float hillW = landW * smoothRange(-0.06, 0.34, cD.x) * (1.0 - mountainW * 0.65);
-    vec3 rollingHills = vec3(hillNoise.x * 0.5 + 0.5, hillNoise.yz * 0.5) * hillAmp;
-    vec3 relief = mix(dRelief, mRelief, mountainW) * reliefScale + rollingHills * hillW;
+    // Continental base elevation (ocean floor → beach shelf/bluff → flatland → mountains)
+    vec3 cont = climateContinentalOffset(cD, oD, u_waterHeight, humidW, beachW);
+
+    // Biome-specific local relief:
+    // - Mountains (alpine ranges + desert mesas): full dramatic fractal relief
+    // - Arid lowlands: bold wind-sculpted asymmetric sand dunes (un-squished!)
+    // - Humid flatlands: gentle rolling meadow & forest hills
+    vec3 mRelief = FractalNoise(p, u_heightFrequency, u_heightOctaves, u_heightLacunarity, u_heightGain) * (u_heightAmp * 1.45);
+    float duneCoastRamp = smoothRange(-0.19, 0.06, cD.x);
+    vec3 duneRelief = SandDunes(p) * (0.18 + 0.82 * duneCoastRamp);
+    vec3 flatHills = FractalNoise(p + vec2(-112.4, 68.9), 1.65, 3, 2.0, 0.45) * 0.044;
+    vec3 gentleMicro = FractalNoise(p + vec2(57.3, -23.7), 4.8, 2, 2.0, 0.4) * 0.016;
+    vec3 flatRelief = flatHills + gentleMicro;
+
+    // Smooth beach coves right near the waterline so sandy shores slope gently
+    // into the sea while keeping inland dunes and headlands sculptural.
+    float coastBeachSmooth = beachW * (1.0 - smoothRange(-0.18, 0.02, cD.x));
+    float baseScale = mix(0.28, mix(0.62, 1.0, mountainW), landW) * (1.0 - coastBeachSmooth * 0.68);
+    float duneScale = landW * (1.0 - coastBeachSmooth * 0.60);
+
+    vec3 relief = mix(flatRelief * baseScale, duneRelief * duneScale, dryW);
+    relief = mix(relief, mRelief * baseScale, mountainW);
+
+    // Gentle low-frequency rolling hills across humid inland transitions/foothills
+    vec3 foothillNoise = FractalNoise(p + vec2(-112.4, 68.9), 1.45, 3, 2.0, 0.45);
+    float foothillW = landW * smoothRange(-0.04, 0.34, cD.x) * humidW * (1.0 - mountainW * 0.55);
+    vec3 foothillHills = vec3(foothillNoise.x * 0.5 + 0.5, foothillNoise.yz * 0.5) * 0.036;
+    relief += foothillHills * foothillW;
 
     float fadeTarget = clamp(relief.x / (u_heightAmp * 0.6), -1.0, 1.0);
     vec3 n = relief * 0.5 + vec3(0.5, 0.0, 0.0) + cont;
 
-    // Erosion carves hard in mountains, barely touches dunes and the seabed.
-    float strength = u_erosionStrength * mix(0.22, 1.0, mountainW) * mix(0.35, 1.0, landW);
-    float gullyWeight = u_erosionGullyWeight * mix(0.15, 1.0, mountainW);
+    // Erosion carves deeply in alpine ranges and desert mesas, lightly shapes
+    // humid flatlands, and leaves wind-swept sand dunes silky and un-gullied.
+    float terrainErosionFactor = mix(mix(0.20, 0.04, duneW), 1.0, mountainW);
+    float strength = u_erosionStrength * terrainErosionFactor * mix(0.30, 1.0, landW);
+    float gullyWeight = u_erosionGullyWeight * mix(mix(0.14, 0.02, duneW), 1.0, mountainW);
 
     float ridgeMap, debug;
     vec4 h = ErosionFilter(
@@ -237,39 +339,63 @@ vec4 Heightmap(vec2 pIn) {
     {
         vec2 deriv = n.yz + h.yz;
         float normalY = 1.0 / sqrt(1.0 + dot(deriv, deriv));
-        float treesAmount = GetTreesAmount(eroded, normalY, h.x / h.w + 0.5, ridgeMap, u_waterHeight, u_grassHeight, mD.x, humidW, p);
-        // Low-frequency stand structure makes forests collect in readable
-        // patches; mid-frequency gaps keep those stands from becoming carpets.
+        float occ = h.x / max(h.w, 1e-5) + 0.5;
+        float treesAmount = GetTreesAmount(
+            eroded, normalY, occ, ridgeMap,
+            u_waterHeight, u_grassHeight, mD.x, humidW, beachW, mountainW, p
+        );
+
+        // Stand & glade structure: cohesive forests with natural clearings
         float standNoise = noised((p + vec2(17.1, -29.4)) * 7.5).x * 0.5 + 0.5;
         float standMask = smoothRange(0.08, 0.58, standNoise);
         float gapNoise = noised((p + vec2(-41.0, 77.7)) * 26.0).x * 0.5 + 0.5;
         float gapMask = smoothRange(0.14, 0.82, gapNoise);
-        float forestPatch = mix(0.12, 1.18, standMask) * mix(0.42, 1.0, gapMask);
+        // Flatland woods stay slightly more cohesive inside woodland stands
+        float standFloor = mix(0.14, 0.34, flatHumidW);
+        float forestPatch = mix(standFloor, 1.20, standMask) * mix(0.45, 1.0, gapMask);
         treesAmount = clamp01(treesAmount * forestPatch);
+
         // Clump noise wavelength (terrainSize / 90 ≈ 45m) stays above the root
         // blend map's Nyquist limit (2 × 16m texels) to avoid moiré tree grids.
         float treeClump = pow(noised((p + 0.5) * 90.0).x * 0.5 + 0.5, 1.5);
-        trees = (treesAmount * 1.58 - treeClump * 0.56) * 1.55;
+        trees = (treesAmount * 1.60 - treeClump * 0.54) * 1.55;
         if (trees > 0.0) {
             eroded += trees / 300.0;
         }
 
-        // Green ground coverage — coastal meadows, lush forested foothills, and
-        // alpine pastures; arid lowlands still read as warm steppe/sand.
-        float occ = clamp(h.x / h.w + 0.5, 0.0, 1.0);
-        float coverHeight = eroded + (occ - 0.72) * 0.025;
-        float lowlandFade = smoothRange(u_waterHeight + 0.006, u_waterHeight + 0.032, coverHeight);
-        float alpineGrassFade = 1.0 - smoothstep(u_grassHeight + 0.015, u_grassHeight + 0.115, coverHeight);
-        float greenMoisture = smoothRange(-0.62, -0.20, mD.x);
+        // Green ground coverage — lush flatland meadows, coastal bluffs, forested
+        // foothills, and alpine pastures; open deserts/dunes & sandy beaches stay 0.
+        float occClamped = clamp01(occ);
+        float alpineCoverHeight = eroded + (occClamped - 0.55) * 0.018;
+
+        // Multi-scale organic breakup so biome edges feather naturally (never contours)
+        float edgeBreakup = noised((p + vec2(62.3, -44.7)) * 6.5).x * 0.65
+                          + noised((p + vec2(-29.1, 88.4)) * 18.0).x * 0.35;
+
+        // Use raw eroded height near the shoreline (never offset by erosion occlusion!)
+        // so non-beach humid coasts carry lush grass right down to the waterline, while
+        // sandy beach coves step grass cleanly back inside the beach layer's full zone.
+        float beachSetback = smoothRange(0.24, 0.68, beachW);
+        float coastStart = u_waterHeight + mix(-0.0005, 0.0055, beachSetback) + edgeBreakup * 0.0016;
+        float coastEnd   = coastStart + mix(0.0022, 0.0055, beachSetback);
+        float lowlandFade = smoothRange(coastStart, coastEnd, eroded);
+
+        float alpineNoise = edgeBreakup * 0.024;
+        float alpineGrassFade = 1.0 - smoothstep(u_grassHeight + 0.02 + alpineNoise, u_grassHeight + 0.11 + alpineNoise, alpineCoverHeight);
+
+        // Organically feathered moisture boundary:
+        // m < -0.20 = pure open desert/dunes; -0.20..0.10 = golden steppe; > 0.10 = lush green
+        float greenMoisture = smoothRange(-0.20, 0.10, mD.x + edgeBreakup * 0.22);
         float meadowCover = lowlandFade * alpineGrassFade * greenMoisture;
-        // Anchor pine stands onto mossy meadow/forest floor instead of bare dirt
-        float forestFloorBoost = clamp01(treesAmount * 1.15) * lowlandFade;
-        grassCoverage = clamp01(max(meadowCover, forestFloorBoost * 0.88));
+
+        // Anchor pine stands onto mossy meadow/forest floor (both flatland & mountain)
+        float forestFloorBoost = clamp01(treesAmount * 1.2) * lowlandFade;
+        grassCoverage = clamp01(max(meadowCover, forestFloorBoost * 0.90));
     }
 
     // Output: height, erosion occlusion, grass coverage, tree amount
     // Auxiliary channels mapped to [0, 1] for clean texture interpolation
-    float erosionOcclusion = clamp01(h.x / h.w * 0.5 + 0.5);
+    float erosionOcclusion = clamp01(h.x / max(h.w, 1e-5) * 0.5 + 0.5);
     float treesVal = clamp01(trees * 0.5 + 0.5);
 
     return vec4(eroded, erosionOcclusion, grassCoverage, treesVal);

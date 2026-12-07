@@ -37,12 +37,12 @@ export const TERRAIN_DEFAULTS = {
 	skyColorHorizon: '#b9cfe3',
 
 	// World / climate — one seed-deterministic infinite world. Continentalness
-	// lays out oceans → shorelines → inland highlands; moisture changes landform
-	// relief and baked forest suitability.
+	// lays out oceans → shorelines → broad continents & mountain ranges; moisture
+	// drives expansive regional biomes (vast deserts/dunes vs multi-range forests).
 	// Frequencies are in noise space (worldPos / terrainSize).
 	worldSeed: 0,
-	continentFrequency: 0.5,
-	moistureFrequency: 0.35,
+	continentFrequency: 0.34,
+	moistureFrequency: 0.30,
 
 	// Erosion
 	erosionScale: 0.15,
@@ -103,7 +103,7 @@ export const TERRAIN_DEFAULTS = {
 	terrainLayers: [
 		{
 			name: 'soil',
-			tint: '#5b5347',
+			tint: '#857c6e',
 			textures: {
 				albedo: '/assets/images/ground/brown_mud_dry_diff_1k.jpg',
 				normal: '/assets/images/ground/brown_mud_dry_nor_gl_1k.jpg',
@@ -120,37 +120,41 @@ export const TERRAIN_DEFAULTS = {
 			},
 			uvScale: 0.016,
 			blend: [
-				{ input: 'height', range: [0.365, 0.41], noise: 0.014 },
-				{ input: 'slope', range: [0.085, 0.22], noise: 0.045 },
+				{ input: 'slope', range: [0.09, 0.22], noise: 0.05 },
 			],
 		},
-		// Shoreline + seafloor sand: covers everything from below the waterline
-		// up through the beach band, restricted to gentle slopes so cliff coasts
-		// stay dramatic fractured slate.
+		// Natural sandy beaches & shallow seafloor: stays full above the coastal
+		// grass start so beaches transition straight into meadows or dunes with
+		// zero exposed mud seam.
 		{
 			name: 'beach',
-			tint: '#dfd0b3',
+			tint: '#e6d7b8',
 			textures: {
 				albedo: '/assets/images/ground/sand.jpg',
 				normal: '/assets/images/ground/sand_normal.jpg',
 			},
 			uvScale: 0.032,
 			blend: [
-				{ input: 'height', range: [0.382, 0.369], noise: 0.007 },
-				{ input: 'slope', range: [0.24, 0.08], noise: 0.04 },
+				{ input: 'height', range: [0.388, 0.375], noise: 0.008 },
+				{ input: 'slope', range: [0.22, 0.06], noise: 0.045 },
 			],
 		},
+		// Open desert & wind-sculpted sand dunes (gated to arid/steppe climate zones)
+		// Stays full beneath sparse steppe grass so dunes blend straight into grass.
 		{
 			name: 'sand',
-			tint: '#d2bd92',
-			textures: { albedo: '/assets/images/ground/terrain_sand.jpg' },
-			uvScale: 0.02,
-			opacity: 0.92,
+			tint: '#dfc798',
+			textures: {
+				albedo: '/assets/images/ground/terrain_sand.jpg',
+				normal: '/assets/images/ground/sand_normal.jpg',
+			},
+			uvScale: 0.022,
+			opacity: 1.0,
 			blend: [
-				{ input: 'grassCoverage', range: [0.46, 0.04] },
-				{ input: 'height', range: [0.371, 0.388] },
-				{ input: 'height', range: [0.47, 0.415], noise: 0.015 },
-				{ input: 'slope', range: [0.24, 0.05], noise: 0.06 },
+				{ input: 'grassCoverage', range: [0.98, 0.45] },
+				{ input: 'height', range: [0.359, 0.364] },
+				{ input: 'height', range: [0.475, 0.430], noise: 0.024 },
+				{ input: 'slope', range: [0.24, 0.06], noise: 0.06 },
 			],
 		},
 		{
@@ -163,8 +167,8 @@ export const TERRAIN_DEFAULTS = {
 			uvScale: 0.028,
 			blend: [
 				{ input: 'grassCoverage' },
-				{ input: 'height', range: [0.369, 0.394] },
-				{ input: 'slope', range: [0.29, 0.055], noise: 0.08 },
+				{ input: 'height', range: [0.359, 0.3615], noise: 0.002 },
+				{ input: 'slope', range: [0.28, 0.06], noise: 0.08 },
 			],
 			vegetation: [
 				{
@@ -184,11 +188,11 @@ export const TERRAIN_DEFAULTS = {
 			},
 			uvScale: 0.042,
 			roughnessValue: 1.0,
-			opacity: 0.42,
+			opacity: 0.38,
 			blend: [
 				{ input: 'grassCoverage' },
-				{ input: 'height', range: [0.369, 0.394] },
-				{ input: 'slope', range: [0.29, 0.055], noise: 0.08 },
+				{ input: 'height', range: [0.359, 0.3615], noise: 0.002 },
+				{ input: 'slope', range: [0.28, 0.06], noise: 0.08 },
 				{ input: 'cameraDistance', range: [65, 0] },
 			],
 		},
@@ -203,7 +207,7 @@ export const TERRAIN_DEFAULTS = {
 			},
 			uvScale: 0.032,
 			blend: [
-				{ input: 'height', range: [0.485, 0.555], noise: 0.022 },
+				{ input: 'height', range: [0.478, 0.548], noise: 0.032 },
 				{ input: 'slope', range: [0.38, 0.16], noise: 0.08 },
 			],
 		},
@@ -214,7 +218,7 @@ export const TERRAIN_DEFAULTS = {
 			name: 'trees',
 			blend: [
 				{ input: 'trees', range: [0.08, 0.82] },
-				{ input: 'slope', range: [0.19, 0.035] },
+				{ input: 'slope', range: [0.20, 0.035] },
 			],
 			vegetation: [
 				{
