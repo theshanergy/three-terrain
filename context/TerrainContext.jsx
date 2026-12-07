@@ -16,6 +16,7 @@ function sameRoots(prevRoots, nextRoots) {
 		const next = nextRoots[i]
 		if (
 			prev.key !== next.key ||
+			prev.tier !== next.tier ||
 			prev.size !== next.size ||
 			prev.origin[0] !== next.origin[0] ||
 			prev.origin[1] !== next.origin[1]
@@ -33,7 +34,7 @@ export function TerrainProvider({ children }) {
 	const rootSize = useTerrainStore((state) => state.rootSize)
 	const [activeRoots, setActiveRootsState] = useState([])
 
-	// Unified GPU Root Terrain Atlas (heightmap + baked normals + detail noise + async CPU readback)
+	// Unified GPU Root Terrain Atlas (heightmap + baked normals + detail noise + Tier-0 async CPU readback)
 	const rootTerrain = useRootTerrainCache(activeRoots)
 
 	const setActiveRoots = useCallback((roots) => {
@@ -41,6 +42,7 @@ export function TerrainProvider({ children }) {
 			if (sameRoots(prevRoots, roots)) return prevRoots
 			return roots.map((root) => ({
 				id: root.id,
+				tier: root.tier ?? 0,
 				gridX: root.gridX,
 				gridZ: root.gridZ,
 				key: root.key,

@@ -23,12 +23,22 @@ export const ATLAS_MAX_SLOTS = ATLAS_GRID_SIZE * ATLAS_GRID_SIZE // 256
 // the default layer mask.
 export const NO_REFLECTION_LAYER = 1
 
-// LOD / Quadtree defaults — camera-driven infinite terrain tiling.
+// LOD / Quadtree defaults — camera-driven infinite-horizon nested root clipmap.
+// Each tier doubles root size (2048m → 4096m → 8192m → ... → 131072m) in a 6×6
+// grid with a 3×3 inner cutout, guaranteeing at least 2×S_k margin on every side
+// and strict 2:1 max ratio across all tier seams.
+// At viewRange = 7 tiers: 36 + 6×27 = 198 roots (fits in 256 atlas slots with 58
+// LRU cache slots), covering 262–524 km in every direction with only 36 Tier-0
+// CPU readbacks.
+export const NESTED_GRID_SIZE = 6
+export const NESTED_CUTOUT_SIZE = 3
+export const MAX_HORIZON_TIERS = 7
+
 export const LOD_DEFAULTS = {
 	tileResolution: 32,
 	minTileSize: 32,
 	rootSize: 2048,
-	viewRange: 5,
+	viewRange: 7,
 	lodSplitFactor: 2.5,
 	lodHysteresis: 1.3,
 }

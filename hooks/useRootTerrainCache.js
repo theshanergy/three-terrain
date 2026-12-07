@@ -37,8 +37,12 @@ import normalFrag from '../shaders/erosion/normal.frag.glsl?raw'
 
 // Batch sizes: burst faster during initial load before core terrain is ready,
 // then stream smoothly during steady flight so frames never hitch.
+// Outer horizon tiers (tier > 0) are GPU-only (zero readback) and bake in <0.2ms each.
 const ROOTS_PER_FRAME_STARTUP = 8
-const ROOTS_PER_FRAME_STEADY = 4
+const ROOTS_PER_FRAME_STEADY = 6
+const ROOTS_PER_FRAME_DEGRADED = 3
+const READBACKS_PER_FRAME_STEADY = 4
+const READBACKS_PER_FRAME_DEGRADED = 2
 
 // Each 128×128 slot reserves a 1-texel apron on each side:
 // interior texels [1 .. 126] span [0 .. rootSize] across (128 - 3 = 125) intervals.
@@ -46,8 +50,14 @@ const INNER_SPANS = ROOT_SLOT_SIZE - 1 - 2 * ROOT_APRON_TEXELS // 125
 const APRON_CENTER_OFFSET = ROOT_APRON_TEXELS + 0.5 // 1.5
 const ATLAS_INNER_UV_SPAN = INNER_SPANS / ATLAS_SIZE // 125 / 2048
 
-// 8×8 sub-block metadata per root (each sub-block covers rootSize / 8 = 256m)
+// 8×8 sub-block metadata per root (each sub-block covers rootSize / 8 = 256m on Tier 0)
 export const SUB_GRID_SIZE = 8
+
+// Shared conservative sub-grid bounds for GPU-only horizon tiers (tier > 0) and
+// Tier-0 slots during the 1-2 frames before their async CPU readback finishes.
+const CONSERVATIVE_MIN_GRID = new Float32Array(SUB_GRID_SIZE * SUB_GRID_SIZE).fill(0.0)
+const CONSERVATIVE_MAX_GRID = new Float32Array(SUB_GRID_SIZE * SUB_GRID_SIZE).fill(1.0)
+const EMPTY_OCCUPANCY_GRID = new Uint8Array(SUB_GRID_SIZE * SUB_GRID_SIZE)
 
 function getRootSampleWindow(rootOrigin, rootSize) {
 	const texelWorldSize = rootSize / INNER_SPANS
@@ -177,6 +187,7 @@ const useRootTerrainCache = (activeRoots) => {
 	const keyToSlotRef = useRef(new Map())
 	const pendingTokensRef = useRef(new Map())
 	const activeKeysRef = useRef(new Set())
+	const useSeqRef = useRef(0)
 	const unmountedRef = useRef(false)
 
 	// Pooled GPU atlas render targets + compute materials (allocated ONCE)
@@ -325,22 +336,39 @@ const useRootTerrainCache = (activeRoots) => {
 		gl.autoClear = prevAutoClear
 	}, [terrainHeightScale, gl, bakeSlotNormal])
 
-	// Evict out-of-range roots and enqueue missing/stale roots sorted nearest-first
+	// Check if the immediate 3×3 Tier-0 roots around camera have CPU readback ready (for smooth Loader reveal)
+	const checkCoreReady = useCallback(() => {
+		if (coreReadyRef.current) return
+		const { x: cx, z: cz } = getWorldRootGridCoords(camera.position.x, camera.position.z, rootSize)
+		for (let dx = -1; dx <= 1; dx++) {
+			for (let dz = -1; dz <= 1; dz++) {
+				const entry = cacheByIdRef.current.get(getRootIdFromGrid(cx + dx, cz + dz, 0))
+				if (!entry || !entry.hasReadback) return
+			}
+		}
+		coreReadyRef.current = true
+		setCoreReady(true)
+	}, [camera, rootSize])
+
+	// Reconcile active roots against the LRU atlas cache and enqueue missing/stale roots nearest-first.
+	// Inactive roots stay warm in spare atlas slots so boundary oscillations & parent-tier fallbacks
+	// have zero re-bakes and zero visual holes during fast flight.
 	useEffect(() => {
 		let changed = false
 		const activeKeys = new Set(activeRoots.map((root) => root.key))
 		activeKeysRef.current = activeKeys
 		const paramsVersion = paramsVersionRef.current
+		const seq = ++useSeqRef.current
 
+		// Purge inactive entries from older paramsVersions immediately (e.g. seed/erosion change)
 		for (const [key, entry] of cacheRef.current) {
-			if (!activeKeys.has(key)) {
+			if (!activeKeys.has(key) && entry.paramsVersion !== paramsVersion) {
 				cacheRef.current.delete(key)
 				cacheByIdRef.current.delete(entry.id)
 				if (lastSampledRef.current.id === entry.id) {
 					lastSampledRef.current.id = NaN
 					lastSampledRef.current.entry = null
 				}
-				// Release slot immediately if no readback is currently in-flight for this key
 				if (!pendingTokensRef.current.has(key)) {
 					const slotIdx = keyToSlotRef.current.get(key)
 					if (slotIdx !== undefined) {
@@ -356,22 +384,31 @@ const useRootTerrainCache = (activeRoots) => {
 		for (const root of activeRoots) {
 			const existing = cacheRef.current.get(root.key)
 			const { sampleOrigin, sampleSize, texelWorldSize } = getRootSampleWindow(root.origin, root.size)
+			const isTier0 = (root.tier ?? 0) === 0
+			const needsReadback = isTier0 && existing && !existing.hasReadback && !pendingTokensRef.current.has(root.key)
 			const needsRender =
 				!existing ||
 				existing.paramsVersion !== paramsVersion ||
 				existing.size !== root.size ||
 				existing.origin[0] !== root.origin[0] ||
-				existing.origin[1] !== root.origin[1]
+				existing.origin[1] !== root.origin[1] ||
+				needsReadback
 
+			if (existing) {
+				existing.lastUsedSeq = seq
+			}
 			if (needsRender) {
 				queue.push({ root, sampleOrigin, sampleSize, texelWorldSize })
 			}
 		}
 
-		// Sort nearest-first so close terrain builds immediately
+		// Sort nearest-first so close Tier-0 terrain builds first, followed by expanding horizon rings
 		const camX = camera.position.x
 		const camZ = camera.position.z
 		queue.sort((a, b) => {
+			const tierA = a.root.tier ?? 0
+			const tierB = b.root.tier ?? 0
+			if (tierA !== tierB) return tierA - tierB
 			const ax = a.root.origin[0] + a.root.size * 0.5 - camX
 			const az = a.root.origin[1] + a.root.size * 0.5 - camZ
 			const bx = b.root.origin[0] + b.root.size * 0.5 - camX
@@ -381,35 +418,87 @@ const useRootTerrainCache = (activeRoots) => {
 
 		renderQueueRef.current = queue
 		queueParamsRef.current = { params, terrainSize, terrainHeightScale }
+		checkCoreReady()
 
 		if (changed) {
 			setCacheVersion((version) => version + 1)
 		}
-	}, [activeRoots, params, terrainSize, terrainHeightScale, camera])
+	}, [activeRoots, params, terrainSize, terrainHeightScale, camera, checkCoreReady])
 
-	// Check if the immediate 3×3 roots around camera are cached (for smooth Loader reveal)
-	const checkCoreReady = useCallback(() => {
-		if (coreReadyRef.current) return
-		const { x: cx, z: cz } = getWorldRootGridCoords(camera.position.x, camera.position.z, rootSize)
-		for (let dx = -1; dx <= 1; dx++) {
-			for (let dz = -1; dz <= 1; dz++) {
-				if (!cacheByIdRef.current.has(getRootIdFromGrid(cx + dx, cz + dz))) return
+	// Allocate a slot from free list or evict the least-recently-used inactive atlas slot
+	const allocateAtlasSlot = useCallback((rootKey, currentParamsVersion) => {
+		const existingSlot = keyToSlotRef.current.get(rootKey)
+		if (existingSlot !== undefined) return existingSlot
+
+		if (freeSlotsRef.current.length > 0) {
+			const slotIdx = freeSlotsRef.current.pop()
+			keyToSlotRef.current.set(rootKey, slotIdx)
+			return slotIdx
+		}
+
+		// Find oldest inactive entry not locked by an in-flight readback
+		let victimKey = null
+		let victimEntry = null
+		let victimStale = false
+		let oldestSeq = Infinity
+
+		for (const [k, entry] of cacheRef.current) {
+			if (activeKeysRef.current.has(k) || pendingTokensRef.current.has(k)) continue
+			const isStale = entry.paramsVersion !== currentParamsVersion
+			if (isStale && !victimStale) {
+				victimStale = true
+				victimKey = k
+				victimEntry = entry
+				oldestSeq = entry.lastUsedSeq ?? 0
+				continue
+			}
+			if (isStale === victimStale) {
+				const seq = entry.lastUsedSeq ?? 0
+				if (seq < oldestSeq) {
+					oldestSeq = seq
+					victimKey = k
+					victimEntry = entry
+				}
 			}
 		}
-		coreReadyRef.current = true
-		setCoreReady(true)
-	}, [camera, rootSize])
+
+		if (victimKey !== null && victimEntry) {
+			cacheRef.current.delete(victimKey)
+			cacheByIdRef.current.delete(victimEntry.id)
+			if (lastSampledRef.current.id === victimEntry.id) {
+				lastSampledRef.current.id = NaN
+				lastSampledRef.current.entry = null
+			}
+			const slotIdx = keyToSlotRef.current.get(victimKey)
+			keyToSlotRef.current.delete(victimKey)
+			if (slotIdx !== undefined) {
+				keyToSlotRef.current.set(rootKey, slotIdx)
+				return slotIdx
+			}
+		}
+
+		return undefined
+	}, [])
 
 	// Process a batch of queued roots per frame into the unified atlas
 	useFrame(() => {
 		const queue = renderQueueRef.current
 		if (queue.length === 0) return
 
-		const maxPerFrame = coreReadyRef.current ? ROOTS_PER_FRAME_STEADY : ROOTS_PER_FRAME_STARTUP
-		const batch = queue.splice(0, maxPerFrame)
+		const { terrainHeightScale: heightScale, performanceDegraded } = useTerrainStore.getState()
+		const maxPerFrame = !coreReadyRef.current
+			? ROOTS_PER_FRAME_STARTUP
+			: performanceDegraded
+				? ROOTS_PER_FRAME_DEGRADED
+				: ROOTS_PER_FRAME_STEADY
+		const maxReadbacks = !coreReadyRef.current
+			? ROOTS_PER_FRAME_STARTUP
+			: performanceDegraded
+				? READBACKS_PER_FRAME_DEGRADED
+				: READBACKS_PER_FRAME_STEADY
+
 		const qp = queueParamsRef.current
 		const paramsVersion = paramsVersionRef.current
-		const heightScale = useTerrainStore.getState().terrainHeightScale
 
 		const { heightAtlas, material, scene, camera: quadCam, mesh } = infra
 		const uniforms = material.uniforms
@@ -420,22 +509,40 @@ const useRootTerrainCache = (activeRoots) => {
 		const prevTarget = gl.getRenderTarget()
 		gl.autoClear = false
 
-		for (const { root, sampleOrigin, sampleSize, texelWorldSize } of batch) {
-			if (!activeKeysRef.current.has(root.key)) continue
-
-			// Reuse existing slot for this root key, or allocate a free atlas slot
-			let slotIndex = keyToSlotRef.current.get(root.key)
-			if (slotIndex === undefined) {
-				if (freeSlotsRef.current.length === 0) continue
-				slotIndex = freeSlotsRef.current.pop()
-				keyToSlotRef.current.set(root.key, slotIndex)
+		let processed = 0
+		let readbacksIssued = 0
+		let i = 0
+		while (i < queue.length && processed < maxPerFrame) {
+			const item = queue[i]
+			const { root, sampleOrigin, sampleSize, texelWorldSize } = item
+			if (!activeKeysRef.current.has(root.key)) {
+				queue.splice(i, 1)
+				continue
 			}
+
+			const isTier0 = (root.tier ?? 0) === 0
+			if (isTier0 && readbacksIssued >= maxReadbacks) {
+				// Defer remaining Tier-0 readbacks to next frame while still allowing lightweight GPU-only horizon tiers
+				i++
+				continue
+			}
+
+			const slotIndex = allocateAtlasSlot(root.key, paramsVersion)
+			if (slotIndex === undefined) {
+				// All slots temporarily busy with active/in-flight roots — retry next frame
+				break
+			}
+
+			queue.splice(i, 1)
+			processed++
+
 			const slot = getSlotAtlasMapping(slotIndex)
 
 			// Pass 1: Render erosion heightfield into this root's 128×128 atlas slot
 			uniforms.u_coverageOrigin.value.set(sampleOrigin[0], sampleOrigin[1])
 			uniforms.u_coverageSize.value = sampleSize
 			uniforms.u_slotPixelOrigin.value.set(slot.pixelX, slot.pixelY)
+			uniforms.u_texelWorldSize.value = texelWorldSize
 
 			heightAtlas.viewport.set(slot.pixelX, slot.pixelY, ROOT_SLOT_SIZE, ROOT_SLOT_SIZE)
 			heightAtlas.scissor.set(slot.pixelX, slot.pixelY, ROOT_SLOT_SIZE, ROOT_SLOT_SIZE)
@@ -448,76 +555,103 @@ const useRootTerrainCache = (activeRoots) => {
 			// Pass 2: Bake central-difference normals + slope into companion normalAtlas slot
 			bakeSlotNormal(slot, texelWorldSize, heightScale)
 
-			// Async GPU readback (PBO + fence) of just this 128×128 sub-rect
-			const pixels = new Float32Array(ROOT_SLOT_SIZE * ROOT_SLOT_SIZE * 4)
-			const token = (pendingTokensRef.current.get(root.key) ?? 0) + 1
-			pendingTokensRef.current.set(root.key, token)
+			// Register GPU entry IMMEDIATELY so TerrainSurface & WaterSurface can draw this slot
+			// on the exact same frame with zero waiting for async CPU readbacks!
+			const gpuEntry = {
+				id: root.id,
+				tier: root.tier ?? 0,
+				gridX: root.gridX,
+				gridZ: root.gridZ,
+				key: root.key,
+				slot,
+				origin: [root.origin[0], root.origin[1]],
+				size: root.size,
+				sampleOrigin,
+				sampleSize,
+				texelWorldSize,
+				pixels: null,
+				hasReadback: false,
+				paramsVersion,
+				lastUsedSeq: ++useSeqRef.current,
+				minHeight: 0.0,
+				maxHeight: 1.0,
+				maxGrass: 0,
+				maxTrees: 0,
+				hasGrass: false,
+				hasTrees: false,
+				minHeightGrid: CONSERVATIVE_MIN_GRID,
+				maxHeightGrid: CONSERVATIVE_MAX_GRID,
+				treeGrid: EMPTY_OCCUPANCY_GRID,
+				grassGrid: EMPTY_OCCUPANCY_GRID,
+			}
 
-			gl.readRenderTargetPixelsAsync(heightAtlas, slot.pixelX, slot.pixelY, ROOT_SLOT_SIZE, ROOT_SLOT_SIZE, pixels)
-				.then(() => {
-					if (pendingTokensRef.current.get(root.key) !== token) return
-					pendingTokensRef.current.delete(root.key)
+			cacheRef.current.set(root.key, gpuEntry)
+			cacheByIdRef.current.set(root.id, gpuEntry)
 
-					if (unmountedRef.current || !activeKeysRef.current.has(root.key)) {
-						// Return slot now that readback is done
-						if (keyToSlotRef.current.get(root.key) === slotIndex) {
-							keyToSlotRef.current.delete(root.key)
-							freeSlotsRef.current.push(slotIndex)
-						}
-						return
-					}
+			// Only Tier-0 roots need CPU readbacks (camera collision, grass, trees, scenic vista).
+			// Outer horizon tiers (tier > 0) stay 100% GPU-resident with zero CPU RAM & zero PBO overhead!
+			if (isTier0) {
+				readbacksIssued++
+				const pixels = new Float32Array(ROOT_SLOT_SIZE * ROOT_SLOT_SIZE * 4)
+				const token = (pendingTokensRef.current.get(root.key) ?? 0) + 1
+				pendingTokensRef.current.set(root.key, token)
 
-					const stats = analyzeRootPixels(pixels)
-					const entry = {
-						id: root.id,
-						gridX: root.gridX,
-						gridZ: root.gridZ,
-						key: root.key,
-						slot,
-						origin: [root.origin[0], root.origin[1]],
-						size: root.size,
-						sampleOrigin,
-						sampleSize,
-						texelWorldSize,
-						pixels,
-						paramsVersion,
-						...stats,
-					}
-
-					cacheRef.current.set(root.key, entry)
-					cacheByIdRef.current.set(root.id, entry)
-					if (lastSampledRef.current.id === root.id) {
-						lastSampledRef.current.entry = entry
-					}
-					checkCoreReady()
-					setCacheVersion((version) => version + 1)
-				})
-				.catch(() => {
-					if (pendingTokensRef.current.get(root.key) === token) {
+				gl.readRenderTargetPixelsAsync(heightAtlas, slot.pixelX, slot.pixelY, ROOT_SLOT_SIZE, ROOT_SLOT_SIZE, pixels)
+					.then(() => {
+						if (pendingTokensRef.current.get(root.key) !== token) return
 						pendingTokensRef.current.delete(root.key)
-						if (!activeKeysRef.current.has(root.key) && keyToSlotRef.current.get(root.key) === slotIndex) {
+
+						if (unmountedRef.current) return
+						if (keyToSlotRef.current.get(root.key) !== slotIndex) return
+
+						if (!activeKeysRef.current.has(root.key) && paramsVersion !== paramsVersionRef.current) {
+							cacheRef.current.delete(root.key)
+							cacheByIdRef.current.delete(root.id)
 							keyToSlotRef.current.delete(root.key)
 							freeSlotsRef.current.push(slotIndex)
+							return
 						}
-					}
-				})
+
+						const stats = analyzeRootPixels(pixels)
+						const entry = {
+							...gpuEntry,
+							pixels,
+							hasReadback: true,
+							lastUsedSeq: ++useSeqRef.current,
+							...stats,
+						}
+
+						cacheRef.current.set(root.key, entry)
+						cacheByIdRef.current.set(root.id, entry)
+						if (lastSampledRef.current.id === root.id) {
+							lastSampledRef.current.entry = entry
+						}
+						checkCoreReady()
+						setCacheVersion((version) => version + 1)
+					})
+					.catch(() => {
+						if (pendingTokensRef.current.get(root.key) === token) {
+							pendingTokensRef.current.delete(root.key)
+						}
+					})
+			}
 		}
 
 		gl.setRenderTarget(prevTarget)
 		gl.autoClear = prevAutoClear
 	})
 
-	// Zero-allocation root lookup with 1-entry MRU cache + apron boundary fallback
+	// Zero-allocation Tier-0 root lookup with 1-entry MRU cache + apron boundary fallback
 	const getEntryForWorld = useCallback((worldX, worldZ) => {
 		const gridX = Math.floor(worldX / rootSize)
 		const gridZ = Math.floor(worldZ / rootSize)
-		const id = getRootIdFromGrid(gridX, gridZ)
+		const id = getRootIdFromGrid(gridX, gridZ, 0)
 
 		const mru = lastSampledRef.current
-		if (mru.id === id && mru.entry) return mru.entry
+		if (mru.id === id && mru.entry && mru.entry.hasReadback) return mru.entry
 
 		let entry = cacheByIdRef.current.get(id)
-		if (entry) {
+		if (entry && entry.hasReadback && entry.pixels) {
 			mru.id = id
 			mru.entry = entry
 			return entry
@@ -531,16 +665,16 @@ const useRootTerrainCache = (activeRoots) => {
 		const dz = localZ <= apronWorld ? -1 : localZ >= rootSize - apronWorld ? 1 : 0
 
 		if (dx !== 0) {
-			entry = cacheByIdRef.current.get(getRootIdFromGrid(gridX + dx, gridZ))
-			if (entry) return entry
+			entry = cacheByIdRef.current.get(getRootIdFromGrid(gridX + dx, gridZ, 0))
+			if (entry && entry.hasReadback && entry.pixels) return entry
 		}
 		if (dz !== 0) {
-			entry = cacheByIdRef.current.get(getRootIdFromGrid(gridX, gridZ + dz))
-			if (entry) return entry
+			entry = cacheByIdRef.current.get(getRootIdFromGrid(gridX, gridZ + dz, 0))
+			if (entry && entry.hasReadback && entry.pixels) return entry
 		}
 		if (dx !== 0 && dz !== 0) {
-			entry = cacheByIdRef.current.get(getRootIdFromGrid(gridX + dx, gridZ + dz))
-			if (entry) return entry
+			entry = cacheByIdRef.current.get(getRootIdFromGrid(gridX + dx, gridZ + dz, 0))
+			if (entry && entry.hasReadback && entry.pixels) return entry
 		}
 		return null
 	}, [rootSize])
@@ -578,6 +712,9 @@ const useRootTerrainCache = (activeRoots) => {
 		const candidates = []
 
 		for (const entry of cacheRef.current.values()) {
+			if (entry.tier !== 0 || !entry.hasReadback || !entry.pixels || !activeKeysRef.current.has(entry.key)) {
+				continue
+			}
 			const blockWorld = entry.size / SUB_GRID_SIZE
 			for (let by = 0; by < SUB_GRID_SIZE; by++) {
 				for (let bx = 0; bx < SUB_GRID_SIZE; bx++) {

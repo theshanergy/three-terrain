@@ -530,6 +530,11 @@ const AtmosphericSky = () => {
 		const mesh = meshRef.current
 		if (!mesh) return
 		mesh.position.copy(camPos)
+		// Keep sky dome strictly beyond all active clipmap horizon tiers and strictly inside camera.far
+		const skyRadius = Math.max(54000, state.camera.far * 0.9)
+		if (Math.abs(mesh.scale.x - skyRadius) > 100) {
+			mesh.scale.setScalar(skyRadius)
+		}
 		material.uniforms.uTime.value = state.clock.elapsedTime
 		material.uniforms.uCloudFrame.value.set(camPos.x, camPos.z, 1)
 
@@ -549,8 +554,8 @@ const AtmosphericSky = () => {
 				groundColor={lighting.hemisphereGroundColor}
 				intensity={SKY.hemisphereIntensity * weather.hemisphereScale * lighting.ambientScale}
 			/>
-			<mesh ref={meshRef} frustumCulled={false} renderOrder={1}>
-				<sphereGeometry args={[54000, 96, 48]} />
+			<mesh ref={meshRef} scale={720000} frustumCulled={false} renderOrder={1}>
+				<sphereGeometry args={[1, 96, 48]} />
 				<primitive object={material} attach='material' />
 			</mesh>
 		</>

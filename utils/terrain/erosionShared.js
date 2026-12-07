@@ -63,6 +63,7 @@ function createErosionUniforms(resolution) {
 	uniforms.u_coverageSize = { value: 1.0 }
 	uniforms.u_terrainSize = { value: TERRAIN_DEFAULTS.terrainSize }
 	uniforms.u_slotPixelOrigin = { value: new Vector2(0, 0) }
+	uniforms.u_texelWorldSize = { value: 16.384 }
 	return uniforms
 }
 

@@ -5,7 +5,8 @@ import { Vector3, Euler } from 'three'
 
 import { useTerrainContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
-import { NO_REFLECTION_LAYER } from '../config/renderer'
+import { MAX_HORIZON_TIERS, NO_REFLECTION_LAYER } from '../config/renderer'
+import { getNestedHorizonRadius } from '../utils/terrain/quadtree'
 
 const KEY_MAP = {
 	KeyW: 'forward',
@@ -244,9 +245,9 @@ const Camera = ({ speed = 150, sprintMultiplier = 2.5 }) => {
 
 		// Terrain & ceiling clearance bounds
 		let groundHeight = 0
+		const waterLevel = terrain ? terrain.waterHeight * terrain.terrainHeightScale : 0
 		if (terrain && terrain.rootEntriesRef.current.size > 0) {
 			groundHeight = terrain.getHeight(camera.position.x, camera.position.z)
-			const waterLevel = terrain.waterHeight * terrain.terrainHeightScale
 			const minHeight = Math.max(groundHeight, waterLevel) + 3.0
 			if (camera.position.y < minHeight) {
 				camera.position.y = minHeight
@@ -257,18 +258,40 @@ const Camera = ({ speed = 150, sprintMultiplier = 2.5 }) => {
 			}
 		}
 
+		// Dynamically scale camera near/far planes:
+		// - `far` always encompasses the outermost nested clipmap horizon tier + sky dome.
+		// - `near` scales smoothly with altitude above ground/water (0.5m on ground → 32m at altitude)
+		//   to preserve 24-bit depth buffer precision across hundreds of kilometers without Z-fighting.
+		const agl = Math.max(0, camera.position.y - Math.max(groundHeight, waterLevel))
+		const targetNear = Math.max(0.5, Math.min(32.0, 0.5 + Math.max(0, agl - 25) * 0.015))
+		const effectiveTiers = Math.max(
+			1,
+			Math.min(store.performanceDegraded ? 6 : MAX_HORIZON_TIERS, Math.floor(store.viewRange))
+		)
+		const horizonR = getNestedHorizonRadius(store.rootSize, effectiveTiers)
+		const targetFar = Math.max(120000, horizonR * 3.0)
+		const nearChanged = Math.abs(camera.near - targetNear) > Math.max(0.05, camera.near * 0.04)
+		const farChanged = Math.abs(camera.far - targetFar) > 1000
+		if (nearChanged || farChanged) {
+			camera.near = targetNear
+			camera.far = targetFar
+			camera.updateProjectionMatrix()
+			if (nearChanged && store.csm) {
+				store.csm.updateFrustums()
+			}
+		}
+
 		// Emit lightweight telemetry to HUD at ~8Hz (zero 3D React re-renders)
 		const elapsed = clock.getElapsedTime()
 		if (elapsed - lastHudEmit.current > 0.125) {
 			lastHudEmit.current = elapsed
-			const waterLevel = terrain ? terrain.waterHeight * terrain.terrainHeightScale : 0
 			window.dispatchEvent(
 				new CustomEvent('terrain:hud', {
 					detail: {
 						x: Math.round(camera.position.x),
 						z: Math.round(camera.position.z),
 						alt: Math.round(camera.position.y - waterLevel),
-						agl: Math.round(Math.max(0, camera.position.y - Math.max(groundHeight, waterLevel))),
+						agl: Math.round(agl),
 						speed: speedRef.current,
 						locked: Boolean(controlsRef.current?.isLocked),
 					},
@@ -279,7 +302,7 @@ const Camera = ({ speed = 150, sprintMultiplier = 2.5 }) => {
 
 	return (
 		<>
-			<PerspectiveCamera ref={cameraRef} makeDefault position={[0, 1650, 0]} fov={52} near={0.5} far={60000} />
+			<PerspectiveCamera ref={cameraRef} makeDefault position={[0, 1650, 0]} fov={52} near={0.5} far={800000} />
 			<PointerLockControls ref={controlsRef} camera={cameraRef.current} selector='#canvas canvas' />
 		</>
 	)

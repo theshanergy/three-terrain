@@ -16,11 +16,14 @@ import useQuadtreeLOD from '../hooks/useQuadtreeLOD'
 import useTerrainMaterial from '../hooks/useTerrainMaterial'
 import useWaterMaterial from '../hooks/useWaterMaterial'
 import { SUB_GRID_SIZE } from '../hooks/useRootTerrainCache'
+import { MAX_HORIZON_TIERS } from '../config/renderer'
+import { getRootIdFromGrid } from '../utils/terrain/quadtree'
+import { setHorizonRadius } from '../utils/environment/aerialPerspective'
 import Vegetation from './Vegetation'
 import Grass from './Grass'
 import Wildlife from './Wildlife'
 
-// Initial instanced tile capacity — grows automatically if viewRange increases.
+// Initial instanced tile capacity — grows automatically if needed.
 const INITIAL_MAX_TILES = 1024
 const WATER_SEGMENTS = 16
 
@@ -30,9 +33,13 @@ const _frustum = new Frustum()
 const _tileBox = new Box3()
 
 // Build a shared [0, 1] × [0, 1] unit grid geometry with Y-up front-face winding.
-function createUnitGridBuffers(segments) {
+// When `withSkirts` is true, appends a 1-vertex outward-facing downward skirt around
+// all four edges (marked via position.y = -1) so multi-tier clipmap seams never crack.
+function createUnitGridBuffers(segments, withSkirts = false) {
 	const sampleCount = segments + 1
-	const totalVerts = sampleCount * sampleCount
+	const gridVerts = sampleCount * sampleCount
+	const skirtVerts = withSkirts ? sampleCount * 4 : 0
+	const totalVerts = gridVerts + skirtVerts
 	const positions = new Float32Array(totalVerts * 3)
 
 	let idx = 0
@@ -46,9 +53,10 @@ function createUnitGridBuffers(segments) {
 		}
 	}
 
-	const numTriangles = segments * segments * 2
+	const gridTris = segments * segments * 2
+	const skirtTris = withSkirts ? segments * 4 * 2 : 0
 	const IndexArray = totalVerts > 65535 ? Uint32Array : Uint16Array
-	const indices = new IndexArray(numTriangles * 3)
+	const indices = new IndexArray((gridTris + skirtTris) * 3)
 	let ii = 0
 	for (let j = 0; j < segments; j++) {
 		for (let i = 0; i < segments; i++) {
@@ -65,6 +73,49 @@ function createUnitGridBuffers(segments) {
 		}
 	}
 
+	if (withSkirts) {
+		// Helper to emit a skirt strip along one edge with outward CCW winding
+		const addSkirtEdge = (topIndexFn, uFn, vFn, flipWinding) => {
+			const baseSkirt = idx
+			for (let k = 0; k < sampleCount; k++) {
+				positions[idx * 3] = uFn(k)
+				positions[idx * 3 + 1] = -1
+				positions[idx * 3 + 2] = vFn(k)
+				idx++
+			}
+			for (let k = 0; k < segments; k++) {
+				const top0 = topIndexFn(k)
+				const top1 = topIndexFn(k + 1)
+				const bot0 = baseSkirt + k
+				const bot1 = baseSkirt + k + 1
+				if (flipWinding) {
+					indices[ii++] = top0
+					indices[ii++] = bot0
+					indices[ii++] = top1
+					indices[ii++] = top1
+					indices[ii++] = bot0
+					indices[ii++] = bot1
+				} else {
+					indices[ii++] = top0
+					indices[ii++] = top1
+					indices[ii++] = bot0
+					indices[ii++] = top1
+					indices[ii++] = bot1
+					indices[ii++] = bot0
+				}
+			}
+		}
+
+		// South edge (j = 0, v = 0, outward -Z): (top0, top1, bot0)
+		addSkirtEdge((i) => i, (i) => i / segments, () => 0, false)
+		// North edge (j = segments, v = 1, outward +Z): (top0, bot0, top1)
+		addSkirtEdge((i) => segments * sampleCount + i, (i) => i / segments, () => 1, true)
+		// West edge (i = 0, u = 0, outward -X): (top0, bot0, top1)
+		addSkirtEdge((j) => j * sampleCount, () => 0, (j) => j / segments, true)
+		// East edge (i = segments, u = 1, outward +X): (top0, top1, bot0)
+		addSkirtEdge((j) => j * sampleCount + segments, () => 1, (j) => j / segments, false)
+	}
+
 	return {
 		positionAttr: new BufferAttribute(positions, 3),
 		indexAttr: new BufferAttribute(indices, 1),
@@ -72,7 +123,7 @@ function createUnitGridBuffers(segments) {
 }
 
 function createInstancedTerrainGeometry(segments, capacity) {
-	const { positionAttr, indexAttr } = createUnitGridBuffers(segments)
+	const { positionAttr, indexAttr } = createUnitGridBuffers(segments, true)
 	const geo = new InstancedBufferGeometry()
 	geo.setAttribute('position', positionAttr)
 	geo.setIndex(indexAttr)
@@ -92,7 +143,7 @@ function createInstancedTerrainGeometry(segments, capacity) {
 }
 
 function createInstancedWaterGeometry(segments, capacity) {
-	const { positionAttr, indexAttr } = createUnitGridBuffers(segments)
+	const { positionAttr, indexAttr } = createUnitGridBuffers(segments, false)
 	const geo = new InstancedBufferGeometry()
 	geo.setAttribute('position', positionAttr)
 	geo.setIndex(indexAttr)
@@ -127,8 +178,32 @@ function ensureCapacity(geo, needed, hasEdgeStitch) {
 	}
 }
 
+// Resolve a tile's owning root entry, falling back to any coarser ancestor tier
+// still warm in the LRU atlas cache so tier shifts during fast flight never show holes.
+function resolveRootEntry(byId, tile) {
+	const direct = byId.get(tile.rootId)
+	if (direct) return direct
+
+	let parentTier = tile.tier + 1
+	let parentSize = tile.rootSize * 2
+	const cx = tile.node.centerX
+	const cz = tile.node.centerZ
+	while (parentTier < MAX_HORIZON_TIERS) {
+		const pgx = Math.floor(cx / parentSize)
+		const pgz = Math.floor(cz / parentSize)
+		const candidate = byId.get(getRootIdFromGrid(pgx, pgz, parentTier))
+		if (candidate) return candidate
+		parentTier++
+		parentSize *= 2
+	}
+	return null
+}
+
 // Compute tight [minH, maxH] for a quadtree tile using its root's 8×8 sub-block height bounds.
 function getTileHeightBounds(rootEntry, minX, minZ, tileSize) {
+	if (!rootEntry.hasReadback) {
+		return { minH: rootEntry.minHeight, maxH: rootEntry.maxHeight }
+	}
 	const blockWorld = rootEntry.size / SUB_GRID_SIZE
 	const bx0 = Math.max(0, Math.min(SUB_GRID_SIZE - 1, Math.floor((minX - rootEntry.origin[0]) / blockWorld)))
 	const bz0 = Math.max(0, Math.min(SUB_GRID_SIZE - 1, Math.floor((minZ - rootEntry.origin[1]) / blockWorld)))
@@ -154,10 +229,10 @@ function getTileHeightBounds(rootEntry, minX, minZ, tileSize) {
 }
 
 /**
- * Terrain — GPU-driven single-draw-call instanced quadtree terrain & water.
- * - All visible terrain tiles render in 1 instanced draw call using the unified Root Atlas.
+ * Terrain — GPU-driven single-draw-call instanced multi-tier clipmap terrain & water.
+ * - All visible terrain tiles across all horizon tiers render in 1 instanced draw call.
  * - All visible water tiles render in 1 instanced draw call with per-pixel atlas depth.
- * - Tight per-tile 3D AABB frustum culling runs for both the main camera and water mirror camera.
+ * - Tight per-tile 3D AABB frustum culling runs for both the main camera and distance-capped water mirror camera.
  */
 const Terrain = () => {
 	const terrain = useTerrainContext()
@@ -189,10 +264,11 @@ const Terrain = () => {
 	const cullTerrainForCameraRef = useRef(null)
 
 	const terrainMaterial = useTerrainMaterial(heightAtlasTexture, normalAtlasTexture, detailTexture)
-	const { leafTiles, leafTilesRef } = useQuadtreeLOD(setActiveRoots)
+	const { leafTiles, leafTilesRef, horizonRadiusRef } = useQuadtreeLOD(setActiveRoots)
 
-	// Pack frustum-culled terrain instances for any camera (main camera or water reflection mirror camera)
-	const cullTerrainForCamera = useCallback((activeCamera) => {
+	// Pack frustum-culled terrain instances for any camera (main camera or water reflection mirror camera).
+	// Optional `maxDist` skips distant horizon tiles during secondary passes (planar water reflection).
+	const cullTerrainForCamera = useCallback((activeCamera, maxDist = Infinity) => {
 		const tiles = leafTilesRef.current
 		const byId = rootEntriesByIdRef.current
 		if (!tiles || tiles.length === 0 || byId.size === 0) {
@@ -206,6 +282,10 @@ const Terrain = () => {
 		_projScreenMatrix.multiplyMatrices(activeCamera.projectionMatrix, activeCamera.matrixWorldInverse)
 		_frustum.setFromProjectionMatrix(_projScreenMatrix)
 
+		const hasMaxDist = Number.isFinite(maxDist)
+		const camX = activeCamera.position.x
+		const camZ = activeCamera.position.z
+
 		const tileRectArr = terrainGeometry.attributes.aTileRect.array
 		const atlasRectArr = terrainGeometry.attributes.aAtlasRect.array
 		const edgeStitchArr = terrainGeometry.attributes.aEdgeStitch.array
@@ -213,18 +293,27 @@ const Terrain = () => {
 		let count = 0
 		for (let i = 0; i < tiles.length; i++) {
 			const tile = tiles[i]
-			const rootEntry = byId.get(tile.rootId)
+			const rootEntry = resolveRootEntry(byId, tile)
 			if (!rootEntry) continue
 
 			const { node, edgeStitchInfo } = tile
 			const halfSize = node.size * 0.5
+			if (hasMaxDist) {
+				const dx = Math.abs(node.centerX - camX) - halfSize
+				const dz = Math.abs(node.centerZ - camZ) - halfSize
+				const cx = dx > 0 ? dx : 0
+				const cz = dz > 0 ? dz : 0
+				if (cx * cx + cz * cz > maxDist * maxDist) continue
+			}
+
 			const minX = node.centerX - halfSize
 			const minZ = node.centerZ - halfSize
 			const { minH, maxH } = getTileHeightBounds(rootEntry, minX, minZ, node.size)
 
-			// Small vertical pad ensures edge-stitched skirts & coarse approximations never pop at frustum edge
-			_tileBox.min.set(minX, minH * terrainHeightScale - 8, minZ)
-			_tileBox.max.set(minX + node.size, maxH * terrainHeightScale + 8, minZ + node.size)
+			// Pad vertically to encompass downward skirts & coarse approximations at frustum edges
+			const skirtPad = Math.min(420, Math.max(8, node.size * 0.04))
+			_tileBox.min.set(minX, minH * terrainHeightScale - skirtPad, minZ)
+			_tileBox.max.set(minX + node.size, maxH * terrainHeightScale + 12, minZ + node.size)
 			if (!_frustum.intersectsBox(_tileBox)) continue
 
 			const slot = rootEntry.slot
@@ -276,6 +365,7 @@ const Terrain = () => {
 	// Using priority 0 before useWaterMaterial's useFrame (registered after this hook) ensures
 	// waterVisibleRef is up-to-date before the reflection pass decides whether to render.
 	useFrame(({ camera }) => {
+		setHorizonRadius(horizonRadiusRef.current)
 		cullTerrainForCamera(camera)
 
 		const tiles = leafTilesRef.current
@@ -299,16 +389,18 @@ const Terrain = () => {
 		let waterCount = 0
 		for (let i = 0; i < tiles.length; i++) {
 			const tile = tiles[i]
-			const rootEntry = byId.get(tile.rootId)
-			// O(1) root-level skip for completely dry roots
-			if (!rootEntry || rootEntry.minHeight >= waterHeight) continue
+			const rootEntry = resolveRootEntry(byId, tile)
+			// O(1) root-level skip for completely dry roots (Tier-0 readbacks have exact minHeight)
+			if (!rootEntry || (rootEntry.hasReadback && rootEntry.minHeight >= waterHeight)) continue
 
 			const { node } = tile
 			const halfSize = node.size * 0.5
 			const minX = node.centerX - halfSize
 			const minZ = node.centerZ - halfSize
-			const { minH } = getTileHeightBounds(rootEntry, minX, minZ, node.size)
-			if (minH >= waterHeight) continue
+			if (rootEntry.hasReadback) {
+				const { minH } = getTileHeightBounds(rootEntry, minX, minZ, node.size)
+				if (minH >= waterHeight) continue
+			}
 
 			_tileBox.min.set(minX, waterLevel - 6, minZ)
 			_tileBox.max.set(minX + node.size, waterLevel + 6, minZ + node.size)
@@ -356,8 +448,14 @@ const Terrain = () => {
 		cullTerrainForCameraRef,
 	})
 
+	// Only Tier-0 leaves whose root has completed CPU readback are forwarded to Vegetation
 	const readyLeafTiles = useMemo(
-		() => leafTiles.filter(({ rootKey }) => rootEntries.has(rootKey)),
+		() =>
+			leafTiles.filter(({ rootKey, tier }) => {
+				if (tier !== 0) return false
+				const entry = rootEntries.get(rootKey)
+				return Boolean(entry && entry.hasReadback)
+			}),
 		[leafTiles, rootEntries]
 	)
 

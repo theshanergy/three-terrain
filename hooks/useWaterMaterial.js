@@ -120,6 +120,9 @@ const useWaterMaterial = (heightAtlasTexture, { waterVisibleRef, waterMeshRef, c
 			side: FrontSide,
 			transparent: true,
 			depthWrite: false,
+			polygonOffset: true,
+			polygonOffsetFactor: -1,
+			polygonOffsetUnits: -2,
 		})
 		Object.assign(mat.uniforms, AP_UNIFORMS, { uHazeDensity: hazeDensityUniform })
 		return mat
@@ -171,14 +174,18 @@ const useWaterMaterial = (heightAtlasTexture, { waterVisibleRef, waterMeshRef, c
 		refs.frameCounter++
 		const cameraMoved = !refs.prevCamMatrix.equals(camera.matrixWorld)
 		const sunMoved = !refs.prevSunDir.equals(lighting.lightDirection)
-		const interval = cameraMoved || sunMoved ? 2 : 6
+		const degraded = state.performanceDegraded
+		const interval = degraded
+			? (cameraMoved || sunMoved ? 4 : 8)
+			: (cameraMoved || sunMoved ? 2 : 6)
 		if (refs.hasRenderedOnce && refs.frameCounter % interval !== 0) {
 			return
 		}
 
 		const pixelRatio = gl.getPixelRatio()
-		const targetWidth = Math.max(64, Math.floor(gl.domElement.clientWidth * pixelRatio * 0.6))
-		const targetHeight = Math.max(64, Math.floor(gl.domElement.clientHeight * pixelRatio * 0.6))
+		const rtScale = degraded ? 0.45 : 0.6
+		const targetWidth = Math.max(64, Math.floor(gl.domElement.clientWidth * pixelRatio * rtScale))
+		const targetHeight = Math.max(64, Math.floor(gl.domElement.clientHeight * pixelRatio * rtScale))
 		if (refs.rtWidth !== targetWidth || refs.rtHeight !== targetHeight) {
 			refs.renderTarget.setSize(targetWidth, targetHeight)
 			refs.rtWidth = targetWidth
@@ -245,8 +252,11 @@ const useWaterMaterial = (heightAtlasTexture, { waterVisibleRef, waterMeshRef, c
 		elements[10] = clipPlane.z + 1
 		elements[14] = clipPlane.w
 
+		// Planar reflections fade out by 7.5km; cull distant horizon terrain from the mirror pass
+		// while keeping mirrorCamera.far === camera.far so the Sky dome is never clipped.
+		const mirrorMaxDist = degraded ? 12000 : 18000
 		const cullTerrain = cullTerrainForCameraRef.current
-		if (cullTerrain) cullTerrain(mirrorCamera)
+		if (cullTerrain) cullTerrain(mirrorCamera, mirrorMaxDist)
 
 		const currentRenderTarget = gl.getRenderTarget()
 		const currentXrEnabled = gl.xr.enabled

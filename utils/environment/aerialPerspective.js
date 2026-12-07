@@ -19,6 +19,16 @@ export const AP_UNIFORMS = {
 	uApSunE: { value: new Float32Array([0, 0, 0]) },
 	uApSkyE: { value: new Float32Array([0, 0, 0]) },
 	uApWaterLevel: { value: 0.36 * 4096 },
+	// Circular horizon dissolve band (fadeStart, fadeEnd) in world meters.
+	// Synced dynamically to the outermost nested clipmap tier so the outer mesh
+	// edge always dissolves seamlessly into physical atmospheric scatter.
+	uApHorizonFade: { value: new Float32Array([188000, 252000]) },
+}
+
+export function setHorizonRadius(radius) {
+	const r = Math.max(4096, radius)
+	AP_UNIFORMS.uApHorizonFade.value[0] = r * 0.72
+	AP_UNIFORMS.uApHorizonFade.value[1] = r * 0.96
 }
 
 export const hazeDensityUniform = { value: FOG.hazeDensity }
@@ -74,6 +84,7 @@ export const AERIAL_PERSPECTIVE_GLSL = /* glsl */ `
 uniform vec3 uApSunDir;
 uniform vec3 uApSunE;
 uniform vec3 uApSkyE;
+uniform vec2 uApHorizonFade;
 #ifndef AP_WATER_LEVEL_DECLARED
 #define AP_WATER_LEVEL_DECLARED
 uniform float uApWaterLevel;
@@ -114,6 +125,18 @@ vec3 aerialPerspective( vec3 worldPos, vec3 camPos, float haze, out vec3 inscatt
 	float fR = dist * exp( -a0 / AP_HR ) * apSlope( dy / AP_HR );
 	float fM = dist * exp( -a0 / AP_HM ) * apSlope( dy / AP_HM );
 	float fH = dist * exp( -a0 / AP_HH ) * apSlope( dy / AP_HH );
+
+	// Circular horizon dissolve: scales Rayleigh, Mie, and haze optical depths
+	// proportionally near the outer clipmap radius so hue stays 100% invariant
+	// while transmittance smoothly reaches zero before the mesh edge.
+	float horizDist = length( ray.xz );
+	float hFade = smoothstep( uApHorizonFade.x, uApHorizonFade.y, horizDist );
+	if ( hFade > 0.0001 ) {
+		float pathScale = 1.0 + ( hFade * hFade * 18.0 ) / max( 1.0 - hFade * 0.92, 0.08 );
+		fR *= pathScale;
+		fM *= pathScale;
+		fH *= pathScale;
+	}
 
 	vec3  tauR  = AP_BETA_R * fR;
 	float tauMs = AP_BETA_MS * fM;

@@ -43,16 +43,27 @@ vec3 sampleSkyFallback(vec3 dir, vec3 sunDir) {
 	return max(sky, vec3(0.0));
 }
 
-vec4 getWaterNormalNoise(vec2 uv) {
-	vec2 uv0 = (uv / 88.0) + vec2(time * 0.042, time * 0.028);
-	vec2 uv1 = (uv / 127.0) + vec2(-time * 0.035, time * 0.021);
+vec4 getWaterNormalNoise(vec2 uv, float camDist) {
+	// Distance-based normal LOD: 0 taps beyond 12km (smooth ocean horizon),
+	// 2 coarse swell taps for 2.2-12km, full 4 taps near camera.
+	if (camDist > 12000.0) {
+		return vec4(0.0, 0.0, 1.0, 1.0);
+	}
 	vec2 uv2 = (uv / vec2(430.0, 487.0)) + vec2(time * 0.011, -time * 0.009);
 	vec2 uv3 = (uv / vec2(1480.0, 1340.0)) + vec2(-time * 0.005, time * 0.006);
-
-	vec4 n0 = texture2D(normalSampler, uv0);
-	vec4 n1 = texture2D(normalSampler, uv1);
 	vec4 n2 = texture2D(normalSampler, uv2);
 	vec4 n3 = texture2D(normalSampler, uv3);
+
+	if (camDist > 2200.0) {
+		float farFade = 1.0 - smoothstep(4500.0, 12000.0, camDist);
+		vec4 coarse = (n2 * 0.62 + n3 * 0.38) * 2.0 - 1.0;
+		return vec4(coarse.xy * farFade, 1.0, 1.0);
+	}
+
+	vec2 uv0 = (uv / 88.0) + vec2(time * 0.042, time * 0.028);
+	vec2 uv1 = (uv / 127.0) + vec2(-time * 0.035, time * 0.021);
+	vec4 n0 = texture2D(normalSampler, uv0);
+	vec4 n1 = texture2D(normalSampler, uv1);
 
 	vec4 combined = n0 * 0.30 + n1 * 0.30 + n2 * 0.25 + n3 * 0.15;
 	return combined * 2.0 - 1.0;
@@ -63,7 +74,7 @@ void main() {
 	float pixelDepth = uWaterLevel - terrainH;
 	if (pixelDepth <= 0.0) discard;
 
-	vec4 noise = getWaterNormalNoise(vWorldXZ * size);
+	vec4 noise = getWaterNormalNoise(vWorldXZ * size, vCameraDistance);
 
 	float nearDetail = 1.0 - smoothstep(220.0, 2200.0, vCameraDistance) * 0.52;
 	float shoreCalm = mix(0.48, 1.0, smoothstep(0.0, 8.0, pixelDepth));
@@ -74,14 +85,14 @@ void main() {
 	float distanceToEye = max(length(worldToEye), 0.001);
 	vec3 eyeDirection = worldToEye / distanceToEye;
 	vec3 sunDir = normalize(sunDirection);
-	float cShadow = cloudShadow(vWaterWorldPosition, uApSunDir, uMeadowNoise);
+	float cShadow = distanceToEye < 18000.0 ? cloudShadow(vWaterWorldPosition, uApSunDir, uMeadowNoise) : 1.0;
 
 	vec3 reflectionDir = reflect(-eyeDirection, surfaceNormal);
 	reflectionDir.y = max(reflectionDir.y, 0.01);
 	vec3 skyReflection = sampleSkyFallback(reflectionDir, sunDir);
 
 	vec3 finalReflection = skyReflection;
-	if (uMirrorValid > 0.5 && vMirrorCoord.w > 0.1) {
+	if (uMirrorValid > 0.5 && distanceToEye < 7600.0 && vMirrorCoord.w > 0.1) {
 		vec2 baseUV = vMirrorCoord.xy / vMirrorCoord.w;
 		float inBounds = step(0.0, baseUV.x) * step(baseUV.x, 1.0) * step(0.0, baseUV.y) * step(baseUV.y, 1.0);
 		if (inBounds > 0.5) {
@@ -131,16 +142,21 @@ void main() {
 	float sheenSpec = pow(ndoth, 16.0) * 0.06;
 	vec3 specular = sunColor * cShadow * (sparkleSpec + trailSpec + sheenSpec) * (0.35 + 0.65 * fresnel);
 
-	float surfPhase = pixelDepth * 1.45 - time * 1.55 + noise.x * 2.4;
-	float surfBand = pow(sin(surfPhase) * 0.5 + 0.5, 4.0);
-	float innerFoam = 1.0 - smoothstep(0.05, 1.6, pixelDepth);
-	float outerSurf = (1.0 - smoothstep(0.4, 5.2, pixelDepth)) * smoothstep(0.55, 0.92, surfBand + noise.y * 0.32);
-	float foamDistFade = 1.0 - smoothstep(140.0, 950.0, vCameraDistance);
-	float foamMask = clamp((innerFoam * (0.55 + 0.45 * smoothstep(-0.2, 0.5, noise.x)) + outerSurf * 0.65) * foamDistFade, 0.0, 1.0);
+	float foamMask = 0.0;
+	if (vCameraDistance < 1000.0) {
+		float surfPhase = pixelDepth * 1.45 - time * 1.55 + noise.x * 2.4;
+		float surfBand = pow(sin(surfPhase) * 0.5 + 0.5, 4.0);
+		float innerFoam = 1.0 - smoothstep(0.05, 1.6, pixelDepth);
+		float outerSurf = (1.0 - smoothstep(0.4, 5.2, pixelDepth)) * smoothstep(0.55, 0.92, surfBand + noise.y * 0.32);
+		float foamDistFade = 1.0 - smoothstep(140.0, 950.0, vCameraDistance);
+		foamMask = clamp((innerFoam * (0.55 + 0.45 * smoothstep(-0.2, 0.5, noise.x)) + outerSurf * 0.65) * foamDistFade, 0.0, 1.0);
+	}
 
 	vec3 color = mix(waterBody, finalReflection, clamp(fresnel * 0.96, 0.02, 0.96)) + specular;
-	vec3 foamColor = mix(skyHorizonColor * 0.65, vec3(0.95, 0.96, 0.98) * (0.25 + 0.75 * sunColor * cShadow + skyColor * 0.25), 0.75);
-	color = mix(color, foamColor, foamMask * 0.62);
+	if (foamMask > 0.004) {
+		vec3 foamColor = mix(skyHorizonColor * 0.65, vec3(0.95, 0.96, 0.98) * (0.25 + 0.75 * sunColor * cShadow + skyColor * 0.25), 0.75);
+		color = mix(color, foamColor, foamMask * 0.62);
+	}
 
 	float depthAlpha = 1.0 - exp(-pixelDepth * 0.16);
 	depthAlpha = mix(depthAlpha, 1.0, fresnel * 0.85);

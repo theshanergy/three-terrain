@@ -12,6 +12,7 @@ import {
 	LinearMipmapLinearFilter,
 	DoubleSide,
 	Color,
+	Vector2,
 	Vector4,
 	DynamicDrawUsage,
 } from 'three'
@@ -48,6 +49,13 @@ const FRAME_BUDGET_MS = 2.5
 
 // Tiles larger than this sit beyond CSM maxFar (1500m), so their impostors skip shadow casting.
 const SHADOW_MAX_TILE_SIZE = 512
+
+// Distance range for tree impostors: beyond fadeEnd, distant evergreen canopy shading
+// on the terrain shader takes over seamlessly at zero vegetation CPU/GPU cost.
+const IMPOSTOR_FADE_HIGH = [3200, 4600]
+const IMPOSTOR_FADE_DEGRADED = [2000, 3000]
+const VEG_TILE_RANGE_HIGH = 4800
+const VEG_TILE_RANGE_DEGRADED = 3150
 
 // Atlas layout constants derived from treeImpostorAtlas.json
 const ATLAS_COLUMNS = impostorAtlas.azimuths.length
@@ -281,7 +289,7 @@ function syncImpostorBucketMesh(bucket, sceneGroup, material, depthMaterial) {
  * InstancedMeshes and all distant trees (LOD 3+) across all species into 2 unified
  * multi-angle impostor draw calls (shadow-casting mid tier + non-shadow far tier).
  */
-const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensity }) => {
+const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensity, performanceDegraded }) => {
 	const camera = useThree((state) => state.camera)
 	const vegetationModels = useVegetation()
 
@@ -314,6 +322,7 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 			uTreeFrames: { value: treeFrames },
 			uBounceColor: { value: initLighting.bounceColor.clone() },
 			uHazeDensity: hazeDensityUniform,
+			uImpostorFade: { value: new Vector2(IMPOSTOR_FADE_HIGH[0], IMPOSTOR_FADE_HIGH[1]) },
 			uWindFrame: windFrameUniform,
 			...AP_UNIFORMS,
 			...windUniforms,
@@ -451,7 +460,26 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 			prevVegetationModels.current = vegetationModels
 		}
 
-		const nextVisibleTileKeys = new Set(leafTiles.map(({ node }) => node.key))
+		const vegRange = performanceDegraded ? VEG_TILE_RANGE_DEGRADED : VEG_TILE_RANGE_HIGH
+		const vegKeepRange = vegRange + 400
+		const camX = camera.position.x
+		const camZ = camera.position.z
+
+		const nextVisibleTileKeys = new Set()
+		const inRangeNodes = []
+		for (let i = 0; i < leafTiles.length; i++) {
+			const { node } = leafTiles[i]
+			const half = node.size * 0.5
+			const dx = Math.max(0, Math.abs(node.centerX - camX) - half)
+			const dz = Math.max(0, Math.abs(node.centerZ - camZ) - half)
+			const distSq = dx * dx + dz * dz
+			const alreadyLoaded = tileBucketsRef.current.has(node.key) || tileImpostorTiersRef.current.has(node.key)
+			const limit = alreadyLoaded ? vegKeepRange : vegRange
+			if (distSq <= limit * limit) {
+				nextVisibleTileKeys.add(node.key)
+				inRangeNodes.push(node)
+			}
+		}
 
 		for (const tileKey of visibleTileKeys.current) {
 			if (nextVisibleTileKeys.has(tileKey)) continue
@@ -474,7 +502,7 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 			}
 		}
 
-		for (const { node } of leafTiles) {
+		for (const node of inRangeNodes) {
 			if (
 				tileBucketsRef.current.has(node.key) ||
 				tileImpostorTiersRef.current.has(node.key) ||
@@ -493,8 +521,6 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 		}
 
 		if (pendingTiles.current.length > 1) {
-			const camX = camera.position.x
-			const camZ = camera.position.z
 			pendingTiles.current.sort((a, b) => {
 				const ax = a.centerX - camX
 				const az = a.centerZ - camZ
@@ -505,10 +531,13 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 		}
 
 		visibleTileKeys.current = nextVisibleTileKeys
-	}, [leafTiles, vegetationModels, terrainQueries, vegetationDensity, minTileSize, camera])
+	}, [leafTiles, vegetationModels, terrainQueries, vegetationDensity, minTileSize, camera, performanceDegraded])
 
 	useFrame(() => {
 		const l = getLighting()
+		const degraded = useTerrainStore.getState().performanceDegraded
+		const fade = degraded ? IMPOSTOR_FADE_DEGRADED : IMPOSTOR_FADE_HIGH
+		impostorMaterial.uniforms.uImpostorFade.value.set(fade[0], fade[1])
 		impostorMaterial.uniforms.uBounceColor.value.copy(l.bounceColor).multiplyScalar(weatherFrame.atmosphere.envScale)
 
 		if (!vegetationModels || !sceneGroupRef.current) return
@@ -648,13 +677,26 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 
 const Vegetation = ({ leafTiles }) => {
 	const terrain = useTerrainContext()
-	const minTileSize = useTerrainStore((s) => s.minTileSize)
-	const vegetationEnabled = useTerrainStore((s) => s.vegetationEnabled)
-	const vegetationDensity = useTerrainStore((s) => s.vegetationDensity)
+	const { minTileSize, vegetationEnabled, vegetationDensity, performanceDegraded } = useTerrainStore(
+		useShallow((s) => ({
+			minTileSize: s.minTileSize,
+			vegetationEnabled: s.vegetationEnabled,
+			vegetationDensity: s.vegetationDensity,
+			performanceDegraded: s.performanceDegraded,
+		}))
+	)
 
 	if (!vegetationEnabled || leafTiles.length === 0) return null
 
-	return <VegetationInstances leafTiles={leafTiles} terrain={terrain} minTileSize={minTileSize} vegetationDensity={vegetationDensity} />
+	return (
+		<VegetationInstances
+			leafTiles={leafTiles}
+			terrain={terrain}
+			minTileSize={minTileSize}
+			vegetationDensity={vegetationDensity}
+			performanceDegraded={performanceDegraded}
+		/>
+	)
 }
 
 export default Vegetation

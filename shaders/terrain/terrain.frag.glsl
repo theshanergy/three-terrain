@@ -30,6 +30,7 @@ uniform float uTerrainHeightScale;
 
 varying vec3 vWorldPos;
 varying vec2 vAtlasUv;
+varying float vNormalizedHeight;
 
 %%CLIMATE%%
 %%AERIAL_PERSPECTIVE%%
@@ -104,7 +105,9 @@ vec3 sampleAntiTileNormal(
 	return normalize(mix(detailN, terrainNormal, farBlend));
 }
 
-// Non-anti-tiled sampling for desert dunes, beaches, rock cliffs, and snow
+// Non-anti-tiled sampling for desert dunes, beaches, rock cliffs, and snow.
+// At far distances (macroW >= 0.99), takes a single rotated coarse tap to cut
+// fragment texture bandwidth in half and prevent distant tiling shimmer.
 vec3 sampleLayerAlbedo(
 	sampler2D tex,
 	vec2 worldXZ,
@@ -114,6 +117,10 @@ vec3 sampleLayerAlbedo(
 	float macroW,
 	float cliffW
 ) {
+	if (macroW >= 0.99) {
+		return texture2D(tex, (MACRO_ROT * worldXZ) * coarseScale).rgb;
+	}
+
 	vec2 uvNear = worldXZ * uvScale;
 	vec3 col = texture2D(tex, uvNear).rgb;
 
@@ -144,26 +151,36 @@ void main() {
 	float grassCoverage = hmData.b;
 	float trees = hmData.a * 2.0 - 1.0;
 
-	// Multi-scale detail noise for organic macro variation & ORE meadow breakup
-	vec2 detailUv1 = fract(vWorldPos.xz / uTerrainSize + 0.5);
-	vec2 detailUv2 = fract((MACRO_ROT * vWorldPos.xz) / (uTerrainSize * 0.24) + 0.37);
-	vec2 detailUv3 = fract(vWorldPos.xz / (uTerrainSize * 0.065) + vec2(0.19, 0.73));
-	float breakup = texture2D(uDetailNoise, detailUv1).x;
-	float macroNoise = texture2D(uDetailNoise, detailUv2).x;
-	float microPatch = texture2D(uDetailNoise, detailUv3).x;
-
-	float meadowBreakup = texture2D(uMeadowNoise, puddleNoiseUv(vWorldPos.xz)).r;
-	float bnoise = meadowBreakup * 2.0 - 1.0;
-	float altNoise = texture2D(uMeadowNoise, vWorldPos.xz * (1.0 / 19.0)).r;
-	float macroMeadow = texture2D(uMeadowNoise, vWorldPos.xz * (1.0 / 620.0)).r * 2.0 - 1.0;
-
-	float normalizedHeight = vWorldPos.y / uTerrainHeightScale;
-	vec3 terrainNormal = normalize(nmData.xyz * 2.0 - 1.0);
-	float slopeAmount = nmData.a;
-
 	vec3 camToFrag = vWorldPos - cameraPosition;
 	float cameraDist = length(camToFrag);
 	float cameraHorizDist = length(vWorldPos.xz - cameraPosition.xz);
+
+	// Multi-scale detail noise for organic macro variation & ORE meadow breakup.
+	// Beyond 1200m, skip near-only meadow noise fetches (anti-tile/puddles are inactive).
+	vec2 detailUv1 = fract(vWorldPos.xz / uTerrainSize + 0.5);
+	vec2 detailUv2 = fract((MACRO_ROT * vWorldPos.xz) / (uTerrainSize * 0.24) + 0.37);
+	float breakup = texture2D(uDetailNoise, detailUv1).x;
+	float macroNoise = texture2D(uDetailNoise, detailUv2).x;
+	float microPatch = cameraDist < 4500.0
+		? texture2D(uDetailNoise, fract(vWorldPos.xz / (uTerrainSize * 0.065) + vec2(0.19, 0.73))).x
+		: 0.0;
+
+	float meadowBreakup = 0.5;
+	float bnoise = 0.0;
+	float altNoise = 0.5;
+	float macroMeadow = 0.0;
+	if (cameraHorizDist < 1200.0) {
+		meadowBreakup = texture2D(uMeadowNoise, puddleNoiseUv(vWorldPos.xz)).r;
+		bnoise = meadowBreakup * 2.0 - 1.0;
+		altNoise = texture2D(uMeadowNoise, vWorldPos.xz * (1.0 / 19.0)).r;
+		macroMeadow = texture2D(uMeadowNoise, vWorldPos.xz * (1.0 / 620.0)).r * 2.0 - 1.0;
+	}
+
+	// Use un-dropped surface height so downward skirt vertices match surface biome/snow shading identically
+	float normalizedHeight = vNormalizedHeight;
+	float surfaceWorldY = normalizedHeight * uTerrainHeightScale;
+	vec3 terrainNormal = normalize(nmData.xyz * 2.0 - 1.0);
+	float slopeAmount = nmData.a;
 
 	// ORE anti-tile & distance transitions (70-260m far, 14-95m mid, 55-105m alt)
 	float farBlend = smoothstep(70.0, 260.0, cameraHorizDist);
@@ -171,8 +188,9 @@ void main() {
 	float altWeight = clamp((altNoise - 0.5) * 3.4 + 0.5, 0.0, 1.0)
 		* (1.0 - smoothstep(55.0, 105.0, cameraHorizDist));
 
-	// Smooth distance transitions for non-anti-tile layers (dunes, cliffs, snow)
-	float macroWeight = smoothstep(45.0, 320.0, cameraDist) * 0.65;
+	// Smooth distance transitions for non-anti-tile layers (dunes, cliffs, snow).
+	// Ramps cleanly to 1.0 over 900-2400m so distant fragments take a single coarse tap.
+	float macroWeight = smoothstep(45.0, 320.0, cameraDist) * 0.65 + smoothstep(900.0, 2400.0, cameraDist) * 0.35;
 	float detailNormalWeight = 1.0 - smoothstep(220.0, 620.0, cameraDist);
 	float cliffWeight = smoothstep(0.20, 0.52, slopeAmount) * (1.0 - smoothstep(520.0, 1250.0, cameraDist));
 
@@ -185,7 +203,7 @@ void main() {
 	float climateBeach = climateBeachW(climateP, climateM);
 	float climateMountain = climateInlandW(climateC) * climateOrogenyW(climateO);
 
-	float underwaterW = 1.0 - smoothstep(uWaterLevel - 2.0, uWaterLevel + 4.5, vWorldPos.y);
+	float underwaterW = 1.0 - smoothstep(uWaterLevel - 2.0, uWaterLevel + 4.5, surfaceWorldY);
 	float beachBiomeMask = clamp(max(underwaterW * 0.95, smoothstep(0.14, 0.52, climateBeach + breakup * 0.12)), 0.0, 1.0);
 	float aridBiomeMask = smoothstep(0.28, -0.04, climateM + breakup * 0.22 + macroNoise * 0.12);
 	float snowBiomeMask = mix(0.25, 1.0, smoothstep(-0.30, 0.06, climateM + breakup * 0.14));
@@ -194,7 +212,7 @@ void main() {
 	%%LAYER_BODY%%
 
 	// Mask for pure open dunes & smooth sandy beaches
-	float heightAboveWater = vWorldPos.y - uWaterLevel;
+	float heightAboveWater = surfaceWorldY - uWaterLevel;
 	float mountainTransition = clamp(
 		smoothstep(0.05, 0.48, climateMountain)
 		+ smoothstep(0.05, 0.125, slopeAmount) * 0.85
@@ -210,13 +228,32 @@ void main() {
 	// Gritty weathered desert scree/alluvial slope texture where dunes climb mountain foothills
 	float desertSlopeW = aridBiomeMask * (1.0 - grassCoverage) * mountainTransition
 		* (1.0 - smoothstep(0.20, 0.34, slopeAmount))
-		* smoothstep(uWaterLevel + 6.0, uWaterLevel + 28.0, vWorldPos.y);
+		* smoothstep(uWaterLevel + 6.0, uWaterLevel + 28.0, surfaceWorldY);
 	if (desertSlopeW > 0.01) {
-		vec3 grittySlope = sampleLayerAlbedo(uDesertSlopeAlbedo, vWorldPos.xz, vWorldPos.y, 0.022, 0.022 * 0.21, macroWeight, cliffWeight * 0.4)
-			* vec3(0.92, 0.84, 0.72);
+		vec3 grittySlope = cameraDist < 6500.0
+			? sampleLayerAlbedo(uDesertSlopeAlbedo, vWorldPos.xz, surfaceWorldY, 0.022, 0.022 * 0.21, macroWeight, cliffWeight * 0.4) * vec3(0.92, 0.84, 0.72)
+			: vec3(0.42, 0.35, 0.26);
 		float climbBlend = clamp(desertSlopeW * (0.72 + breakup * 0.25), 0.0, 0.92);
 		fc = mix(fc, grittySlope, climbBlend);
 		fn = normalize(mix(fn, terrainNormal, climbBlend * 0.55));
+	}
+
+	// Distant evergreen forest canopy tone: seamlessly takes over from fading tree impostors
+	// beyond ~2.2-4.6 km so far forested valleys and mountain ridges keep rich dark-pine depth
+	// all the way to the horizon at zero vegetation instance cost.
+	float farCanopyDist = smoothstep(2200.0, 4600.0, cameraDist);
+	if (farCanopyDist > 0.005) {
+		float canopySuitability = smoothstep(0.08, 0.72, trees)
+			* smoothstep(0.32, 0.72, grassCoverage)
+			* smoothstep(0.364, 0.372, normalizedHeight)
+			* smoothstep(0.492, 0.452, normalizedHeight)
+			* (1.0 - smoothstep(0.08, 0.22, slopeAmount));
+		float canopyWeight = canopySuitability * farCanopyDist;
+		if (canopyWeight > 0.005) {
+			float canopyVar = 0.84 + 0.32 * clamp(macroNoise * 0.5 + 0.5, 0.0, 1.0);
+			vec3 coniferCanopy = vec3(0.072, 0.118, 0.056) * canopyVar;
+			fc = mix(fc, coniferCanopy, canopyWeight * 0.72);
+		}
 	}
 
 	// Organic multi-scale tonal variation:
@@ -259,24 +296,28 @@ void main() {
 		fc *= mix(vec3(1.0), vec3(1.13, 1.03, 0.78), steppeTintW * 0.48);
 	}
 
-	// Subtle horizontal geological strata on steep rock slopes
-	float strataMask = smoothstep(0.16, 0.42, slopeAmount);
+	// Subtle horizontal geological strata on steep rock slopes (near/mid only)
+	float strataMask = cameraDist < 5000.0 ? smoothstep(0.16, 0.42, slopeAmount) : 0.0;
 	if (strataMask > 0.01) {
-		float strataWave = sin(vWorldPos.y * 0.14 + breakup * 5.2 + macroNoise * 2.4) * 0.5 + 0.5;
-		float fineStrata = sin(vWorldPos.y * 0.42 - breakup * 3.1) * 0.5 + 0.5;
+		float strataWave = sin(surfaceWorldY * 0.14 + breakup * 5.2 + macroNoise * 2.4) * 0.5 + 0.5;
+		float fineStrata = sin(surfaceWorldY * 0.42 - breakup * 3.1) * 0.5 + 0.5;
 		float strataTone = mix(0.82, 1.14, strataWave * 0.7 + fineStrata * 0.3);
 		fc *= mix(1.0, strataTone, strataMask * 0.55);
 	}
 
 	float drySandMask = cleanSandMask * smoothstep(0.5, 5.5, heightAboveWater);
 
-	// Wet shoreline darkening right above and below waterline
-	float wetBand = (1.0 - smoothstep(0.0, 3.2 + breakup * 1.2, heightAboveWater)) * smoothstep(-14.0, -0.5, heightAboveWater);
+	// Wet shoreline darkening right above and below waterline (near/mid only)
+	float wetBand = cameraDist < 3500.0
+		? (1.0 - smoothstep(0.0, 3.2 + breakup * 1.2, heightAboveWater)) * smoothstep(-14.0, -0.5, heightAboveWater)
+		: 0.0;
 	fc *= mix(1.0, 0.62, wetBand);
 
-	// Weather rain wetness & flat-ground puddle pooling (skipped on snow & underwater)
+	// Weather rain wetness & flat-ground puddle pooling (skipped on snow, underwater, & far horizon)
 	float snowMask = smoothstep(0.48, 0.55, normalizedHeight) * (1.0 - smoothstep(0.18, 0.36, slopeAmount)) * snowBiomeMask;
-	float weatherWet = uWetRoad * smoothstep(0.0, 1.5, heightAboveWater) * (1.0 - snowMask);
+	float weatherWet = cameraHorizDist < 1200.0
+		? uWetRoad * smoothstep(0.0, 1.5, heightAboveWater) * (1.0 - snowMask)
+		: 0.0;
 	float puddlePools = 0.0;
 	if (weatherWet > 0.005) {
 		puddlePools = weatherWet * puddleFlatness(terrainNormal.y) * puddlePatch(meadowBreakup) * (1.0 - cleanSandMask * 0.7);
@@ -299,7 +340,7 @@ void main() {
 	#include <lights_fragment_begin>
 	#include <lights_fragment_end>
 
-	float cShadow = cloudShadow(vWorldPos, uApSunDir, uMeadowNoise);
+	float cShadow = cameraDist < 18000.0 ? cloudShadow(vWorldPos, uApSunDir, uMeadowNoise) : 1.0;
 	reflectedLight.directDiffuse *= cShadow;
 
 	// Emphasize geological crevice relief on steep eroded rock/slopes while
@@ -311,24 +352,26 @@ void main() {
 	vec3 finalColor = reflectedLight.directDiffuse * cavityDarken
 		+ (reflectedLight.indirectDiffuse + fc * uBounceColor) * creviceAO;
 
-	// Physically-motivated specular sheen: wet shoreline, dunes, snow, & rain puddles
-	vec3 viewDir = normalize(cameraPosition - vWorldPos);
-	vec3 sunDirN = normalize(uSunDirection);
-	vec3 halfVec = normalize(sunDirN + viewDir);
-	float ndoth = max(dot(worldNormal, halfVec), 0.0);
-	float ndotl = max(dot(worldNormal, sunDirN), 0.0);
-	float fresnel = pow(1.0 - max(dot(worldNormal, viewDir), 0.0), 4.0);
+	// Physically-motivated specular sheen: wet shoreline, dunes, snow, & rain puddles (near/mid only)
+	if (cameraDist < 5500.0) {
+		vec3 viewDir = normalize(cameraPosition - vWorldPos);
+		vec3 sunDirN = normalize(uSunDirection);
+		vec3 halfVec = normalize(sunDirN + viewDir);
+		float ndoth = max(dot(worldNormal, halfVec), 0.0);
+		float ndotl = max(dot(worldNormal, sunDirN), 0.0);
+		float fresnel = pow(1.0 - max(dot(worldNormal, viewDir), 0.0), 4.0);
 
-	float wetSpec = pow(ndoth, 96.0) * wetBand * ndotl * (0.35 + 0.85 * fresnel);
-	float duneSheen = pow(ndoth, 18.0) * drySandMask * ndotl * (0.06 + 0.14 * fresnel);
-	float snowSheen = pow(ndoth, 36.0) * snowMask * ndotl * (0.12 + 0.25 * fresnel);
-	finalColor += uSunColor * cShadow * (wetSpec * 0.85 + duneSheen * 0.32 + snowSheen * 0.55);
+		float wetSpec = pow(ndoth, 96.0) * wetBand * ndotl * (0.35 + 0.85 * fresnel);
+		float duneSheen = pow(ndoth, 18.0) * drySandMask * ndotl * (0.06 + 0.14 * fresnel);
+		float snowSheen = pow(ndoth, 36.0) * snowMask * ndotl * (0.12 + 0.25 * fresnel);
+		finalColor += uSunColor * cShadow * (wetSpec * 0.85 + duneSheen * 0.32 + snowSheen * 0.55);
 
-	if (weatherWet > 0.005) {
-		float wFresnel = wetFresnel(worldNormal, viewDir);
-		vec3 rainSky = wetSkyColor(uApSkyE * 2.2);
-		float sheenAmt = weatherWet * (0.14 + 0.62 * puddlePools) * wFresnel;
-		finalColor = mix(finalColor, rainSky, clamp(sheenAmt, 0.0, 0.72));
+		if (weatherWet > 0.005) {
+			float wFresnel = wetFresnel(worldNormal, viewDir);
+			vec3 rainSky = wetSkyColor(uApSkyE * 2.2);
+			float sheenAmt = weatherWet * (0.14 + 0.62 * puddlePools) * wFresnel;
+			finalColor = mix(finalColor, rainSky, clamp(sheenAmt, 0.0, 0.72));
+		}
 	}
 
 	// ---------------------------------------------------------------

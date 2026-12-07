@@ -20,6 +20,7 @@ uniform sampler2D uTreeNormal;
 uniform sampler2D uMeadowNoise;
 uniform vec3 uBounceColor;
 uniform float uHazeDensity;
+uniform vec2 uImpostorFade;
 
 varying vec2 vUv;
 varying vec3 vWorldPos;
@@ -44,6 +45,10 @@ void sampleCapture(vec2 view, float mip, float weight, inout vec4 albedo, inout 
 }
 
 void main() {
+	float horizDist = length(vWorldPos.xz - cameraPosition.xz);
+	if (horizDist >= uImpostorFade.y) discard;
+	float distFade = 1.0 - smoothstep(uImpostorFade.x, uImpostorFade.y, horizDist);
+
 	vec2 footprint = fwidth(vUv) * TILE_SIZE;
 	float mip = clamp(log2(max(max(footprint.x, footprint.y), 1.0)), 0.0, MAX_MIP);
 
@@ -64,7 +69,7 @@ void main() {
 		}
 	}
 
-	if (albedo.a < 0.24) discard;
+	if (albedo.a * distFade < 0.24) discard;
 
 	vec3 surfaceColor = albedo.rgb / max(albedo.a, 0.001);
 	float nLen = length(capturedN);

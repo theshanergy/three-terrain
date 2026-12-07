@@ -191,8 +191,8 @@ export class GrassField {
 
 		for (let gz = gz0; gz <= gz1 && rootCount < 4; gz++) {
 			for (let gx = gx0; gx <= gx1 && rootCount < 4; gx++) {
-				const entry = byId.get(getRootIdFromGrid(gx, gz))
-				if (!entry) continue
+				const entry = byId.get(getRootIdFromGrid(gx, gz, 0))
+				if (!entry || !entry.hasReadback || !entry.pixels) continue
 				entries.push(entry)
 				const slot = entry.slot
 				rootRects[rootCount].set(entry.origin[0], entry.origin[1], entry.size, 1)

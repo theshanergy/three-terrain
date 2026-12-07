@@ -15,6 +15,7 @@ uniform float uSegments;
 varying vec3 vWorldPos;
 varying vec3 vViewPosition;
 varying vec2 vAtlasUv;
+varying float vNormalizedHeight;
 
 float sampleAtlasHeight(vec2 localUv) {
 	return texture2D(uHeightmapAtlas, aAtlasRect.xy + localUv * aAtlasRect.z).r;
@@ -66,15 +67,20 @@ void main() {
 		}
 	}
 
+	// Downward skirt vertices (position.y < -0.5) hide any sub-texel height mismatch
+	// across multi-tier clipmap seams while preserving surface height shading via vNormalizedHeight.
+	float skirtDrop = position.y < -0.5 ? clamp(aTileRect.z * 0.035, 2.0, 420.0) : 0.0;
+
 	vec3 displacedPos = vec3(
 		aTileRect.x + uv.x * aTileRect.z,
-		h * uTerrainHeightScale,
+		h * uTerrainHeightScale - skirtDrop,
 		aTileRect.y + uv.y * aTileRect.z
 	);
 
 	vec4 worldPos = modelMatrix * vec4(displacedPos, 1.0);
 	vWorldPos = worldPos.xyz;
 	vAtlasUv = aAtlasRect.xy + uv * aAtlasRect.z;
+	vNormalizedHeight = h;
 
 	vec4 mvPosition = modelViewMatrix * vec4(displacedPos, 1.0);
 	vViewPosition = -mvPosition.xyz;

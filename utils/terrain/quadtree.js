@@ -4,6 +4,7 @@
 
 const ROOT_HASH_BIAS = 32768
 const ROOT_HASH_STRIDE = 65536
+const ROOT_TIER_STRIDE = ROOT_HASH_STRIDE * ROOT_HASH_STRIDE // 2^32
 
 /**
  * Represents a node in the terrain quadtree.
@@ -30,21 +31,23 @@ export class QuadtreeNode {
 	}
 
 	/**
-	 * Calculate squared XZ distance from viewer to this node's center.
-	 * Uses XZ-only distance — camera height is irrelevant for horizontal terrain LOD.
+	 * Calculate squared distance from viewer to this node's center.
+	 * Includes a damped vertical altitude component so high-altitude flight
+	 * gracefully coarsens tiles kilometers below the camera without sacrificing
+	 * detail on mountain peaks rising near eye level.
 	 */
-	getDistanceSq(viewerPos) {
+	getDistanceSq(viewerPos, altBiasSq = 0) {
 		const dx = viewerPos.x - this.centerX
 		const dz = viewerPos.z - this.centerZ
-		return dx * dx + dz * dz
+		return dx * dx + dz * dz + altBiasSq
 	}
 
 	/**
 	 * Check if this node should subdivide based on distance to viewer.
 	 */
-	shouldSubdivide(viewerPos, splitFactor, minSize) {
+	shouldSubdivide(viewerPos, splitFactor, minSize, altBiasSq = 0) {
 		if (this.size <= minSize) return false
-		const distSq = this.getDistanceSq(viewerPos)
+		const distSq = this.getDistanceSq(viewerPos, altBiasSq)
 		const splitDist = this.size * splitFactor
 		return distSq < splitDist * splitDist
 	}
@@ -53,8 +56,8 @@ export class QuadtreeNode {
 	 * Check if this node should merge (stop subdividing).
 	 * Uses hysteresis to prevent popping at boundaries.
 	 */
-	shouldMerge(viewerPos, splitFactor, hysteresis) {
-		const distSq = this.getDistanceSq(viewerPos)
+	shouldMerge(viewerPos, splitFactor, hysteresis, altBiasSq = 0) {
+		const distSq = this.getDistanceSq(viewerPos, altBiasSq)
 		const mergeDist = this.size * splitFactor * hysteresis
 		return distSq > mergeDist * mergeDist
 	}
@@ -86,19 +89,19 @@ export class QuadtreeNode {
 	 * Update the quadtree based on viewer position.
 	 * Recursively subdivides or merges nodes as needed.
 	 */
-	update(viewerPos, splitFactor, hysteresis, minSize) {
+	update(viewerPos, splitFactor, hysteresis, minSize, altBiasSq = 0) {
 		if (this.children) {
-			if (this.shouldMerge(viewerPos, splitFactor, hysteresis)) {
+			if (this.size <= minSize || this.shouldMerge(viewerPos, splitFactor, hysteresis, altBiasSq)) {
 				this.merge()
 			} else {
 				for (let i = 0; i < 4; i++) {
-					this.children[i].update(viewerPos, splitFactor, hysteresis, minSize)
+					this.children[i].update(viewerPos, splitFactor, hysteresis, minSize, altBiasSq)
 				}
 			}
-		} else if (this.shouldSubdivide(viewerPos, splitFactor, minSize)) {
+		} else if (this.shouldSubdivide(viewerPos, splitFactor, minSize, altBiasSq)) {
 			this.subdivide()
 			for (let i = 0; i < 4; i++) {
-				this.children[i].update(viewerPos, splitFactor, hysteresis, minSize)
+				this.children[i].update(viewerPos, splitFactor, hysteresis, minSize, altBiasSq)
 			}
 		}
 	}
@@ -139,9 +142,9 @@ export const edgeStitchEqual = (a, b) => {
 /**
  * Get edge stitching ratios for a quadtree leaf node.
  * Returns integer step ratios (1 = same/finer neighbor, 2/4/8 = coarser neighbor)
- * for north (+Z), south (-Z), east (+X), west (-X) edges.
+ * for north (+Z), south (-Z), east (+X), west (-X) edges across all nested tiers.
  */
-export const getEdgeStitchInfo = (node, allNodes, minSize, tileResolution, rootSize) => {
+export const getEdgeStitchInfo = (node, allNodes, minSize, tileResolution, maxNodeSize) => {
 	const halfSize = node.size * 0.5
 	const probeOffset = 1
 	const baseStep = node.size / tileResolution
@@ -153,7 +156,7 @@ export const getEdgeStitchInfo = (node, allNodes, minSize, tileResolution, rootS
 
 	const checkEdge = (x, z) => {
 		let checkSize = node.size * 2
-		while (checkSize <= rootSize) {
+		while (checkSize <= maxNodeSize) {
 			const nodeX = Math.floor(x / checkSize) * checkSize + checkSize * 0.5
 			const nodeZ = Math.floor(z / checkSize) * checkSize + checkSize * 0.5
 			const lod = Math.round(Math.log2(checkSize / minSize))
@@ -184,11 +187,12 @@ export const getEdgeStitchInfo = (node, allNodes, minSize, tileResolution, rootS
 }
 
 // Allocation-free integer root ID for hot spatial queries (sampleHeight, grass, vegetation).
-export const getRootIdFromGrid = (gridX, gridZ) =>
-	(gridX + ROOT_HASH_BIAS) * ROOT_HASH_STRIDE + (gridZ + ROOT_HASH_BIAS)
+// Tier defaults to 0 so existing Tier-0 callers remain 100% compatible with zero collisions across tiers.
+export const getRootIdFromGrid = (gridX, gridZ, tier = 0) =>
+	tier * ROOT_TIER_STRIDE + (gridX + ROOT_HASH_BIAS) * ROOT_HASH_STRIDE + (gridZ + ROOT_HASH_BIAS)
 
-export const getRootIdForWorld = (worldX, worldZ, rootSize) =>
-	getRootIdFromGrid(Math.floor(worldX / rootSize), Math.floor(worldZ / rootSize))
+export const getRootIdForWorld = (worldX, worldZ, rootSize, tier = 0) =>
+	getRootIdFromGrid(Math.floor(worldX / rootSize), Math.floor(worldZ / rootSize), tier)
 
 // Returns the integer root-grid coordinates for a world position.
 export const getWorldRootGridCoords = (worldX, worldZ, rootSize) => ({
@@ -204,17 +208,33 @@ export const getRootKeyForWorld = (worldX, worldZ, rootSize) => {
 	return getRootKeyForOrigin(originX, originZ, rootSize)
 }
 
-export const getRootDescriptorForWorld = (worldX, worldZ, rootSize) => {
-	const gridX = Math.floor(worldX / rootSize)
-	const gridZ = Math.floor(worldZ / rootSize)
-	const originX = gridX * rootSize
-	const originZ = gridZ * rootSize
+export const getRootDescriptorForGrid = (gridX, gridZ, size, tier = 0) => {
+	const originX = gridX * size
+	const originZ = gridZ * size
 	return {
-		id: getRootIdFromGrid(gridX, gridZ),
+		id: getRootIdFromGrid(gridX, gridZ, tier),
+		tier,
 		gridX,
 		gridZ,
-		key: getRootKeyForOrigin(originX, originZ, rootSize),
+		key: getRootKeyForOrigin(originX, originZ, size),
 		origin: [originX, originZ],
-		size: rootSize,
+		size,
 	}
+}
+
+export const getRootDescriptorForWorld = (worldX, worldZ, rootSize, tier = 0) => {
+	const gridX = Math.floor(worldX / rootSize)
+	const gridZ = Math.floor(worldZ / rootSize)
+	return getRootDescriptorForGrid(gridX, gridZ, rootSize, tier)
+}
+
+/**
+ * Compute the guaranteed minimum world-space horizon radius covered by N nested
+ * 6×6 tiers starting from baseRootSize.
+ * Tier k has size S_k = baseRootSize * 2^k and guarantees at least 2*S_k margin
+ * in every cardinal direction.
+ */
+export const getNestedHorizonRadius = (baseRootSize, tierCount) => {
+	const clampedTiers = Math.max(1, Math.floor(tierCount))
+	return baseRootSize * Math.pow(2, clampedTiers)
 }
