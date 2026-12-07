@@ -406,6 +406,7 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 	const dirtyImpostorTiers = useRef(new Set())
 
 	const visibleTileKeys = useRef(new Set())
+	const tileRootTierRef = useRef(new Map())
 	const pendingTiles = useRef([])
 	const queuedKeys = useRef(new Set())
 	const prevInvalidKey = useRef(null)
@@ -440,6 +441,7 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 		dirtyImpostorTiers.current = new Set()
 
 		visibleTileKeys.current = new Set()
+		tileRootTierRef.current.clear()
 		pendingTiles.current = []
 		queuedKeys.current = new Set()
 	}
@@ -500,22 +502,46 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 				}
 				tileImpostorTiersRef.current.delete(tileKey)
 			}
+			tileRootTierRef.current.delete(tileKey)
 		}
 
 		for (const node of inRangeNodes) {
-			if (
-				tileBucketsRef.current.has(node.key) ||
-				tileImpostorTiersRef.current.has(node.key) ||
-				queuedKeys.current.has(node.key)
-			) {
+			if (queuedKeys.current.has(node.key)) {
 				continue
 			}
 			// Wait until this tile's root heightmap has finished baking for the active paramsVersion
 			// so seed/moisture/erosion changes never place stale trees on outdated terrain.
-			const rootEntry = terrainQueries.getEntryForWorld?.(node.centerX, node.centerZ)
+			const rootEntry = terrainQueries.getEntryForWorld?.(node.centerX, node.centerZ, node.size)
 			if (!rootEntry || rootEntry.paramsVersion !== terrainQueries.paramsVersion) {
 				continue
 			}
+
+			const alreadyBuilt = tileBucketsRef.current.has(node.key) || tileImpostorTiersRef.current.has(node.key)
+			if (alreadyBuilt) {
+				// Re-snap tile trees only if this tile upgraded from Tier 0 (16.4m/texel) to the
+				// 512m Detail Tier (4.1m/texel) after streaming in.
+				const builtTier = tileRootTierRef.current.get(node.key)
+				if (builtTier === rootEntry.tier || builtTier !== 0) {
+					continue
+				}
+				const oldBuckets = tileBucketsRef.current.get(node.key)
+				if (oldBuckets) {
+					for (const key of oldBuckets) {
+						const bucket = bucketCache.current.get(key)
+						if (bucket && bucket.chunks.delete(node.key)) dirtyBuckets.current.add(key)
+					}
+				}
+				tileBucketsRef.current.delete(node.key)
+				const oldImp = tileImpostorTiersRef.current.get(node.key)
+				if (oldImp) {
+					if (impostorBucketsRef.current[oldImp].chunks.delete(node.key)) {
+						dirtyImpostorTiers.current.add(oldImp)
+					}
+					tileImpostorTiersRef.current.delete(node.key)
+				}
+				tileRootTierRef.current.delete(node.key)
+			}
+
 			pendingTiles.current.push(node)
 			queuedKeys.current.add(node.key)
 		}
@@ -553,7 +579,7 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 			queuedKeys.current.delete(node.key)
 			if (!visibleTileKeys.current.has(node.key)) continue
 			if (tileBucketsRef.current.has(node.key) || tileImpostorTiersRef.current.has(node.key)) continue
-			const rootEntry = terrainQueries.getEntryForWorld?.(node.centerX, node.centerZ)
+			const rootEntry = terrainQueries.getEntryForWorld?.(node.centerX, node.centerZ, node.size)
 			if (!rootEntry || rootEntry.paramsVersion !== terrainQueries.paramsVersion) continue
 
 			const castsShadow = node.size <= SHADOW_MAX_TILE_SIZE
@@ -628,6 +654,7 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 			}
 
 			tileBucketsRef.current.set(node.key, bucketKeys)
+			tileRootTierRef.current.set(node.key, rootEntry.tier)
 		}
 
 		let shadowChanged = false

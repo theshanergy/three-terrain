@@ -24,11 +24,16 @@ uniform sampler2D uNormalAtlas;
 uniform sampler2D uDetailNoise;
 uniform sampler2D uMeadowNoise;
 uniform sampler2D uDesertSlopeAlbedo;
+#ifdef USE_MACRO_SHADOW
+uniform sampler2D uMacroShadow;
+uniform vec3 uMacroShadowRect; // (originX, originZ, extent)
+#endif
 uniform float uTerrainSize;
 uniform float uTerrainHeightScale;
 %%LAYER_UNIFORMS%%
 
 varying vec3 vWorldPos;
+varying vec3 vRelPos;
 varying vec2 vAtlasUv;
 varying float vNormalizedHeight;
 
@@ -151,9 +156,8 @@ void main() {
 	float grassCoverage = hmData.b;
 	float trees = hmData.a * 2.0 - 1.0;
 
-	vec3 camToFrag = vWorldPos - cameraPosition;
-	float cameraDist = length(camToFrag);
-	float cameraHorizDist = length(vWorldPos.xz - cameraPosition.xz);
+	float cameraDist = length(vRelPos);
+	float cameraHorizDist = length(vRelPos.xz);
 
 	// Multi-scale detail noise for organic macro variation & ORE meadow breakup.
 	// Beyond 1200m, skip near-only meadow noise fetches (anti-tile/puddles are inactive).
@@ -341,7 +345,17 @@ void main() {
 	#include <lights_fragment_end>
 
 	float cShadow = cameraDist < 18000.0 ? cloudShadow(vWorldPos, uApSunDir, uMeadowNoise) : 1.0;
-	reflectedLight.directDiffuse *= cShadow;
+	float tShadow = 1.0;
+	#ifdef USE_MACRO_SHADOW
+	{
+		vec2 macroUv = (vWorldPos.xz - uMacroShadowRect.xy) / uMacroShadowRect.z;
+		if (macroUv.x > 0.0 && macroUv.x < 1.0 && macroUv.y > 0.0 && macroUv.y < 1.0) {
+			tShadow = texture2D(uMacroShadow, macroUv).r;
+		}
+	}
+	#endif
+	float directVis = cShadow * tShadow;
+	reflectedLight.directDiffuse *= directVis;
 
 	// Emphasize geological crevice relief on steep eroded rock/slopes while
 	// keeping rolling meadows and open dunes luminous and true to ORE's exposure
@@ -354,7 +368,7 @@ void main() {
 
 	// Physically-motivated specular sheen: wet shoreline, dunes, snow, & rain puddles (near/mid only)
 	if (cameraDist < 5500.0) {
-		vec3 viewDir = normalize(cameraPosition - vWorldPos);
+		vec3 viewDir = normalize(-vRelPos);
 		vec3 sunDirN = normalize(uSunDirection);
 		vec3 halfVec = normalize(sunDirN + viewDir);
 		float ndoth = max(dot(worldNormal, halfVec), 0.0);
@@ -364,7 +378,7 @@ void main() {
 		float wetSpec = pow(ndoth, 96.0) * wetBand * ndotl * (0.35 + 0.85 * fresnel);
 		float duneSheen = pow(ndoth, 18.0) * drySandMask * ndotl * (0.06 + 0.14 * fresnel);
 		float snowSheen = pow(ndoth, 36.0) * snowMask * ndotl * (0.12 + 0.25 * fresnel);
-		finalColor += uSunColor * cShadow * (wetSpec * 0.85 + duneSheen * 0.32 + snowSheen * 0.55);
+		finalColor += uSunColor * directVis * (wetSpec * 0.85 + duneSheen * 0.32 + snowSheen * 0.55);
 
 		if (weatherWet > 0.005) {
 			float wFresnel = wetFresnel(worldNormal, viewDir);

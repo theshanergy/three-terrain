@@ -1,5 +1,5 @@
 import { useMemo, useEffect, useLayoutEffect } from 'react'
-import { useFrame } from '@react-three/fiber'
+import { useFrame, useThree } from '@react-three/fiber'
 import { Color, ShaderMaterial, TextureLoader, RepeatWrapping, SRGBColorSpace, Vector3 } from 'three'
 import { useShallow } from 'zustand/react/shallow'
 
@@ -184,17 +184,26 @@ const selectParams = (state) => ({
 	tileResolution: state.tileResolution,
 })
 
-const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTexture) => {
+const useTerrainMaterial = (
+	heightAtlasTexture,
+	normalAtlasTexture,
+	detailTexture,
+	macroShadowTexture,
+	macroShadowRect
+) => {
+	const { gl } = useThree()
 	const params = useTerrainStore(useShallow(selectParams))
 	const lighting = useLighting()
 	const structureKey = useMemo(() => getLayerStructureKey(params.terrainLayers), [params.terrainLayers])
+	const canUseMacroShadow = Boolean(macroShadowTexture && (gl?.capabilities?.maxTextures ?? 16) >= 20)
 
 	const material = useMemo(() => {
 		if (!heightAtlasTexture || !normalAtlasTexture || !detailTexture) return null
 
 		const layers = useTerrainStore.getState().terrainLayers
 		const { uniformDecls, body, albedoSamplerMap, normalSamplerMap } = generateShader(layers)
-		const fragSrc = terrainFrag
+		const fragPrefix = canUseMacroShadow ? '#define USE_MACRO_SHADOW\n' : ''
+		const fragSrc = fragPrefix + terrainFrag
 			.replace('%%LAYER_UNIFORMS%%', uniformDecls)
 			.replace('%%CLIMATE%%', climateGlsl)
 			.replace('%%AERIAL_PERSPECTIVE%%', AERIAL_PERSPECTIVE_GLSL)
@@ -218,6 +227,13 @@ const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTextur
 			uTerrainSize: { value: state.terrainSize },
 			uTerrainHeightScale: { value: state.terrainHeightScale },
 			uSegments: { value: state.tileResolution },
+			uCamPos: { value: new Vector3() },
+			...(canUseMacroShadow
+				? {
+						uMacroShadow: { value: macroShadowTexture },
+						uMacroShadowRect: { value: macroShadowRect },
+					}
+				: {}),
 			u_seed: { value: state.worldSeed },
 			u_continentFrequency: { value: state.continentFrequency },
 			u_moistureFrequency: { value: state.moistureFrequency },
@@ -262,7 +278,7 @@ const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTextur
 		// Keep shared uniform objects bound by reference
 		Object.assign(mat.uniforms, AP_UNIFORMS, weatherUniforms, { uHazeDensity: hazeDensityUniform })
 		return mat
-	}, [structureKey, heightAtlasTexture, normalAtlasTexture, detailTexture])
+	}, [structureKey, heightAtlasTexture, normalAtlasTexture, detailTexture, macroShadowTexture, macroShadowRect, canUseMacroShadow])
 
 	// Live uniform sync for terrain layers & terrain params
 	useLayoutEffect(() => {

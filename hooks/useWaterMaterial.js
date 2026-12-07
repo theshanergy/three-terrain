@@ -100,6 +100,7 @@ const useWaterMaterial = (heightAtlasTexture, { waterVisibleRef, waterMeshRef, c
 				sunColor: { value: initLighting.lightColor.clone() },
 				sunDirection: { value: initLighting.lightDirection.clone() },
 				eye: { value: new Vector3() },
+				uCamPos: { value: new Vector3() },
 				waterColor: { value: new Color(state.waterColor) },
 				skyColor: { value: new Color(initLighting.zenithRadiance.x, initLighting.zenithRadiance.y, initLighting.zenithRadiance.z) },
 				skyHorizonColor: { value: initLighting.horizonRadiance.clone() },

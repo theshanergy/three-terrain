@@ -24,21 +24,33 @@ export const ATLAS_MAX_SLOTS = ATLAS_GRID_SIZE * ATLAS_GRID_SIZE // 256
 export const NO_REFLECTION_LAYER = 1
 
 // LOD / Quadtree defaults — camera-driven infinite-horizon nested root clipmap.
-// Each tier doubles root size (2048m → 4096m → 8192m → ... → 131072m) in a 6×6
-// grid with a 3×3 inner cutout, guaranteeing at least 2×S_k margin on every side
-// and strict 2:1 max ratio across all tier seams.
-// At viewRange = 7 tiers: 36 + 6×27 = 198 roots (fits in 256 atlas slots with 58
-// LRU cache slots), covering 262–524 km in every direction with only 36 Tier-0
-// CPU readbacks.
+// - Near-field Detail Tier (tier = DETAIL_TIER_ID): 4×4 grid of 512m roots
+//   (16 slots, 4.1m/texel — 4× linear / 16× area sharper than Tier 0) covering
+//   a guaranteed 512–1024m radius around the camera for Nyquist-matched geometry.
+// - Tiers 0..6 double root size (2048m → 4096m → 8192m → ... → 131072m) in a 6×6
+//   grid with a 3×3 inner cutout, guaranteeing at least 2×S_k margin on every side
+//   and strict 2:1 max ratio across all tier seams.
+// At viewRange = 7 tiers: 16 + 36 + 6×27 = 214 roots (fits in 256 atlas slots
+// with 42 LRU cache slots), covering 262–524 km in every direction.
 export const NESTED_GRID_SIZE = 6
 export const NESTED_CUTOUT_SIZE = 3
 export const MAX_HORIZON_TIERS = 7
 
+// Near-field high-resolution Detail Tier (overlays Tier 0 around camera)
+export const DETAIL_TIER_ID = MAX_HORIZON_TIERS
+export const DETAIL_ROOT_SIZE = 512
+export const DETAIL_GRID_SIZE = 4 // 4×4 = 16 slots (2048m × 2048m around camera)
+
+// Camera-centered Macro Terrain Self-Shadow map (seamless across root boundaries)
+export const MACRO_SHADOW_SIZE = 256
+export const MACRO_SHADOW_EXTENT = 16384 // 16 km × 16 km (8 km radius, 64m/texel)
+export const MACRO_SHADOW_REBUILD_DIST = 1500
+
 export const LOD_DEFAULTS = {
-	tileResolution: 32,
+	tileResolution: 16,
 	minTileSize: 32,
 	rootSize: 2048,
 	viewRange: 7,
 	lodSplitFactor: 2.5,
-	lodHysteresis: 1.3,
+	lodHysteresis: 1.15,
 }

@@ -4,7 +4,7 @@
 
 #define PI 3.14159265358979
 
-attribute vec4 aTileRect;  // (minX, minZ, tileSize, 0)
+attribute vec4 aTileRect;  // (minX - camX, minZ - camZ, tileSize, 0)
 attribute vec4 aAtlasRect; // (atlasUvOriginX, atlasUvOriginY, atlasUvSpan, 0)
 
 uniform sampler2D uHeightmapAtlas;
@@ -18,6 +18,7 @@ uniform vec4 waveC;
 uniform float shorelineDepthThreshold;
 uniform float shallowDepthThreshold;
 uniform vec3 eye;
+uniform vec3 uCamPos;
 
 varying vec4 vMirrorCoord;
 varying vec2 vWorldXZ;
@@ -45,7 +46,8 @@ vec3 GerstnerWave(vec4 wave, vec2 xz, float waveScale, float xzScale) {
 
 void main() {
 	vec2 uv = position.xz;
-	vec2 worldXZ = aTileRect.xy + uv * aTileRect.z;
+	vec2 relXZ = aTileRect.xy + uv * aTileRect.z;
+	vec2 worldXZ = relXZ + uCamPos.xz;
 	vec2 atlasUv = aAtlasRect.xy + uv * aAtlasRect.z;
 
 	float terrainH = texture2D(uHeightmapAtlas, atlasUv).r * uTerrainHeightScale;
@@ -57,8 +59,8 @@ void main() {
 	// Watertight LOD wave damping: smoothly fade vertex wave displacement before tile spacing
 	// approaches each wave's Nyquist limit, and fade at distance where normal maps carry wave detail.
 	float tileSpacing = aTileRect.z / 16.0;
-	vec3 flatPos = vec3(worldXZ.x, uWaterLevel, worldXZ.y);
-	float camDist = length(eye - flatPos);
+	vec3 flatRelPos = vec3(relXZ.x, uWaterLevel - uCamPos.y, relXZ.y);
+	float camDist = length(flatRelPos);
 	float distWaveFade = 1.0 - smoothstep(140.0, 440.0, camDist);
 
 	float scaleA = depthScale * distWaveFade * (1.0 - smoothstep(10.0, 24.0, tileSpacing));
@@ -77,16 +79,16 @@ void main() {
 	float edgePin = mix(1.0, smoothstep(0.0, 0.08, edgeDist), smoothstep(48.0, 140.0, aTileRect.z));
 	waveDisp *= edgePin;
 
-	vec3 displacedPos = flatPos + waveDisp;
-	vec4 worldPos = modelMatrix * vec4(displacedPos, 1.0);
-	vec4 mvPosition = viewMatrix * worldPos;
+	vec3 relPos = flatRelPos + waveDisp;
+	vec3 viewPos = mat3(viewMatrix) * relPos;
+	vec4 worldPos = vec4(relPos + uCamPos, 1.0);
 
 	vWorldXZ = worldXZ;
 	vAtlasUv = atlasUv;
 	vWaterWorldPosition = worldPos.xyz;
 	vMirrorCoord = textureMatrix * worldPos;
-	vCameraDistance = length(mvPosition.xyz);
+	vCameraDistance = length(viewPos);
 	vWaveCrest = clamp(waveDisp.y * 0.45 + 0.5, 0.0, 1.0);
 
-	gl_Position = projectionMatrix * mvPosition;
+	gl_Position = projectionMatrix * vec4(viewPos, 1.0);
 }

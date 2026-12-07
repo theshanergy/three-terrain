@@ -79,7 +79,7 @@ function iterateTileVegetation(node, terrain, config, typeIndex, minTileSize, de
 	const { centerX, centerZ, size } = node
 	const { terrainSize, terrainHeightScale, waterHeight, getEntryForWorld, sampleChannel } = terrain
 
-	const rootEntry = getEntryForWorld ? getEntryForWorld(centerX, centerZ) : null
+	const rootEntry = getEntryForWorld ? getEntryForWorld(centerX, centerZ, size) : null
 	if (rootEntry && (!rootEntry.hasTrees || rootEntry.maxHeight <= waterHeight)) {
 		return
 	}

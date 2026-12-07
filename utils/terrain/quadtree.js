@@ -6,6 +6,9 @@ const ROOT_HASH_BIAS = 32768
 const ROOT_HASH_STRIDE = 65536
 const ROOT_TIER_STRIDE = ROOT_HASH_STRIDE * ROOT_HASH_STRIDE // 2^32
 
+// Scratch output object for zero-allocation node bounds / SSE queries
+const _nodeBounds = { minY: 0, maxY: 0, minAllowedSize: 32 }
+
 /**
  * Represents a node in the terrain quadtree.
  * Each node covers a square region and can either:
@@ -31,33 +34,41 @@ export class QuadtreeNode {
 	}
 
 	/**
-	 * Calculate squared distance from viewer to this node's center.
-	 * Includes a damped vertical altitude component so high-altitude flight
-	 * gracefully coarsens tiles kilometers below the camera without sacrificing
-	 * detail on mountain peaks rising near eye level.
+	 * Squared Euclidean distance from viewerPos to this node's 3D AABB
+	 * [centerX ± size/2] × [minY, maxY] × [centerZ ± size/2].
+	 * Guarantees dist(viewer, vertex) >= distToAABB(viewer, node) for every vertex,
+	 * which makes CDLOD vertex geomorphing mathematically consistent across LOD borders
+	 * and preserves full detail on mountain peaks rising near camera altitude.
 	 */
-	getDistanceSq(viewerPos, altBiasSq = 0) {
-		const dx = viewerPos.x - this.centerX
-		const dz = viewerPos.z - this.centerZ
-		return dx * dx + dz * dz + altBiasSq
+	getDistanceSq(viewerPos, minY = 0, maxY = 0) {
+		const half = this.size * 0.5
+		const minX = this.centerX - half
+		const maxX = this.centerX + half
+		const minZ = this.centerZ - half
+		const maxZ = this.centerZ + half
+
+		const dx = viewerPos.x < minX ? minX - viewerPos.x : viewerPos.x > maxX ? viewerPos.x - maxX : 0
+		const dy = viewerPos.y < minY ? minY - viewerPos.y : viewerPos.y > maxY ? viewerPos.y - maxY : 0
+		const dz = viewerPos.z < minZ ? minZ - viewerPos.z : viewerPos.z > maxZ ? viewerPos.z - maxZ : 0
+		return dx * dx + dy * dy + dz * dz
 	}
 
 	/**
-	 * Check if this node should subdivide based on distance to viewer.
+	 * Check if this node should subdivide based on 3D AABB distance and geometric error cutoff.
 	 */
-	shouldSubdivide(viewerPos, splitFactor, minSize, altBiasSq = 0) {
+	shouldSubdivide(viewerPos, splitFactor, minSize, minY = 0, maxY = 0) {
 		if (this.size <= minSize) return false
-		const distSq = this.getDistanceSq(viewerPos, altBiasSq)
+		const distSq = this.getDistanceSq(viewerPos, minY, maxY)
 		const splitDist = this.size * splitFactor
 		return distSq < splitDist * splitDist
 	}
 
 	/**
 	 * Check if this node should merge (stop subdividing).
-	 * Uses hysteresis to prevent popping at boundaries.
+	 * Uses hysteresis to prevent thrashing at boundaries.
 	 */
-	shouldMerge(viewerPos, splitFactor, hysteresis, altBiasSq = 0) {
-		const distSq = this.getDistanceSq(viewerPos, altBiasSq)
+	shouldMerge(viewerPos, splitFactor, hysteresis, minY = 0, maxY = 0) {
+		const distSq = this.getDistanceSq(viewerPos, minY, maxY)
 		const mergeDist = this.size * splitFactor * hysteresis
 		return distSq > mergeDist * mergeDist
 	}
@@ -86,22 +97,33 @@ export class QuadtreeNode {
 	}
 
 	/**
-	 * Update the quadtree based on viewer position.
+	 * Update the quadtree based on viewer position and optional per-node 3D bounds/SSE query.
 	 * Recursively subdivides or merges nodes as needed.
 	 */
-	update(viewerPos, splitFactor, hysteresis, minSize, altBiasSq = 0) {
+	update(viewerPos, splitFactor, hysteresis, baseMinSize, queryNodeBounds = null) {
+		let minY = 0
+		let maxY = 0
+		let effectiveMinSize = baseMinSize
+
+		if (queryNodeBounds) {
+			queryNodeBounds(this, baseMinSize, _nodeBounds)
+			minY = _nodeBounds.minY
+			maxY = _nodeBounds.maxY
+			effectiveMinSize = _nodeBounds.minAllowedSize
+		}
+
 		if (this.children) {
-			if (this.size <= minSize || this.shouldMerge(viewerPos, splitFactor, hysteresis, altBiasSq)) {
+			if (this.size <= effectiveMinSize || this.shouldMerge(viewerPos, splitFactor, hysteresis, minY, maxY)) {
 				this.merge()
 			} else {
 				for (let i = 0; i < 4; i++) {
-					this.children[i].update(viewerPos, splitFactor, hysteresis, minSize, altBiasSq)
+					this.children[i].update(viewerPos, splitFactor, hysteresis, baseMinSize, queryNodeBounds)
 				}
 			}
-		} else if (this.shouldSubdivide(viewerPos, splitFactor, minSize, altBiasSq)) {
+		} else if (this.shouldSubdivide(viewerPos, splitFactor, effectiveMinSize, minY, maxY)) {
 			this.subdivide()
 			for (let i = 0; i < 4; i++) {
-				this.children[i].update(viewerPos, splitFactor, hysteresis, minSize, altBiasSq)
+				this.children[i].update(viewerPos, splitFactor, hysteresis, baseMinSize, queryNodeBounds)
 			}
 		}
 	}

@@ -6,6 +6,7 @@ import {
 	ShaderMaterial,
 	FloatType,
 	HalfFloatType,
+	UnsignedByteType,
 	LinearFilter,
 	RepeatWrapping,
 	ClampToEdgeWrapping,
@@ -15,6 +16,7 @@ import {
 } from 'three'
 
 import useTerrainStore from '../store/terrainStore'
+import { getLighting } from '../store/environmentStore'
 import {
 	DETAIL_TEXTURE_SIZE,
 	ROOT_SLOT_SIZE,
@@ -22,6 +24,11 @@ import {
 	ATLAS_GRID_SIZE,
 	ATLAS_SIZE,
 	ATLAS_MAX_SLOTS,
+	DETAIL_TIER_ID,
+	DETAIL_ROOT_SIZE,
+	MACRO_SHADOW_SIZE,
+	MACRO_SHADOW_EXTENT,
+	MACRO_SHADOW_REBUILD_DIST,
 } from '../config/renderer'
 import { getRootIdFromGrid, getWorldRootGridCoords } from '../utils/terrain/quadtree'
 import {
@@ -34,6 +41,7 @@ import {
 } from '../utils/terrain/erosionShared'
 import detailFrag from '../shaders/erosion/detail.frag.glsl?raw'
 import normalFrag from '../shaders/erosion/normal.frag.glsl?raw'
+import macroShadowFrag from '../shaders/erosion/macroShadow.frag.glsl?raw'
 
 // Batch sizes: burst faster during initial load before core terrain is ready,
 // then stream smoothly during steady flight so frames never hitch.
@@ -190,6 +198,11 @@ const useRootTerrainCache = (activeRoots) => {
 	const useSeqRef = useRef(0)
 	const unmountedRef = useRef(false)
 
+	// Shared world-space rect (originX, originZ, extent) for the seamless macro terrain self-shadow map
+	const macroShadowRectRef = useRef(new Vector3(0, 0, MACRO_SHADOW_EXTENT))
+	const macroHeightStateRef = useRef({ centerX: NaN, centerZ: NaN, paramsVersion: -1, version: 0 })
+	const macroShadowStateRef = useRef({ sunDir: new Vector3(NaN, NaN, NaN), heightScale: NaN, heightVersion: -1 })
+
 	// Pooled GPU atlas render targets + compute materials (allocated ONCE)
 	const infra = useMemo(() => {
 		const heightAtlas = new WebGLRenderTarget(ATLAS_SIZE, ATLAS_SIZE, {
@@ -228,6 +241,31 @@ const useRootTerrainCache = (activeRoots) => {
 		})
 		detailRt.texture.generateMipmaps = false
 
+		// Continuous camera-centered macro heightfield + soft horizon self-shadow map (16 km × 16 km)
+		const macroHeightRt = new WebGLRenderTarget(MACRO_SHADOW_SIZE, MACRO_SHADOW_SIZE, {
+			minFilter: LinearFilter,
+			magFilter: LinearFilter,
+			wrapS: ClampToEdgeWrapping,
+			wrapT: ClampToEdgeWrapping,
+			format: RGBAFormat,
+			type: HalfFloatType,
+			depthBuffer: false,
+			stencilBuffer: false,
+		})
+		macroHeightRt.texture.generateMipmaps = false
+
+		const macroShadowRt = new WebGLRenderTarget(MACRO_SHADOW_SIZE, MACRO_SHADOW_SIZE, {
+			minFilter: LinearFilter,
+			magFilter: LinearFilter,
+			wrapS: ClampToEdgeWrapping,
+			wrapT: ClampToEdgeWrapping,
+			format: RGBAFormat,
+			type: UnsignedByteType,
+			depthBuffer: false,
+			stencilBuffer: false,
+		})
+		macroShadowRt.texture.generateMipmaps = false
+
 		const quad = createQuadRenderer(ROOT_SLOT_SIZE)
 
 		const normalMaterial = new ShaderMaterial({
@@ -254,12 +292,29 @@ const useRootTerrainCache = (activeRoots) => {
 			depthWrite: false,
 		})
 
+		const macroShadowMaterial = new ShaderMaterial({
+			vertexShader: quadVert,
+			fragmentShader: macroShadowFrag,
+			uniforms: {
+				uMacroHeight: { value: macroHeightRt.texture },
+				uSunDirection: { value: new Vector3(0.78, 0.27, 0.56) },
+				uHeightScale: { value: 4096.0 },
+				uExtent: { value: MACRO_SHADOW_EXTENT },
+				uMapSize: { value: MACRO_SHADOW_SIZE },
+			},
+			depthTest: false,
+			depthWrite: false,
+		})
+
 		return {
 			heightAtlas,
 			normalAtlas,
 			detailRt,
+			macroHeightRt,
+			macroShadowRt,
 			normalMaterial,
 			detailMaterial,
+			macroShadowMaterial,
 			...quad,
 		}
 	}, [])
@@ -288,11 +343,14 @@ const useRootTerrainCache = (activeRoots) => {
 			infra.heightAtlas.dispose()
 			infra.normalAtlas.dispose()
 			infra.detailRt.dispose()
+			infra.macroHeightRt.dispose()
+			infra.macroShadowRt.dispose()
 			infra.mesh.removeFromParent()
 			infra.geometry.dispose()
 			infra.material.dispose()
 			infra.normalMaterial.dispose()
 			infra.detailMaterial.dispose()
+			infra.macroShadowMaterial.dispose()
 		}
 	}, [infra])
 
@@ -384,8 +442,9 @@ const useRootTerrainCache = (activeRoots) => {
 		for (const root of activeRoots) {
 			const existing = cacheRef.current.get(root.key)
 			const { sampleOrigin, sampleSize, texelWorldSize } = getRootSampleWindow(root.origin, root.size)
-			const isTier0 = (root.tier ?? 0) === 0
-			const needsReadback = isTier0 && existing && !existing.hasReadback && !pendingTokensRef.current.has(root.key)
+			const tier = root.tier ?? 0
+			const isReadbackTier = tier === 0 || tier === DETAIL_TIER_ID
+			const needsReadback = isReadbackTier && existing && !existing.hasReadback && !pendingTokensRef.current.has(root.key)
 			const needsRender =
 				!existing ||
 				existing.paramsVersion !== paramsVersion ||
@@ -402,13 +461,19 @@ const useRootTerrainCache = (activeRoots) => {
 			}
 		}
 
-		// Sort nearest-first so close Tier-0 terrain builds first, followed by expanding horizon rings
+		// Sort nearest-first: before coreReady prioritize Tier-0 core so initial reveal is instant;
+		// during steady flight prioritize the 512m Detail Tier first for immediate 4.1m/texel sharpening.
 		const camX = camera.position.x
 		const camZ = camera.position.z
+		const coreDone = coreReadyRef.current
+		const tierPriority = (t) => {
+			if (t === DETAIL_TIER_ID) return coreDone ? -1 : 0.5
+			return t
+		}
 		queue.sort((a, b) => {
-			const tierA = a.root.tier ?? 0
-			const tierB = b.root.tier ?? 0
-			if (tierA !== tierB) return tierA - tierB
+			const pA = tierPriority(a.root.tier ?? 0)
+			const pB = tierPriority(b.root.tier ?? 0)
+			if (pA !== pB) return pA - pB
 			const ax = a.root.origin[0] + a.root.size * 0.5 - camX
 			const az = a.root.origin[1] + a.root.size * 0.5 - camZ
 			const bx = b.root.origin[0] + b.root.size * 0.5 - camX
@@ -480,174 +545,269 @@ const useRootTerrainCache = (activeRoots) => {
 		return undefined
 	}, [])
 
-	// Process a batch of queued roots per frame into the unified atlas
+	// Process a batch of queued roots per frame into the unified atlas, and lazily update
+	// the seamless 16 km camera-centered macro terrain self-shadow map when camera/sun shifts.
 	useFrame(() => {
 		const queue = renderQueueRef.current
-		if (queue.length === 0) return
-
-		const { terrainHeightScale: heightScale, performanceDegraded } = useTerrainStore.getState()
-		const maxPerFrame = !coreReadyRef.current
-			? ROOTS_PER_FRAME_STARTUP
-			: performanceDegraded
-				? ROOTS_PER_FRAME_DEGRADED
-				: ROOTS_PER_FRAME_STEADY
-		const maxReadbacks = !coreReadyRef.current
-			? ROOTS_PER_FRAME_STARTUP
-			: performanceDegraded
-				? READBACKS_PER_FRAME_DEGRADED
-				: READBACKS_PER_FRAME_STEADY
-
-		const qp = queueParamsRef.current
+		const storeState = useTerrainStore.getState()
+		const { terrainHeightScale: heightScale, performanceDegraded } = storeState
 		const paramsVersion = paramsVersionRef.current
 
-		const { heightAtlas, material, scene, camera: quadCam, mesh } = infra
+		const {
+			heightAtlas,
+			macroHeightRt,
+			macroShadowRt,
+			macroShadowMaterial,
+			material,
+			scene,
+			camera: quadCam,
+			mesh,
+		} = infra
 		const uniforms = material.uniforms
-		syncErosionUniforms(uniforms, qp.params)
-		uniforms.u_terrainSize.value = qp.terrainSize
+
+		// Determine if lazy macro terrain self-shadow map needs height or raymarch refresh
+		const camX = camera.position.x
+		const camZ = camera.position.z
+		const mh = macroHeightStateRef.current
+		const ms = macroShadowStateRef.current
+		const mhDx = camX - mh.centerX
+		const mhDz = camZ - mh.centerZ
+		const needsMacroHeight =
+			!Number.isFinite(mh.centerX) ||
+			mh.paramsVersion !== paramsVersion ||
+			mhDx * mhDx + mhDz * mhDz > MACRO_SHADOW_REBUILD_DIST * MACRO_SHADOW_REBUILD_DIST
+
+		const sunDir = getLighting().lightDirection
+		const needsMacroShadow =
+			needsMacroHeight ||
+			ms.heightVersion !== mh.version ||
+			ms.heightScale !== heightScale ||
+			!Number.isFinite(ms.sunDir.x) ||
+			ms.sunDir.dot(sunDir) < 0.99997
+
+		if (queue.length === 0 && !needsMacroHeight && !needsMacroShadow) return
 
 		const prevAutoClear = gl.autoClear
 		const prevTarget = gl.getRenderTarget()
 		gl.autoClear = false
 
-		let processed = 0
-		let readbacksIssued = 0
-		let i = 0
-		while (i < queue.length && processed < maxPerFrame) {
-			const item = queue[i]
-			const { root, sampleOrigin, sampleSize, texelWorldSize } = item
-			if (!activeKeysRef.current.has(root.key)) {
+		if (queue.length > 0) {
+			const maxPerFrame = !coreReadyRef.current
+				? ROOTS_PER_FRAME_STARTUP
+				: performanceDegraded
+					? ROOTS_PER_FRAME_DEGRADED
+					: ROOTS_PER_FRAME_STEADY
+			const maxReadbacks = !coreReadyRef.current
+				? ROOTS_PER_FRAME_STARTUP
+				: performanceDegraded
+					? READBACKS_PER_FRAME_DEGRADED
+					: READBACKS_PER_FRAME_STEADY
+
+			const qp = queueParamsRef.current
+			syncErosionUniforms(uniforms, qp.params)
+			uniforms.u_terrainSize.value = qp.terrainSize
+			uniforms.iResolution.value.set(ROOT_SLOT_SIZE, ROOT_SLOT_SIZE, 1)
+
+			let processed = 0
+			let readbacksIssued = 0
+			let i = 0
+			while (i < queue.length && processed < maxPerFrame) {
+				const item = queue[i]
+				const { root, sampleOrigin, sampleSize, texelWorldSize } = item
+				if (!activeKeysRef.current.has(root.key)) {
+					queue.splice(i, 1)
+					continue
+				}
+
+				const tier = root.tier ?? 0
+				const isReadbackTier = tier === 0 || tier === DETAIL_TIER_ID
+				if (isReadbackTier && readbacksIssued >= maxReadbacks) {
+					// Defer remaining readbacks to next frame while still allowing lightweight GPU-only horizon tiers
+					i++
+					continue
+				}
+
+				const slotIndex = allocateAtlasSlot(root.key, paramsVersion)
+				if (slotIndex === undefined) {
+					// All slots temporarily busy with active/in-flight roots — retry next frame
+					break
+				}
+
 				queue.splice(i, 1)
-				continue
+				processed++
+
+				const slot = getSlotAtlasMapping(slotIndex)
+
+				// Pass 1: Render erosion heightfield into this root's 128×128 atlas slot
+				uniforms.u_coverageOrigin.value.set(sampleOrigin[0], sampleOrigin[1])
+				uniforms.u_coverageSize.value = sampleSize
+				uniforms.u_slotPixelOrigin.value.set(slot.pixelX, slot.pixelY)
+				uniforms.u_texelWorldSize.value = texelWorldSize
+
+				heightAtlas.viewport.set(slot.pixelX, slot.pixelY, ROOT_SLOT_SIZE, ROOT_SLOT_SIZE)
+				heightAtlas.scissor.set(slot.pixelX, slot.pixelY, ROOT_SLOT_SIZE, ROOT_SLOT_SIZE)
+				heightAtlas.scissorTest = true
+
+				mesh.material = material
+				gl.setRenderTarget(heightAtlas)
+				gl.render(scene, quadCam)
+
+				// Pass 2: Bake central-difference normals + slope into companion normalAtlas slot
+				bakeSlotNormal(slot, texelWorldSize, heightScale)
+
+				// Register GPU entry IMMEDIATELY so TerrainSurface & WaterSurface can draw this slot
+				// on the exact same frame with zero waiting for async CPU readbacks!
+				const gpuEntry = {
+					id: root.id,
+					tier,
+					gridX: root.gridX,
+					gridZ: root.gridZ,
+					key: root.key,
+					slot,
+					origin: [root.origin[0], root.origin[1]],
+					size: root.size,
+					sampleOrigin,
+					sampleSize,
+					texelWorldSize,
+					pixels: null,
+					hasReadback: false,
+					paramsVersion,
+					lastUsedSeq: ++useSeqRef.current,
+					minHeight: 0.0,
+					maxHeight: 1.0,
+					maxGrass: 0,
+					maxTrees: 0,
+					hasGrass: false,
+					hasTrees: false,
+					minHeightGrid: CONSERVATIVE_MIN_GRID,
+					maxHeightGrid: CONSERVATIVE_MAX_GRID,
+					treeGrid: EMPTY_OCCUPANCY_GRID,
+					grassGrid: EMPTY_OCCUPANCY_GRID,
+				}
+
+				cacheRef.current.set(root.key, gpuEntry)
+				cacheByIdRef.current.set(root.id, gpuEntry)
+
+				// Tier-0 and near-field Detail Tier (512m) perform async CPU readbacks for collision,
+				// grass, trees, and tight 3D AABB SSE bounds. Outer horizon tiers stay 100% GPU-resident.
+				if (isReadbackTier) {
+					readbacksIssued++
+					const pixels = new Float32Array(ROOT_SLOT_SIZE * ROOT_SLOT_SIZE * 4)
+					const token = (pendingTokensRef.current.get(root.key) ?? 0) + 1
+					pendingTokensRef.current.set(root.key, token)
+
+					gl.readRenderTargetPixelsAsync(heightAtlas, slot.pixelX, slot.pixelY, ROOT_SLOT_SIZE, ROOT_SLOT_SIZE, pixels)
+						.then(() => {
+							if (pendingTokensRef.current.get(root.key) !== token) return
+							pendingTokensRef.current.delete(root.key)
+
+							if (unmountedRef.current) return
+							if (keyToSlotRef.current.get(root.key) !== slotIndex) return
+
+							if (!activeKeysRef.current.has(root.key) && paramsVersion !== paramsVersionRef.current) {
+								cacheRef.current.delete(root.key)
+								cacheByIdRef.current.delete(root.id)
+								keyToSlotRef.current.delete(root.key)
+								freeSlotsRef.current.push(slotIndex)
+								return
+							}
+
+							const stats = analyzeRootPixels(pixels)
+							const entry = {
+								...gpuEntry,
+								pixels,
+								hasReadback: true,
+								lastUsedSeq: ++useSeqRef.current,
+								...stats,
+							}
+
+							cacheRef.current.set(root.key, entry)
+							cacheByIdRef.current.set(root.id, entry)
+							if (lastSampledRef.current.id === root.id) {
+								lastSampledRef.current.entry = entry
+							}
+							checkCoreReady()
+							setCacheVersion((version) => version + 1)
+						})
+						.catch(() => {
+							if (pendingTokensRef.current.get(root.key) === token) {
+								pendingTokensRef.current.delete(root.key)
+							}
+						})
+				}
 			}
+		}
 
-			const isTier0 = (root.tier ?? 0) === 0
-			if (isTier0 && readbacksIssued >= maxReadbacks) {
-				// Defer remaining Tier-0 readbacks to next frame while still allowing lightweight GPU-only horizon tiers
-				i++
-				continue
-			}
+		// Lazy continuous 16 km macro heightfield pass (~0.25ms, only every 1.5 km or param change)
+		if (needsMacroHeight) {
+			const texelWorld = MACRO_SHADOW_EXTENT / MACRO_SHADOW_SIZE
+			const originX = Math.floor((camX - MACRO_SHADOW_EXTENT * 0.5) / texelWorld) * texelWorld
+			const originZ = Math.floor((camZ - MACRO_SHADOW_EXTENT * 0.5) / texelWorld) * texelWorld
 
-			const slotIndex = allocateAtlasSlot(root.key, paramsVersion)
-			if (slotIndex === undefined) {
-				// All slots temporarily busy with active/in-flight roots — retry next frame
-				break
-			}
-
-			queue.splice(i, 1)
-			processed++
-
-			const slot = getSlotAtlasMapping(slotIndex)
-
-			// Pass 1: Render erosion heightfield into this root's 128×128 atlas slot
-			uniforms.u_coverageOrigin.value.set(sampleOrigin[0], sampleOrigin[1])
-			uniforms.u_coverageSize.value = sampleSize
-			uniforms.u_slotPixelOrigin.value.set(slot.pixelX, slot.pixelY)
-			uniforms.u_texelWorldSize.value = texelWorldSize
-
-			heightAtlas.viewport.set(slot.pixelX, slot.pixelY, ROOT_SLOT_SIZE, ROOT_SLOT_SIZE)
-			heightAtlas.scissor.set(slot.pixelX, slot.pixelY, ROOT_SLOT_SIZE, ROOT_SLOT_SIZE)
-			heightAtlas.scissorTest = true
+			syncErosionUniforms(uniforms, selectErosionParams(storeState))
+			uniforms.u_terrainSize.value = storeState.terrainSize
+			uniforms.iResolution.value.set(MACRO_SHADOW_SIZE, MACRO_SHADOW_SIZE, 1)
+			uniforms.u_coverageOrigin.value.set(originX, originZ)
+			uniforms.u_coverageSize.value = MACRO_SHADOW_EXTENT
+			uniforms.u_slotPixelOrigin.value.set(0, 0)
+			uniforms.u_texelWorldSize.value = texelWorld
 
 			mesh.material = material
-			gl.setRenderTarget(heightAtlas)
+			gl.setRenderTarget(macroHeightRt)
 			gl.render(scene, quadCam)
 
-			// Pass 2: Bake central-difference normals + slope into companion normalAtlas slot
-			bakeSlotNormal(slot, texelWorldSize, heightScale)
+			// Restore slot resolution for subsequent atlas bakes
+			uniforms.iResolution.value.set(ROOT_SLOT_SIZE, ROOT_SLOT_SIZE, 1)
 
-			// Register GPU entry IMMEDIATELY so TerrainSurface & WaterSurface can draw this slot
-			// on the exact same frame with zero waiting for async CPU readbacks!
-			const gpuEntry = {
-				id: root.id,
-				tier: root.tier ?? 0,
-				gridX: root.gridX,
-				gridZ: root.gridZ,
-				key: root.key,
-				slot,
-				origin: [root.origin[0], root.origin[1]],
-				size: root.size,
-				sampleOrigin,
-				sampleSize,
-				texelWorldSize,
-				pixels: null,
-				hasReadback: false,
-				paramsVersion,
-				lastUsedSeq: ++useSeqRef.current,
-				minHeight: 0.0,
-				maxHeight: 1.0,
-				maxGrass: 0,
-				maxTrees: 0,
-				hasGrass: false,
-				hasTrees: false,
-				minHeightGrid: CONSERVATIVE_MIN_GRID,
-				maxHeightGrid: CONSERVATIVE_MAX_GRID,
-				treeGrid: EMPTY_OCCUPANCY_GRID,
-				grassGrid: EMPTY_OCCUPANCY_GRID,
-			}
+			macroShadowRectRef.current.set(originX, originZ, MACRO_SHADOW_EXTENT)
+			mh.centerX = originX + MACRO_SHADOW_EXTENT * 0.5
+			mh.centerZ = originZ + MACRO_SHADOW_EXTENT * 0.5
+			mh.paramsVersion = paramsVersion
+			mh.version += 1
+		}
 
-			cacheRef.current.set(root.key, gpuEntry)
-			cacheByIdRef.current.set(root.id, gpuEntry)
+		// Lazy soft horizon-cone self-shadow raymarch pass (~0.15ms, only on height/sun change)
+		if (needsMacroShadow) {
+			const su = macroShadowMaterial.uniforms
+			su.uSunDirection.value.copy(sunDir)
+			su.uHeightScale.value = heightScale
 
-			// Only Tier-0 roots need CPU readbacks (camera collision, grass, trees, scenic vista).
-			// Outer horizon tiers (tier > 0) stay 100% GPU-resident with zero CPU RAM & zero PBO overhead!
-			if (isTier0) {
-				readbacksIssued++
-				const pixels = new Float32Array(ROOT_SLOT_SIZE * ROOT_SLOT_SIZE * 4)
-				const token = (pendingTokensRef.current.get(root.key) ?? 0) + 1
-				pendingTokensRef.current.set(root.key, token)
+			mesh.material = macroShadowMaterial
+			gl.setRenderTarget(macroShadowRt)
+			gl.render(scene, quadCam)
 
-				gl.readRenderTargetPixelsAsync(heightAtlas, slot.pixelX, slot.pixelY, ROOT_SLOT_SIZE, ROOT_SLOT_SIZE, pixels)
-					.then(() => {
-						if (pendingTokensRef.current.get(root.key) !== token) return
-						pendingTokensRef.current.delete(root.key)
-
-						if (unmountedRef.current) return
-						if (keyToSlotRef.current.get(root.key) !== slotIndex) return
-
-						if (!activeKeysRef.current.has(root.key) && paramsVersion !== paramsVersionRef.current) {
-							cacheRef.current.delete(root.key)
-							cacheByIdRef.current.delete(root.id)
-							keyToSlotRef.current.delete(root.key)
-							freeSlotsRef.current.push(slotIndex)
-							return
-						}
-
-						const stats = analyzeRootPixels(pixels)
-						const entry = {
-							...gpuEntry,
-							pixels,
-							hasReadback: true,
-							lastUsedSeq: ++useSeqRef.current,
-							...stats,
-						}
-
-						cacheRef.current.set(root.key, entry)
-						cacheByIdRef.current.set(root.id, entry)
-						if (lastSampledRef.current.id === root.id) {
-							lastSampledRef.current.entry = entry
-						}
-						checkCoreReady()
-						setCacheVersion((version) => version + 1)
-					})
-					.catch(() => {
-						if (pendingTokensRef.current.get(root.key) === token) {
-							pendingTokensRef.current.delete(root.key)
-						}
-					})
-			}
+			ms.sunDir.copy(sunDir)
+			ms.heightScale = heightScale
+			ms.heightVersion = mh.version
 		}
 
 		gl.setRenderTarget(prevTarget)
 		gl.autoClear = prevAutoClear
 	})
 
-	// Zero-allocation Tier-0 root lookup with 1-entry MRU cache + apron boundary fallback
-	const getEntryForWorld = useCallback((worldX, worldZ) => {
+	// Zero-allocation root lookup preferring the 512m Detail Tier (4.1m/texel) for point queries
+	// and <=512m tiles, with seamless fallback to Tier-0 (2048m) + apron boundary lookup.
+	const getEntryForWorld = useCallback((worldX, worldZ, minCoverSize = 0) => {
+		const mru = lastSampledRef.current
+
+		if (minCoverSize <= DETAIL_ROOT_SIZE) {
+			const dgx = Math.floor(worldX / DETAIL_ROOT_SIZE)
+			const dgz = Math.floor(worldZ / DETAIL_ROOT_SIZE)
+			const dId = getRootIdFromGrid(dgx, dgz, DETAIL_TIER_ID)
+			if (mru.id === dId && mru.entry && mru.entry.hasReadback) return mru.entry
+
+			const detailEntry = cacheByIdRef.current.get(dId)
+			if (detailEntry && detailEntry.hasReadback && detailEntry.pixels) {
+				mru.id = dId
+				mru.entry = detailEntry
+				return detailEntry
+			}
+		}
+
 		const gridX = Math.floor(worldX / rootSize)
 		const gridZ = Math.floor(worldZ / rootSize)
 		const id = getRootIdFromGrid(gridX, gridZ, 0)
 
-		const mru = lastSampledRef.current
 		if (mru.id === id && mru.entry && mru.entry.hasReadback) return mru.entry
 
 		let entry = cacheByIdRef.current.get(id)
@@ -868,6 +1028,8 @@ const useRootTerrainCache = (activeRoots) => {
 		heightAtlasTexture: infra.heightAtlas.texture,
 		normalAtlasTexture: infra.normalAtlas.texture,
 		detailTexture: infra.detailRt.texture,
+		macroShadowTexture: infra.macroShadowRt.texture,
+		macroShadowRect: macroShadowRectRef.current,
 		sampleHeight,
 		sampleChannel,
 		getEntryForWorld,

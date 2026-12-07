@@ -14,7 +14,7 @@ import {
 	WebGLRenderTarget,
 } from 'three'
 
-import { ROOT_SLOT_SIZE } from '../../config/renderer'
+import { ROOT_SLOT_SIZE, DETAIL_TIER_ID, DETAIL_ROOT_SIZE } from '../../config/renderer'
 import { getRootIdFromGrid } from '../terrain/quadtree'
 import { quadVert, samplePixelBilinear } from '../terrain/erosionShared'
 import climateGlsl from '../../shaders/erosion/climate.glsl?raw'
@@ -177,11 +177,13 @@ export class GrassField {
 		const maxX = minX + extent
 		const maxZ = minZ + extent
 
-		const rootSize = state.rootSize
-		const gx0 = Math.floor(minX / rootSize)
-		const gx1 = Math.floor(maxX / rootSize)
-		const gz0 = Math.floor(minZ / rootSize)
-		const gz1 = Math.floor(maxZ / rootSize)
+		// Prefer the 512m Detail Tier (4.1m/texel) when all covering detail roots are ready,
+		// so grass blades anchor flush onto the high-resolution near-field terrain surface.
+		// Fall back seamlessly to Tier-0 (2048m) while detail roots are still streaming.
+		const dgx0 = Math.floor(minX / DETAIL_ROOT_SIZE)
+		const dgx1 = Math.floor(maxX / DETAIL_ROOT_SIZE)
+		const dgz0 = Math.floor(minZ / DETAIL_ROOT_SIZE)
+		const dgz1 = Math.floor(maxZ / DETAIL_ROOT_SIZE)
 
 		const u = this.material.uniforms
 		const rootRects = u.uRootRects.value
@@ -189,15 +191,49 @@ export class GrassField {
 		let rootCount = 0
 		const entries = []
 
-		for (let gz = gz0; gz <= gz1 && rootCount < 4; gz++) {
-			for (let gx = gx0; gx <= gx1 && rootCount < 4; gx++) {
-				const entry = byId.get(getRootIdFromGrid(gx, gz, 0))
-				if (!entry || !entry.hasReadback || !entry.pixels) continue
-				entries.push(entry)
-				const slot = entry.slot
-				rootRects[rootCount].set(entry.origin[0], entry.origin[1], entry.size, 1)
-				rootAtlases[rootCount].set(slot.atlasUvOriginX, slot.atlasUvOriginY, slot.atlasUvSpan, 0)
-				rootCount++
+		const detailNeeded = (dgx1 - dgx0 + 1) * (dgz1 - dgz0 + 1)
+		if (detailNeeded <= 4) {
+			let allDetailReady = true
+			for (let gz = dgz0; gz <= dgz1 && allDetailReady; gz++) {
+				for (let gx = dgx0; gx <= dgx1; gx++) {
+					const entry = byId.get(getRootIdFromGrid(gx, gz, DETAIL_TIER_ID))
+					if (!entry || !entry.hasReadback || !entry.pixels) {
+						allDetailReady = false
+						break
+					}
+					entries.push(entry)
+				}
+			}
+			if (allDetailReady && entries.length > 0) {
+				for (let k = 0; k < entries.length; k++) {
+					const entry = entries[k]
+					const slot = entry.slot
+					rootRects[rootCount].set(entry.origin[0], entry.origin[1], entry.size, 1)
+					rootAtlases[rootCount].set(slot.atlasUvOriginX, slot.atlasUvOriginY, slot.atlasUvSpan, 0)
+					rootCount++
+				}
+			} else {
+				entries.length = 0
+			}
+		}
+
+		if (rootCount === 0) {
+			const rootSize = state.rootSize
+			const gx0 = Math.floor(minX / rootSize)
+			const gx1 = Math.floor(maxX / rootSize)
+			const gz0 = Math.floor(minZ / rootSize)
+			const gz1 = Math.floor(maxZ / rootSize)
+
+			for (let gz = gz0; gz <= gz1 && rootCount < 4; gz++) {
+				for (let gx = gx0; gx <= gx1 && rootCount < 4; gx++) {
+					const entry = byId.get(getRootIdFromGrid(gx, gz, 0))
+					if (!entry || !entry.hasReadback || !entry.pixels) continue
+					entries.push(entry)
+					const slot = entry.slot
+					rootRects[rootCount].set(entry.origin[0], entry.origin[1], entry.size, 1)
+					rootAtlases[rootCount].set(slot.atlasUvOriginX, slot.atlasUvOriginY, slot.atlasUvSpan, 0)
+					rootCount++
+				}
 			}
 		}
 

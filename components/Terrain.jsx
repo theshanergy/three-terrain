@@ -16,7 +16,11 @@ import useQuadtreeLOD from '../hooks/useQuadtreeLOD'
 import useTerrainMaterial from '../hooks/useTerrainMaterial'
 import useWaterMaterial from '../hooks/useWaterMaterial'
 import { SUB_GRID_SIZE } from '../hooks/useRootTerrainCache'
-import { MAX_HORIZON_TIERS } from '../config/renderer'
+import {
+	MAX_HORIZON_TIERS,
+	DETAIL_TIER_ID,
+	DETAIL_ROOT_SIZE,
+} from '../config/renderer'
 import { getRootIdFromGrid } from '../utils/terrain/quadtree'
 import { setHorizonRadius } from '../utils/environment/aerialPerspective'
 import Vegetation from './Vegetation'
@@ -178,16 +182,26 @@ function ensureCapacity(geo, needed, hasEdgeStitch) {
 	}
 }
 
-// Resolve a tile's owning root entry, falling back to any coarser ancestor tier
-// still warm in the LRU atlas cache so tier shifts during fast flight never show holes.
+// Resolve a tile's owning root entry:
+// - For Tier-0 tiles <= 512m, prefer the high-resolution 512m Detail Tier (4.1m/texel) if loaded.
+// - Otherwise use the tile's direct root, falling back to any coarser ancestor tier still warm
+//   in the LRU atlas cache so tier shifts during fast flight never show holes.
 function resolveRootEntry(byId, tile) {
+	const cx = tile.node.centerX
+	const cz = tile.node.centerZ
+
+	if (tile.tier === 0 && tile.node.size <= DETAIL_ROOT_SIZE) {
+		const dgx = Math.floor(cx / DETAIL_ROOT_SIZE)
+		const dgz = Math.floor(cz / DETAIL_ROOT_SIZE)
+		const detail = byId.get(getRootIdFromGrid(dgx, dgz, DETAIL_TIER_ID))
+		if (detail) return detail
+	}
+
 	const direct = byId.get(tile.rootId)
 	if (direct) return direct
 
 	let parentTier = tile.tier + 1
 	let parentSize = tile.rootSize * 2
-	const cx = tile.node.centerX
-	const cz = tile.node.centerZ
 	while (parentTier < MAX_HORIZON_TIERS) {
 		const pgx = Math.floor(cx / parentSize)
 		const pgz = Math.floor(cz / parentSize)
@@ -242,6 +256,9 @@ const Terrain = () => {
 		heightAtlasTexture,
 		normalAtlasTexture,
 		detailTexture,
+		macroShadowTexture,
+		macroShadowRect,
+		computeVersion,
 		setActiveRoots,
 	} = terrain
 
@@ -263,10 +280,21 @@ const Terrain = () => {
 	const waterVisibleRef = useRef(false)
 	const cullTerrainForCameraRef = useRef(null)
 
-	const terrainMaterial = useTerrainMaterial(heightAtlasTexture, normalAtlasTexture, detailTexture)
-	const { leafTiles, leafTilesRef, horizonRadiusRef } = useQuadtreeLOD(setActiveRoots)
+	const terrainMaterial = useTerrainMaterial(
+		heightAtlasTexture,
+		normalAtlasTexture,
+		detailTexture,
+		macroShadowTexture,
+		macroShadowRect
+	)
+	const { leafTiles, leafTilesRef, horizonRadiusRef, effectiveSplitScaleRef } = useQuadtreeLOD(
+		setActiveRoots,
+		rootEntriesByIdRef,
+		computeVersion
+	)
 
 	// Pack frustum-culled terrain instances for any camera (main camera or water reflection mirror camera).
+	// Computes camera-relative (RTE) tile origins in float64 + exact CDLOD morph bands per instance.
 	// Optional `maxDist` skips distant horizon tiles during secondary passes (planar water reflection).
 	const cullTerrainForCamera = useCallback((activeCamera, maxDist = Infinity) => {
 		const tiles = leafTilesRef.current
@@ -285,6 +313,11 @@ const Terrain = () => {
 		const hasMaxDist = Number.isFinite(maxDist)
 		const camX = activeCamera.position.x
 		const camZ = activeCamera.position.z
+		const splitScale = effectiveSplitScaleRef.current
+
+		if (terrainMaterial) {
+			terrainMaterial.uniforms.uCamPos.value.copy(activeCamera.position)
+		}
 
 		const tileRectArr = terrainGeometry.attributes.aTileRect.array
 		const atlasRectArr = terrainGeometry.attributes.aAtlasRect.array
@@ -322,16 +355,27 @@ const Terrain = () => {
 			const rz0 = (minZ - rootEntry.origin[1]) * invRoot
 			const rSpan = node.size * invRoot
 
+			// CDLOD continuous vertex morph range matching the parent node's 3D AABB split distance.
+			// Unsubdivided tier roots (node.size >= tile.rootSize) keep morphInvSpan = 0 (no morph).
+			let morphStart = 0
+			let morphInvSpan = 0
+			if (node.size < tile.rootSize) {
+				const parentSplitDist = node.size * 2 * splitScale
+				morphStart = parentSplitDist * 0.62
+				const morphSpan = parentSplitDist * 0.34
+				morphInvSpan = morphSpan > 1e-3 ? 1 / morphSpan : 0
+			}
+
 			const off = count * 4
-			tileRectArr[off] = minX
-			tileRectArr[off + 1] = minZ
+			tileRectArr[off] = minX - camX
+			tileRectArr[off + 1] = minZ - camZ
 			tileRectArr[off + 2] = node.size
-			tileRectArr[off + 3] = 0
+			tileRectArr[off + 3] = morphStart
 
 			atlasRectArr[off] = slot.atlasUvOriginX + rx0 * slot.atlasUvSpan
 			atlasRectArr[off + 1] = slot.atlasUvOriginY + rz0 * slot.atlasUvSpan
 			atlasRectArr[off + 2] = rSpan * slot.atlasUvSpan
-			atlasRectArr[off + 3] = 0
+			atlasRectArr[off + 3] = morphInvSpan
 
 			edgeStitchArr[off] = edgeStitchInfo.northRatio
 			edgeStitchArr[off + 1] = edgeStitchInfo.southRatio
@@ -357,9 +401,11 @@ const Terrain = () => {
 			aEdge.addUpdateRange(0, range)
 			aEdge.needsUpdate = true
 		}
-	}, [terrainGeometry, leafTilesRef, rootEntriesByIdRef])
+	}, [terrainGeometry, terrainMaterial, leafTilesRef, rootEntriesByIdRef, effectiveSplitScaleRef])
 
 	cullTerrainForCameraRef.current = cullTerrainForCamera
+
+	const waterMaterialRef = useRef(null)
 
 	// Cull main-camera terrain AND water instances each frame BEFORE water reflection runs.
 	// Using priority 0 before useWaterMaterial's useFrame (registered after this hook) ensures
@@ -380,6 +426,11 @@ const Terrain = () => {
 		ensureCapacity(waterGeometry, tiles.length, false)
 
 		const waterLevel = waterHeight * terrainHeightScale
+		const camX = camera.position.x
+		const camZ = camera.position.z
+		if (waterMaterialRef.current) {
+			waterMaterialRef.current.uniforms.uCamPos.value.copy(camera.position)
+		}
 		_projScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
 		_frustum.setFromProjectionMatrix(_projScreenMatrix)
 
@@ -390,7 +441,7 @@ const Terrain = () => {
 		for (let i = 0; i < tiles.length; i++) {
 			const tile = tiles[i]
 			const rootEntry = resolveRootEntry(byId, tile)
-			// O(1) root-level skip for completely dry roots (Tier-0 readbacks have exact minHeight)
+			// O(1) root-level skip for completely dry roots (readbacks have exact minHeight)
 			if (!rootEntry || (rootEntry.hasReadback && rootEntry.minHeight >= waterHeight)) continue
 
 			const { node } = tile
@@ -413,8 +464,8 @@ const Terrain = () => {
 			const rSpan = node.size * invRoot
 
 			const off = waterCount * 4
-			tileRectArr[off] = minX
-			tileRectArr[off + 1] = minZ
+			tileRectArr[off] = minX - camX
+			tileRectArr[off + 1] = minZ - camZ
 			tileRectArr[off + 2] = node.size
 			tileRectArr[off + 3] = 0
 
@@ -447,6 +498,7 @@ const Terrain = () => {
 		waterMeshRef,
 		cullTerrainForCameraRef,
 	})
+	waterMaterialRef.current = waterMaterial
 
 	// Only Tier-0 leaves whose root has completed CPU readback are forwarded to Vegetation
 	const readyLeafTiles = useMemo(
