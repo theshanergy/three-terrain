@@ -23,8 +23,9 @@ const KEY_MAP = {
 	ShiftRight: 'sprint',
 }
 
-const MIN_SPEED = 25
-const MAX_SPEED = 2000
+const MIN_SPEED = 3
+const MAX_SPEED = 10000
+const WHEEL_SPEED_BASE = 1.3
 const INITIAL_SPAWN_ALTITUDE = 115
 const DAMPING = 9.0
 
@@ -34,6 +35,11 @@ function isTextInput(target) {
 	if (!target) return false
 	const tag = target.tagName
 	return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
+}
+
+function isOverUiPanel(target) {
+	if (!target || typeof target.closest !== 'function') return false
+	return Boolean(target.closest('#leva__root, [class*="leva-"], input, textarea, select'))
 }
 
 const Camera = ({ speed = 150, sprintMultiplier = 2.5 }) => {
@@ -139,9 +145,24 @@ const Camera = ({ speed = 150, sprintMultiplier = 2.5 }) => {
 		}
 
 		const handleWheel = (event) => {
-			if (event.target?.tagName !== 'CANVAS') return
-			const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15
-			speedRef.current = Math.max(MIN_SPEED, Math.min(MAX_SPEED, speedRef.current * factor))
+			if (!controlsRef.current?.isLocked && isOverUiPanel(event.target)) return
+			event.preventDefault()
+
+			let delta = event.deltaY
+			if (event.deltaMode === 1) delta *= 32
+			else if (event.deltaMode === 2) delta *= 400
+			if (delta === 0) return
+
+			const clamped = Math.max(-240, Math.min(240, delta))
+			const factor = Math.pow(WHEEL_SPEED_BASE, -clamped / 100)
+			const nextSpeed = Math.max(MIN_SPEED, Math.min(MAX_SPEED, speedRef.current * factor))
+			speedRef.current = nextSpeed
+
+			window.dispatchEvent(
+				new CustomEvent('terrain:speed', {
+					detail: { speed: nextSpeed, minSpeed: MIN_SPEED, maxSpeed: MAX_SPEED },
+				})
+			)
 		}
 
 		document.addEventListener('keydown', handleKeyDown)
@@ -151,7 +172,7 @@ const Camera = ({ speed = 150, sprintMultiplier = 2.5 }) => {
 		window.addEventListener('mousemove', handleMouseMove)
 		window.addEventListener('mouseup', handleMouseUp)
 		window.addEventListener('contextmenu', handleContextMenu)
-		window.addEventListener('wheel', handleWheel, { passive: true })
+		window.addEventListener('wheel', handleWheel, { passive: false })
 
 		return () => {
 			document.removeEventListener('keydown', handleKeyDown)
@@ -231,8 +252,8 @@ const Camera = ({ speed = 150, sprintMultiplier = 2.5 }) => {
 				camera.position.y = minHeight
 				if (velocity.current.y < 0) velocity.current.y = 0
 			}
-			if (camera.position.y > 10000) {
-				camera.position.y = 10000
+			if (camera.position.y > 15000) {
+				camera.position.y = 15000
 			}
 		}
 
@@ -248,7 +269,7 @@ const Camera = ({ speed = 150, sprintMultiplier = 2.5 }) => {
 						z: Math.round(camera.position.z),
 						alt: Math.round(camera.position.y - waterLevel),
 						agl: Math.round(Math.max(0, camera.position.y - Math.max(groundHeight, waterLevel))),
-						speed: Math.round(speedRef.current),
+						speed: speedRef.current,
 						locked: Boolean(controlsRef.current?.isLocked),
 					},
 				})
@@ -258,7 +279,7 @@ const Camera = ({ speed = 150, sprintMultiplier = 2.5 }) => {
 
 	return (
 		<>
-			<PerspectiveCamera ref={cameraRef} makeDefault position={[0, 1650, 0]} fov={52} near={0.5} far={50000} />
+			<PerspectiveCamera ref={cameraRef} makeDefault position={[0, 1650, 0]} fov={52} near={0.5} far={60000} />
 			<PointerLockControls ref={controlsRef} camera={cameraRef.current} selector='#canvas canvas' />
 		</>
 	)
