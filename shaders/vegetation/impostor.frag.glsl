@@ -1,7 +1,5 @@
 // Multi-angle baked tree impostor fragment shader.
-// Performs smooth 4-tap azimuth+elevation capture blending in premultiplied color
-// and coverage-weighted baked normals, lit via Three.js Lambert/CSM pipeline with
-// golden-hour crown translucency and shared height-aware aerial perspective.
+// Lit via Three.js Lambert/CSM + ORE bounce lighting, cloud shadows, and analytic aerial perspective.
 
 #include <common>
 #include <packing>
@@ -18,19 +16,19 @@
 
 uniform sampler2D uTreeAlbedo;
 uniform sampler2D uTreeNormal;
-uniform vec3 sunColor;
-uniform vec3 sunDirection;
-uniform vec3 skyColor;
-uniform vec3 fogColor;
-uniform float fogDensity;
-uniform float uWaterLevel;
+uniform sampler2D uMeadowNoise;
+uniform vec3 uSunColor;
+uniform vec3 uSunDirection;
+uniform vec3 uBounceColor;
+uniform float uHazeDensity;
 
 varying vec2 vUv;
 varying vec3 vWorldPos;
 varying vec4 vAtlasView;
 varying vec2 vYaw;
 
-%%ATMOSPHERE%%
+%%AERIAL_PERSPECTIVE%%
+%%CLOUD_SHADOW%%
 
 vec2 captureUv(vec2 view) {
 	float column = mod(view.x, COLUMNS);
@@ -72,7 +70,6 @@ void main() {
 	vec3 surfaceColor = albedo.rgb / max(albedo.a, 0.001);
 	vec3 n = normalize(capturedN);
 	n.xz = mat2(vYaw.y, -vYaw.x, vYaw.x, vYaw.y) * n.xz;
-	// Modest upward bias prevents black speckles from aggregate downward-facing needle cards
 	n = normalize(vec3(n.x, max(n.y, 0.22), n.z));
 
 	vec3 normal = normalize(mat3(viewMatrix) * n);
@@ -86,28 +83,19 @@ void main() {
 	#include <lights_fragment_begin>
 	#include <lights_fragment_end>
 
+	float cShadow = cloudShadow(vWorldPos, uApSunDir, uMeadowNoise);
+	reflectedLight.directDiffuse *= cShadow;
+
 	vec3 viewDir = normalize(vWorldPos - cameraPosition);
-	vec3 sunDirN = normalize(sunDirection);
-	// Warm golden rim translucency when conifer needles are backlit by low sun
+	vec3 sunDirN = normalize(uSunDirection);
 	float backLight = pow(max(dot(viewDir, sunDirN), 0.0), 4.0);
-	vec3 crownScatter = surfaceColor * vec3(1.18, 1.08, 0.72) * sunColor * backLight * 0.42;
+	vec3 crownScatter = surfaceColor * vec3(1.18, 1.08, 0.72) * uSunColor * cShadow * backLight * 0.42;
 
-	vec3 finalColor = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + crownScatter;
+	vec3 finalColor = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + surfaceColor * uBounceColor * 0.35 + crownScatter;
 
-	// Unified height-aware aerial perspective matching terrain, water, grass, and 3D trees
-	float depth = length(vViewPosition);
-	finalColor = ApplyAerialPerspective(
-		finalColor,
-		vWorldPos,
-		cameraPosition,
-		depth,
-		uWaterLevel,
-		fogDensity,
-		skyColor,
-		fogColor,
-		sunDirN,
-		sunColor
-	);
+	vec3 apInscatter;
+	vec3 apT = aerialPerspective(vWorldPos, cameraPosition, uHazeDensity, apInscatter);
+	finalColor = finalColor * apT + apInscatter;
 
 	gl_FragColor = vec4(finalColor, 1.0);
 

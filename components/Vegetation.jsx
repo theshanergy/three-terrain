@@ -21,11 +21,15 @@ import useVegetation from '../hooks/useVegetation'
 import useCSMMaterial from '../hooks/useCSMMaterial'
 import { useTerrainContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
+import { getLighting, useLighting, weatherFrame } from '../store/environmentStore'
 import { generateVegetationForType, generateVegetationImpostorsForType } from '../utils/terrain/vegetationGeneration'
-import { computeFogDensity, assignLightUniforms } from '../utils/uniforms'
+import { assignLightUniforms } from '../utils/uniforms'
+import { getMeadowNoiseTexture } from '../utils/grass/meadowNoiseTexture'
+import { AERIAL_PERSPECTIVE_GLSL, AP_UNIFORMS, hazeDensityUniform } from '../utils/environment/aerialPerspective'
+import { CLOUD_SHADOW_GLSL } from '../utils/environment/cloudShadowGlsl'
+import { currentWindSpeed } from '../utils/environment/windField'
 
 import impostorAtlas from '../config/treeImpostorAtlas.json'
-import atmosphereGlsl from '../shaders/atmosphere.glsl?raw'
 import impostorVert from '../shaders/vegetation/impostor.vert.glsl?raw'
 import impostorFrag from '../shaders/vegetation/impostor.frag.glsl?raw'
 import impostorDepthVert from '../shaders/vegetation/impostorDepth.vert.glsl?raw'
@@ -256,57 +260,40 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 		}
 	}, [impostorAlbedo, impostorNormal])
 
-	const {
-		sunColor,
-		sunDirection,
-		skyColorZenith,
-		skyColorHorizon,
-		viewRange,
-		rootSize,
-		waterHeight,
-		terrainHeightScale,
-		grassWindIntensity,
-	} = useTerrainStore(
-		useShallow((s) => ({
-			sunColor: s.sunColor,
-			sunDirection: s.sunDirection,
-			skyColorZenith: s.skyColorZenith,
-			skyColorHorizon: s.skyColorHorizon,
-			viewRange: s.viewRange,
-			rootSize: s.rootSize,
-			waterHeight: s.waterHeight,
-			terrainHeightScale: s.terrainHeightScale,
-			grassWindIntensity: s.grassWindIntensity,
-		}))
-	)
+	const lighting = useLighting()
 
 	// Shared multi-angle impostor material + lightweight 1-tap shadow depth material
 	const { impostorMaterial, impostorDepthMaterial } = useMemo(() => {
-		const state = useTerrainStore.getState()
+		const initLighting = getLighting()
 		const treeFrames = impostorAtlas.types.map((t) => new Vector4(t.centre[0], t.centre[1], t.centre[2], t.frameSize))
 
 		const uniforms = {
 			uTreeAlbedo: { value: impostorAlbedo },
 			uTreeNormal: { value: impostorNormal },
+			uMeadowNoise: { value: getMeadowNoiseTexture() },
 			uTreeFrames: { value: treeFrames },
 			uTime: { value: 0 },
-			uWindIntensity: { value: state.grassWindIntensity },
-			sunColor: { value: new Color(state.sunColor) },
-			sunDirection: { value: state.sunDirection.clone() },
-			skyColor: { value: new Color(state.skyColorZenith) },
-			fogColor: { value: new Color(state.skyColorHorizon) },
-			fogDensity: { value: computeFogDensity(state.viewRange, state.rootSize) },
-			uWaterLevel: { value: state.waterHeight * state.terrainHeightScale },
+			uWindIntensity: { value: 1.0 },
+			uSunColor: { value: initLighting.lightColor.clone() },
+			uSunDirection: { value: initLighting.lightDirection.clone() },
+			uBounceColor: { value: initLighting.bounceColor.clone() },
+			uHazeDensity: hazeDensityUniform,
+			...AP_UNIFORMS,
 		}
 		assignLightUniforms(uniforms)
+
+		const fragSrc = resolveShaderTemplate(impostorFrag)
+			.replace('%%AERIAL_PERSPECTIVE%%', AERIAL_PERSPECTIVE_GLSL)
+			.replace('%%CLOUD_SHADOW%%', CLOUD_SHADOW_GLSL)
 
 		const mat = new ShaderMaterial({
 			uniforms,
 			vertexShader: resolveShaderTemplate(impostorVert),
-			fragmentShader: resolveShaderTemplate(impostorFrag).replace('%%ATMOSPHERE%%', atmosphereGlsl),
+			fragmentShader: fragSrc,
 			side: DoubleSide,
 			lights: true,
 		})
+		Object.assign(mat.uniforms, AP_UNIFORMS, { uHazeDensity: hazeDensityUniform })
 
 		const depthMat = new ShaderMaterial({
 			uniforms: {
@@ -328,17 +315,10 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 		}
 	}, [impostorMaterial, impostorDepthMaterial])
 
-	// Sync live environment/wind uniforms on the impostor material (Color converts sRGB → linear)
 	useEffect(() => {
-		const u = impostorMaterial.uniforms
-		u.uWindIntensity.value = grassWindIntensity
-		u.sunDirection.value.copy(sunDirection)
-		u.sunColor.value.set(sunColor)
-		u.skyColor.value.set(skyColorZenith)
-		u.fogColor.value.set(skyColorHorizon)
-		u.fogDensity.value = computeFogDensity(viewRange, rootSize)
-		u.uWaterLevel.value = waterHeight * terrainHeightScale
-	}, [impostorMaterial, sunColor, sunDirection, skyColorZenith, skyColorHorizon, viewRange, rootSize, waterHeight, terrainHeightScale, grassWindIntensity])
+		impostorMaterial.uniforms.uBounceColor.value.copy(lighting.bounceColor)
+		impostorMaterial.uniforms.uSunDirection.value.copy(lighting.lightDirection)
+	}, [impostorMaterial, lighting])
 
 	const terrainQueries = useMemo(() => ({
 		sampleHeight: terrain.sampleHeight,
@@ -473,7 +453,13 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 	}, [leafTiles, vegetationModels, terrainQueries, vegetationDensity, minTileSize, camera])
 
 	useFrame(({ clock }) => {
-		impostorMaterial.uniforms.uTime.value = clock.getElapsedTime()
+		const u = impostorMaterial.uniforms
+		u.uTime.value = clock.getElapsedTime()
+		u.uWindIntensity.value = Math.min(3.5, currentWindSpeed() * 0.45)
+		const l = getLighting()
+		const sunScale = l.lightIntensity * weatherFrame.atmosphere.sunScale
+		u.uSunColor.value.copy(l.lightColor).multiplyScalar(sunScale)
+		u.uSunDirection.value.copy(l.lightDirection)
 
 		if (!vegetationModels || !sceneGroupRef.current) return
 		const queue = pendingTiles.current

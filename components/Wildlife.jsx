@@ -268,7 +268,6 @@ function AtmosphericMotes() {
 const Wildlife = () => (
 	<group name='Wildlife'>
 		<SoaringHawks />
-		<AtmosphericMotes />
 	</group>
 )
 

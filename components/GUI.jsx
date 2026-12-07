@@ -1,7 +1,31 @@
+import { useRef } from 'react'
 import { useControls, folder, button } from 'leva'
 import useTerrainStore from '../store/terrainStore'
-import { ATMOSPHERE_MOODS } from '../config/terrain'
+import {
+	localHourToHeroDayMs,
+	msToLocalHour,
+	useEnvironmentStore,
+} from '../store/environmentStore'
+import {
+	TIME_PRESETS,
+	WEATHER_MODES,
+	WEATHER_PRESETS,
+	WIND_MODES,
+	WIND_SPEED_PRESETS,
+} from '../config/environment'
 import { normalizeDirection } from '../utils/math'
+
+const TIME_SCENE_OPTIONS = Object.fromEntries(
+	Object.entries(TIME_PRESETS).map(([key, spec]) => [spec.label, key]),
+)
+
+const WEATHER_OPTIONS = Object.fromEntries(
+	WEATHER_MODES.map((key) => [key === 'dynamic' ? 'Dynamic' : WEATHER_PRESETS[key].label, key]),
+)
+
+const WIND_OPTIONS = Object.fromEntries(
+	WIND_MODES.map((key) => [WIND_SPEED_PRESETS[key].label, key]),
+)
 
 const CONTROLS_CONFIG = {
 	// One seed-deterministic world; these lay out oceans, lowlands, and ranges.
@@ -9,24 +33,6 @@ const CONTROLS_CONFIG = {
 		seed: { key: 'worldSeed', min: 0, max: 9999, step: 1 },
 		continents: { key: 'continentFrequency', min: 0.1, max: 1.5, step: 0.01 },
 		moisture: { key: 'moistureFrequency', min: 0.05, max: 1.0, step: 0.01 },
-	},
-	Environment: {
-		Sun: {
-			type: 'folder',
-			collapsed: false,
-			controls: {
-				direction: { type: 'vec3', key: 'sunDirection' },
-				color: { type: 'color', key: 'sunColor' },
-			},
-		},
-		Sky: {
-			type: 'folder',
-			collapsed: false,
-			controls: {
-				zenith: { type: 'color', key: 'skyColorZenith' },
-				horizon: { type: 'color', key: 'skyColorHorizon' },
-			},
-		},
 	},
 	Heightmap: {
 		'Base Height': {
@@ -117,7 +123,6 @@ const CONTROLS_CONFIG = {
 			collapsed: false,
 			controls: {
 				color: { type: 'color', key: 'grassColor' },
-				windIntensity: { key: 'grassWindIntensity', min: 0.0, max: 5.0, step: 0.1 },
 			},
 		},
 		Models: {
@@ -300,7 +305,9 @@ const buildLayerControls = (layers) => {
 
 const GUI = () => {
 	const initialState = useTerrainStore.getState()
+	const initialEnv = useEnvironmentStore.getState()
 	const { setValue } = initialState
+	const syncingTimeRef = useRef(false)
 
 	const [, setWorld] = useControls(
 		'World',
@@ -318,31 +325,61 @@ const GUI = () => {
 		{ collapsed: false }
 	)
 
-	const [, setEnvironment] = useControls(
+	const [, setEnvControls] = useControls(
 		'Environment',
 		() => ({
-			Mood: {
-				value: 'Golden Hour',
-				options: Object.keys(ATMOSPHERE_MOODS),
-				onChange: (moodName) => {
-					const mood = ATMOSPHERE_MOODS[moodName]
-					if (!mood) return
-					const st = useTerrainStore.getState()
-					const dir = normalizeDirection(mood.sunDirection)
-					st.setValue('sunDirection', dir)
-					st.setValue('sunColor', mood.sunColor)
-					st.setValue('skyColorZenith', mood.skyColorZenith)
-					st.setValue('skyColorHorizon', mood.skyColorHorizon)
-					st.setValue('waterColor', mood.waterColor)
-					setEnvironment({
-						direction: { x: dir.x, y: dir.y, z: dir.z },
-						color: mood.sunColor,
-						zenith: mood.skyColorZenith,
-						horizon: mood.skyColorHorizon,
+			'Time Scene': {
+				value: initialEnv.timePreset ?? 'afternoon',
+				options: TIME_SCENE_OPTIONS,
+				onChange: (preset, _path, ctx) => {
+					if (ctx?.initial || syncingTimeRef.current) return
+					const env = useEnvironmentStore.getState()
+					env.applyTimePreset(preset)
+					const next = useEnvironmentStore.getState()
+					syncingTimeRef.current = true
+					setEnvControls({
+						'Solar Hour': Number(msToLocalHour(next.clockMs).toFixed(2)),
+						'Live Clock': false,
 					})
+					syncingTimeRef.current = false
 				},
 			},
-			...buildControls(CONTROLS_CONFIG.Environment, initialState, setValue),
+			'Solar Hour': {
+				value: Number(msToLocalHour(initialEnv.clockMs).toFixed(2)),
+				min: 0,
+				max: 23.95,
+				step: 0.05,
+				onChange: (hours, _path, ctx) => {
+					if (ctx?.initial || syncingTimeRef.current) return
+					useEnvironmentStore.getState().setCustomTime(localHourToHeroDayMs(hours))
+					syncingTimeRef.current = true
+					setEnvControls({ 'Live Clock': false })
+					syncingTimeRef.current = false
+				},
+			},
+			'Live Clock': {
+				value: initialEnv.timeMode === 'live',
+				onChange: (isLive, _path, ctx) => {
+					if (ctx?.initial || syncingTimeRef.current) return
+					useEnvironmentStore.getState().setTimeMode(isLive ? 'live' : 'custom')
+				},
+			},
+			Weather: {
+				value: initialEnv.weather,
+				options: WEATHER_OPTIONS,
+				onChange: (weather, _path, ctx) => {
+					if (ctx?.initial) return
+					useEnvironmentStore.getState().setWeather(weather)
+				},
+			},
+			Wind: {
+				value: initialEnv.wind,
+				options: WIND_OPTIONS,
+				onChange: (wind, _path, ctx) => {
+					if (ctx?.initial) return
+					useEnvironmentStore.getState().setWind(wind)
+				},
+			},
 		}),
 		{ collapsed: false }
 	)

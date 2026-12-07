@@ -1,92 +1,557 @@
-import { useRef, useMemo, useEffect } from 'react'
-import { useFrame } from '@react-three/fiber'
-import { Environment } from '@react-three/drei'
-import { BackSide, Vector3, Color } from 'three'
+import { useEffect, useMemo, useRef } from 'react'
+import { useFrame, useThree } from '@react-three/fiber'
+import {
+	BackSide,
+	CubeCamera,
+	HalfFloatType,
+	LinearMipmapLinearFilter,
+	MathUtils,
+	Matrix4,
+	Mesh,
+	NearestFilter,
+	RepeatWrapping,
+	Scene,
+	ShaderMaterial,
+	SphereGeometry,
+	SRGBColorSpace,
+	TextureLoader,
+	Vector3,
+	WebGLCubeRenderTarget,
+} from 'three'
 
+import { CLOUDS, EXPOSURE, RAIN_CLOUD_BASE_DROP, SKY, WEATHER_PRESETS } from '../config/environment'
+import { useTerrainContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
-import { computeFogDensity } from '../utils/uniforms'
-import skyVertexShader from '../shaders/sky.vert.glsl'
-import skyFragmentShader from '../shaders/sky.frag.glsl'
+import {
+	advanceWeather,
+	getHazeDensity,
+	getObserverAltitude,
+	setObserverAltitude,
+	useEnvironmentStore,
+	useLighting,
+	useWeatherCondition,
+	weatherFrame,
+} from '../store/environmentStore'
+import { ATMOSPHERE_GLSL } from '../utils/environment/atmosphere'
+import {
+	AP_UNIFORMS,
+	desaturateStormRgb,
+	syncAerialPerspective,
+} from '../utils/environment/aerialPerspective'
+import { CLOUD_GLSL, CLOUD_UNIFORMS_GLSL } from '../utils/environment/cloudMaterial'
+import { CLOUD_JITTER_TEXTURE_PATH, getCloudNoiseTexture } from '../utils/environment/cloudNoise'
+import { createCloudReconstruction } from '../utils/environment/cloudReconstruction'
+import { syncWeatherUniforms } from '../utils/environment/weatherUniforms'
+import { weatherClockSeconds } from '../utils/environment/weatherCycle'
+import { syncSharedWind, syncWind, WIND_ALOFT_DIR, windUniforms } from '../utils/environment/windField'
 
-const SKY_GEOMETRY_ARGS = [4000, 48, 24]
+/**
+ * Physically-based sky dome + volumetric clouds + procedural HDR IBL cubemap +
+ * eye-adaptation exposure + weather/wind per-frame driver
+ * (direct port of offroadearth src/scene/atmosphere/AtmosphereSky.tsx).
+ */
 
-// Atmospheric Sky with curved-shell cumulus & cirrus clouds, Mie solar scattering,
-// and balanced hemisphere sky/ground bounce lighting.
-const AtmosphericSky = () => {
-	const meshRef = useRef()
-	const materialRef = useRef()
-	const fogRef = useRef()
-	const hemiRef = useRef()
-	const ambientRef = useRef()
+const vertexShader = /* glsl */ `
+${ATMOSPHERE_GLSL}
 
-	const sunDirection = useTerrainStore((state) => state.sunDirection)
-	const sunColor = useTerrainStore((state) => state.sunColor)
-	const skyColorZenith = useTerrainStore((state) => state.skyColorZenith)
-	const skyColorHorizon = useTerrainStore((state) => state.skyColorHorizon)
-	const viewRange = useTerrainStore((state) => state.viewRange)
-	const rootSize = useTerrainStore((state) => state.rootSize)
+varying vec3 vDir;
+varying vec3 vRayleigh;
+varying vec3 vMie;
+varying vec3 vTransmittance;
 
-	const uniforms = useMemo(
-		() => ({
-			uTime: { value: 0 },
-			uSunDirection: { value: new Vector3() },
-			uSunColor: { value: new Color() },
-			uSkyColor: { value: new Color() },
-			uSkyHorizonColor: { value: new Color() },
-		}),
-		[]
-	)
+uniform vec3 uSunDirection;
 
-	// Sync fog, hemisphere/ambient fill lights, and sky color uniforms when environment changes
+void main() {
+	vDir = position;
+	vec3 dir = normalize(position);
+	vec3 o = vec3(0.0, ATM_RG + max(uAtmCamAlt, 1.0), 0.0);
+
+	float tEnd = atmRaySphere(o, dir, ATM_RT);
+	if (dir.y < 0.0) {
+		float b = dot(o, dir);
+		float discG = b * b - (dot(o, o) - ATM_RG * ATM_RG);
+		if (discG > 0.0) {
+			float tG = -b - sqrt(discG);
+			if (tG > 0.0) tEnd = tG;
+		}
+	}
+
+	float ds = tEnd / 32.0;
+	vec3 sumR = vec3(0.0);
+	vec3 sumM = vec3(0.0);
+	vec3 tauView = vec3(0.0);
+	for (int i = 0; i < 32; i++) {
+		vec3 p = o + dir * ((float(i) + 0.5) * ds);
+		vec3 dens = atmDensities(length(p) - ATM_RG);
+		vec3 segmentTau = atmExtinction(dens) * ds;
+		vec3 T = exp(-tauView - atmSunTau(p, uSunDirection)) * atmSegmentTransmittance(segmentTau);
+		sumR += T * dens.x * ds;
+		sumM += T * dens.y * ds;
+		tauView += segmentTau;
+	}
+	vRayleigh = sumR * ATM_BETA_R * ATM_RAYLEIGH_TINT;
+	vMie = sumM * ATM_BETA_MS;
+	vTransmittance = exp(-tauView);
+
+	vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+	gl_Position = projectionMatrix * mvPosition;
+}
+`
+
+const fragmentShader = /* glsl */ `
+${ATMOSPHERE_GLSL}
+
+varying vec3 vDir;
+varying vec3 vRayleigh;
+varying vec3 vMie;
+varying vec3 vTransmittance;
+
+uniform float uTime;
+uniform float uHazeDensity;
+uniform float uRainVeil;
+uniform vec3 uLightningDir;
+uniform float uLightningFlash;
+uniform vec3 uSunDirection;
+uniform float uSunRadiance;
+uniform float uSunGlow;
+uniform float uMultiScatter;
+${CLOUD_UNIFORMS_GLSL}
+#ifdef CLOUD_RECONSTRUCTION
+uniform sampler2D uCloudResolved;
+uniform mat4 uCloudViewProjection;
+uniform float uCloudReady;
+#endif
+uniform vec3 uNightSky;
+uniform float uStarVis;
+uniform vec3 uMoonDir;
+uniform vec3 uMoonE;
+uniform sampler2D uMoonMap;
+#ifdef ENV_PASS
+uniform vec3 uEnvGround;
+#endif
+
+${CLOUD_GLSL}
+
+void main() {
+	vec3 dir = normalize(vDir);
+	vec3 sunDir = uSunDirection;
+	float mu = dot(dir, sunDir);
+
+	float phaseR = 0.0596831 * (1.0 + mu * mu);
+	vec3 color = (vRayleigh * (phaseR + uMultiScatter) + vMie * hgPhase(mu, 0.8)) * uSunRadiance;
+
+	// Night-sky radiance floor (airglow + scattered moonlight)
+	color += uNightSky * mix(1.45, 0.8, clamp(dir.y, 0.0, 1.0));
+
+#ifdef ENV_PASS
+	color = mix(color, uEnvGround, 1.0 - smoothstep(-0.08, 0.0, dir.y));
+#else
+	// Limb-darkened sun disk
+	float cosSun = 0.9999891;
+	float sunAmt = smoothstep(cosSun - 4.0e-6, cosSun + 2.0e-6, mu);
+	if (sunAmt > 0.0) {
+		float r = clamp((1.0 - mu) / (1.0 - cosSun), 0.0, 1.0);
+		float limb = 1.0 - 0.6 * (1.0 - sqrt(max(0.0, 1.0 - r * r)));
+		color += vTransmittance * uSunRadiance * 100.0 * limb * sunAmt;
+	}
+	// Layered solar aureole
+	float sunInner = hgPhase(mu, 0.99) * 0.78;
+	float hazeK = clamp(uHazeDensity * 14000.0, 0.55, 1.4);
+	float sunOuter = hgPhase(mu, 0.94) * (0.18 + 0.10 * hazeK);
+	float lowSun = 1.0 - smoothstep(0.04, 0.42, uSunDirection.y);
+	vec3 innerTint = vec3(1.0, 0.985, 0.96);
+	vec3 outerTint = mix(vec3(1.0, 0.90, 0.74), vec3(1.0, 0.68, 0.34), lowSun);
+	color += vTransmittance * uSunRadiance * uSunGlow
+		* (innerTint * sunInner + outerTint * sunOuter);
+
+	// Textured LROC lunar sphere with true geometric phase lighting
+	if (uMoonE.b > 0.0) {
+		float muM = dot(dir, uMoonDir);
+		const float moonSinRadius = 0.01361;
+		vec3 moonPole = abs(uMoonDir.y) > 0.999 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+		vec3 moonRight = normalize(cross(moonPole, uMoonDir));
+		vec3 moonUp = cross(uMoonDir, moonRight);
+		vec2 moonDisc = vec2(dot(dir, moonRight), dot(dir, moonUp)) / moonSinRadius;
+		float moonR2 = dot(moonDisc, moonDisc);
+		float moonAmt = 1.0 - smoothstep(0.94, 1.0, moonR2);
+		if (moonAmt > 0.0) {
+			float moonZ = sqrt(max(0.0, 1.0 - moonR2));
+			vec3 surfaceNormal = moonRight * moonDisc.x + moonUp * moonDisc.y - uMoonDir * moonZ;
+			float sunOnSurface = dot(surfaceNormal, uSunDirection);
+			float terminator = smoothstep(-0.01, 0.02, sunOnSurface);
+			float directLight = terminator * (0.35 + 0.65 * max(sunOnSurface, 0.0));
+
+			vec2 moonUv = vec2(
+				0.5 + atan(moonDisc.x, moonZ) * 0.15915494,
+				0.5 + asin(clamp(moonDisc.y, -1.0, 1.0)) * 0.31830989
+			);
+			vec3 lunarAlbedo = texture2D(uMoonMap, moonUv).rgb;
+			float earthshine = 0.012;
+			color += vTransmittance * uMoonE * lunarAlbedo * (earthshine + directLight) * moonAmt;
+		}
+		color += vTransmittance * uMoonE * 8.0e-5 * hgPhase(muM, 0.97);
+	}
+
+	// Procedural starfield
+	if (uStarVis > 0.001 && dir.y > -0.02) {
+		vec3 sp = dir * 80.0;
+		vec3 cell = floor(sp);
+		float h = fract(sin(dot(cell, vec3(127.1, 311.7, 74.7))) * 43758.5453);
+		if (h > 0.982) {
+			vec3 f = fract(sp) - 0.5;
+			vec3 off = fract(vec3(h * 61.7, h * 137.3, h * 271.9)) - 0.5;
+			float dist = length(f - off * 0.55);
+			float star = smoothstep(0.09, 0.0, dist);
+			float mag = fract(h * 917.0);
+			color += vTransmittance * star * star * uStarVis * (0.25 + 2.2 * mag * mag);
+		}
+	}
+#endif
+
+	float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+#ifdef CLOUD_RECONSTRUCTION
+	vec4 cloudClip = uCloudViewProjection * vec4(dir, 0.0);
+	vec2 cloudUv = cloudClip.xy / cloudClip.w * 0.5 + 0.5;
+	vec4 clouds = texture2D(uCloudResolved, cloudUv) * uCloudReady;
+#else
+	vec4 clouds = renderClouds(dir, sunDir, jitter);
+#endif
+
+	if (uRainVeil > 0.002) {
+		float baseLuma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+		vec3 overcastSky = baseLuma * vec3(0.86, 0.90, 0.96) * (1.0 - uRainVeil * 0.42);
+		color = mix(color, overcastSky, uRainVeil * 0.88);
+	}
+	color = color * (1.0 - clouds.a) + clouds.rgb;
+
+	// Localized intracloud lightning glow
+	if (uLightningFlash > 0.004 && dir.y > -0.04) {
+		float cellAlign = max(dot(dir, uLightningDir), 0.0);
+		float sheetGlow = (0.14 + 1.35 * pow(cellAlign, 4.0) + 2.4 * pow(cellAlign, 18.0)) * (0.35 + 0.65 * clouds.a);
+		color += vec3(0.62, 0.78, 1.0) * (uLightningFlash * sheetGlow * 0.72);
+	}
+
+	// Distant rain curtains wash out lower horizon into moody storm grey
+	if (uRainVeil > 0.002) {
+		float skyLuminance = dot(color, vec3(0.2126, 0.7152, 0.0722));
+		vec3 stormSlate = skyLuminance * vec3(0.84, 0.88, 0.92);
+		float horizonMask = mix(0.18, 1.0, 1.0 - smoothstep(0.0, 0.34, max(dir.y, 0.0)));
+		color = mix(color, stormSlate, uRainVeil * horizonMask * (0.90 - clouds.a * 0.34));
+	}
+
+	gl_FragColor = vec4(color, 1.0);
+
+	#include <tonemapping_fragment>
+	#include <colorspace_fragment>
+
+	gl_FragColor.rgb += (jitter - 0.5) * (1.5 / 255.0);
+}
+`
+
+const CLOUD_WIND = WIND_ALOFT_DIR.clone().multiplyScalar(CLOUDS.driftSpeed)
+
+let cachedMoonTex = null
+function getMoonTexture() {
+	if (!cachedMoonTex) {
+		cachedMoonTex = new TextureLoader().load('/assets/images/sky/moon-lroc-512.webp')
+		cachedMoonTex.colorSpace = SRGBColorSpace
+		cachedMoonTex.wrapS = RepeatWrapping
+	}
+	return cachedMoonTex
+}
+
+let cachedJitterTex = null
+function getCloudJitterTexture() {
+	if (!cachedJitterTex) {
+		cachedJitterTex = new TextureLoader().load(CLOUD_JITTER_TEXTURE_PATH)
+		cachedJitterTex.wrapS = cachedJitterTex.wrapT = RepeatWrapping
+		cachedJitterTex.minFilter = cachedJitterTex.magFilter = NearestFilter
+		cachedJitterTex.generateMipmaps = false
+	}
+	return cachedJitterTex
+}
+
+function applySkyPreset(u, lighting, weather, performanceDegraded) {
+	u.uSunDirection.value.copy(lighting.sunDirection)
+	u.uSunGlow.value = SKY.sunGlow * weather.sunScale
+	u.uCloudCoverage.value = weather.coverage
+	u.uCloudSunE.value.copy(lighting.cloudSunE).multiplyScalar(1 - weather.rain * 0.64)
+	u.uCloudBase.value = CLOUDS.baseAltitude - weather.rain * RAIN_CLOUD_BASE_DROP
+	u.uCloudTop.value = CLOUDS.topAltitude - weather.rain * 120
+	u.uCloudSigma.value = CLOUDS.sigma * (1 + weather.rain * 0.45)
+	u.uRainVeil.value = weather.rain
+	const cloudAmb = u.uCloudAmbient.value.copy(lighting.cloudAmbient).multiplyScalar(weather.cloudAmbientScale)
+	if (weather.rain > 0.001) {
+		cloudAmb.set(...desaturateStormRgb(cloudAmb.x, cloudAmb.y, cloudAmb.z, weather.rain * 0.76, 0.92, 0.96, 1.02))
+	}
+	u.uEnvGround.value.copy(lighting.envGround)
+	u.uNightSky.value.copy(lighting.nightSky)
+	const clearSky = 1 - Math.max(0, Math.min(1, weather.coverage))
+	u.uStarVis.value = lighting.starVisibility * (0.25 + 0.75 * clearSky)
+	u.uMoonDir.value.copy(lighting.moonDirection)
+	u.uMoonE.value
+		.set(0.86, 0.93, 1)
+		.multiplyScalar(1.6 * lighting.moonDiskVisibility * (0.3 + 0.7 * clearSky))
+	u.uHazeDensity.value = getHazeDensity(performanceDegraded)
+}
+
+function createSkyUniforms(lighting, weather, performanceDegraded) {
+	const uniforms = {
+		uTime: { value: 0 },
+		uAtmCamAlt: { value: getObserverAltitude() },
+		uSunDirection: { value: new Vector3() },
+		uSunRadiance: { value: SKY.sunRadiance },
+		uSunGlow: { value: 0 },
+		uRainVeil: { value: 0 },
+		uLightningDir: { value: new Vector3(0, 0.35, 1).normalize() },
+		uLightningFlash: { value: 0 },
+		uMultiScatter: { value: SKY.multiScatter },
+		uCloudNoise: { value: getCloudNoiseTexture() },
+		uCloudJitter: { value: getCloudJitterTexture() },
+		uCloudResolved: { value: null },
+		uCloudViewProjection: { value: new Matrix4() },
+		uCloudReady: { value: 0 },
+		uCloudCoverage: { value: 0 },
+		uCloudBase: { value: CLOUDS.baseAltitude },
+		uCloudTop: { value: CLOUDS.topAltitude },
+		uCloudScaleInv: { value: 1 / CLOUDS.scale },
+		uCloudSigma: { value: CLOUDS.sigma },
+		uCloudWind: { value: CLOUD_WIND.clone() },
+		uCloudAloftTime: windUniforms.uWindAloftTime,
+		uCloudFrame: { value: new Vector3(0, 0, 1) },
+		uCloudSunE: { value: new Vector3() },
+		uCloudAmbient: { value: new Vector3() },
+		uEnvGround: { value: new Vector3() },
+		uNightSky: { value: new Vector3() },
+		uStarVis: { value: 0 },
+		uMoonDir: { value: new Vector3(0, -1, 0) },
+		uMoonE: { value: new Vector3() },
+		uMoonMap: { value: getMoonTexture() },
+		uHazeDensity: { value: getHazeDensity(performanceDegraded) },
+		...AP_UNIFORMS,
+	}
+	applySkyPreset(uniforms, lighting, weather, performanceDegraded)
+	return uniforms
+}
+
+function renderSkyEnvironment(gl, scene, resources, lighting, weather, cloudSteps, performanceDegraded) {
+	const material = new ShaderMaterial({
+		uniforms: createSkyUniforms(lighting, weather, performanceDegraded),
+		vertexShader,
+		fragmentShader,
+		side: BackSide,
+		depthWrite: false,
+		defines: { CLOUD_STEPS: String(cloudSteps), ENV_PASS: '1' },
+	})
+	material.toneMapped = false
+	const geometry = new SphereGeometry(100, 48, 32)
+	const envScene = new Scene()
+	envScene.add(new Mesh(geometry, material))
+
+	try {
+		resources.camera.update(gl, envScene)
+	} finally {
+		material.dispose()
+		geometry.dispose()
+	}
+
+	if (gl.getContext().isContextLost()) return
+
+	scene.environment = resources.target.texture
+	scene.environmentIntensity = SKY.envIntensity * weather.envScale
+	gl.setClearColor(lighting.clearColor)
+}
+
+function SkyEnvironment({ cloudSteps, performanceDegraded }) {
+	const gl = useThree((s) => s.gl)
+	const scene = useThree((s) => s.scene)
+	const lighting = useLighting()
+	const weather = WEATHER_PRESETS[useWeatherCondition()]
+	const { coreReady } = useTerrainContext()
+	const environment = useRef(null)
+
 	useEffect(() => {
-		if (fogRef.current) {
-			fogRef.current.color.set(skyColorHorizon)
-			fogRef.current.density = computeFogDensity(viewRange, rootSize)
-		}
-		if (hemiRef.current) {
-			hemiRef.current.color.set(skyColorZenith).lerp(new Color(skyColorHorizon), 0.35)
-		}
-		if (ambientRef.current) {
-			ambientRef.current.color.set(skyColorZenith)
-		}
-		if (materialRef.current) {
-			const u = materialRef.current.uniforms
-			u.uSunDirection.value.copy(sunDirection)
-			u.uSunColor.value.set(sunColor)
-			u.uSkyColor.value.set(skyColorZenith)
-			u.uSkyHorizonColor.value.set(skyColorHorizon)
-		}
-	}, [sunDirection, sunColor, skyColorZenith, skyColorHorizon, viewRange, rootSize])
+		const target = new WebGLCubeRenderTarget(CLOUDS.envMapResolution, {
+			type: HalfFloatType,
+			generateMipmaps: true,
+			minFilter: LinearMipmapLinearFilter,
+		})
+		const camera = new CubeCamera(1, 400, target)
+		environment.current = { target, camera }
 
-	useFrame((state) => {
-		if (meshRef.current) {
-			meshRef.current.position.copy(state.camera.position)
+		return () => {
+			environment.current = null
+			if (scene.environment === target.texture) scene.environment = null
+			target.dispose()
 		}
-		if (materialRef.current) {
-			materialRef.current.uniforms.uTime.value = state.clock.elapsedTime
+	}, [scene])
+
+	useEffect(() => {
+		const resources = environment.current
+		if (!resources) return
+		renderSkyEnvironment(gl, scene, resources, lighting, weather, cloudSteps, performanceDegraded)
+	}, [gl, scene, lighting, weather, coreReady, cloudSteps, performanceDegraded])
+
+	useEffect(() => {
+		const restoreEnvironment = () => {
+			const resources = environment.current
+			if (!resources) return
+			renderSkyEnvironment(gl, scene, resources, lighting, weather, cloudSteps, performanceDegraded)
 		}
+		gl.domElement.addEventListener('webglcontextrestored', restoreEnvironment)
+		return () => gl.domElement.removeEventListener('webglcontextrestored', restoreEnvironment)
+	}, [gl, scene, lighting, weather, cloudSteps, performanceDegraded])
+
+	return null
+}
+
+const _viewDirection = new Vector3()
+
+const AtmosphericSky = () => {
+	const gl = useThree((s) => s.gl)
+	const scene = useThree((s) => s.scene)
+	const mainCamera = useThree((s) => s.camera)
+	const terrain = useTerrainContext()
+	const performanceDegraded = useTerrainStore((s) => s.performanceDegraded)
+
+	const meshRef = useRef(null)
+	const hemisphereRef = useRef(null)
+	const adaptedExposure = useRef(0)
+
+	const lighting = useLighting()
+	const weather = weatherFrame.atmosphere
+
+	const cloudSteps = performanceDegraded ? CLOUDS.stepsDegraded : CLOUDS.stepsHigh
+	const cloudRenderScale = performanceDegraded ? CLOUDS.renderScaleDegraded : CLOUDS.renderScaleHigh
+
+	// Keep terrainStore.sunDirection aligned for scenic vista finder
+	useEffect(() => {
+		useTerrainStore.getState().setValue('sunDirection', lighting.lightDirection.clone())
+	}, [lighting])
+
+	const waterLevelInit = useTerrainStore.getState().waterHeight * useTerrainStore.getState().terrainHeightScale
+	syncAerialPerspective(lighting, weather, waterLevelInit, weatherFrame.flash, performanceDegraded)
+
+	const material = useMemo(() => {
+		const mat = new ShaderMaterial({
+			uniforms: createSkyUniforms(lighting, weather, performanceDegraded),
+			vertexShader,
+			fragmentShader,
+			side: BackSide,
+			depthWrite: false,
+			fog: false,
+			defines: {
+				CLOUD_STEPS: String(cloudSteps),
+				...(cloudSteps > 0 ? { CLOUD_RECONSTRUCTION: 1 } : {}),
+			},
+		})
+		if (import.meta.env.DEV) window.__skyUniforms = mat.uniforms
+		return mat
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [cloudSteps])
+
+	useEffect(() => () => material.dispose(), [material])
+
+	useEffect(() => {
+		const mesh = meshRef.current
+		if (!mesh || cloudSteps === 0) return
+		const clouds = createCloudReconstruction(material.uniforms, cloudSteps, cloudRenderScale)
+		mesh.onBeforeRender = (renderer, _scene, renderCamera) => {
+			if (renderCamera === mainCamera) {
+				clouds.render(renderer, renderCamera)
+			} else {
+				// Prevent planar water mirror camera from corrupting temporal cloud history
+				material.uniforms.uCloudReady.value = 0
+			}
+		}
+		const reset = () => clouds.reset()
+		gl.domElement.addEventListener('webglcontextrestored', reset)
+		return () => {
+			mesh.onBeforeRender = () => {}
+			gl.domElement.removeEventListener('webglcontextrestored', reset)
+			clouds.dispose()
+		}
+	}, [gl, mainCamera, material, cloudSteps, cloudRenderScale])
+
+	useFrame((state, delta) => {
+		const camPos = state.camera.position
+		const terrainState = useTerrainStore.getState()
+		const waterLevel = terrainState.waterHeight * terrainState.terrainHeightScale
+		const degraded = terrainState.performanceDegraded
+
+		// Advance weather cycle, wind clock, and shared weather uniforms once per frame
+		const seconds = weatherClockSeconds(Date.now())
+		const envState = useEnvironmentStore.getState()
+		advanceWeather(delta, camPos.x, camPos.z, seconds)
+		if (envState.weather === 'dynamic') {
+			syncSharedWind(seconds, camPos.x, camPos.z, weatherFrame.windSpeed, envState.wind, terrain.getHeight)
+		} else {
+			syncWind(state.clock.elapsedTime, camPos.x, camPos.z, weatherFrame.windSpeed, terrain.getHeight)
+		}
+		syncWeatherUniforms(weatherFrame)
+
+		const flash = weatherFrame.flash
+		applySkyPreset(material.uniforms, lighting, weather, degraded)
+		syncAerialPerspective(lighting, weather, waterLevel, flash, degraded)
+		scene.environmentIntensity = SKY.envIntensity * weather.envScale
+		if (scene.fog && 'density' in scene.fog) {
+			scene.fog.density = getHazeDensity(degraded)
+		}
+		if (hemisphereRef.current) {
+			hemisphereRef.current.color.copy(lighting.hemisphereSkyColor)
+			hemisphereRef.current.groundColor.copy(lighting.hemisphereGroundColor)
+			hemisphereRef.current.intensity =
+				SKY.hemisphereIntensity * weather.hemisphereScale * lighting.ambientScale + flash * 1.45
+		}
+
+		material.uniforms.uCloudAmbient.value.addScalar(flash * 0.48)
+		material.uniforms.uLightningFlash.value = flash
+		if (flash > 0.002) {
+			const bearing = weatherFrame.strikeBearing
+			material.uniforms.uLightningDir.value
+				.set(Math.cos(bearing) * 0.94, 0.34, Math.sin(bearing) * 0.94)
+				.normalize()
+		}
+
+		// Scene-aware eye adaptation + glare stop-down when looking into a low sun
+		state.camera.getWorldDirection(_viewDirection)
+		const sun = lighting.sunDirection
+		const glare =
+			MathUtils.smoothstep(_viewDirection.dot(sun), 0.72, 0.97) *
+			MathUtils.smoothstep(sun.y, -0.02, 0.04) *
+			weather.sunScale
+		const targetExposure = SKY.exposure * lighting.exposure * (1 - EXPOSURE.glare * glare)
+		adaptedExposure.current =
+			adaptedExposure.current > 0
+				? MathUtils.damp(adaptedExposure.current, targetExposure, EXPOSURE.rate, Math.min(delta, 0.1))
+				: targetExposure
+		state.gl.toneMappingExposure = adaptedExposure.current
+
+		const mesh = meshRef.current
+		if (!mesh) return
+		mesh.position.copy(camPos)
+		material.uniforms.uTime.value = state.clock.elapsedTime
+		material.uniforms.uCloudFrame.value.set(camPos.x, camPos.z, 1)
+
+		// ASL altitude relative to waterLevel so sea level is 0m ASL
+		const camAltASL = Math.max(1, camPos.y - waterLevel)
+		material.uniforms.uAtmCamAlt.value = camAltASL
+		setObserverAltitude(camAltASL)
 	})
 
 	return (
 		<>
-			<fogExp2 ref={fogRef} attach='fog' />
-
-			<Environment files='assets/images/envmap/rustig_koppie_puresky_1k.hdr' environmentIntensity={0.42} />
-
-			{/* Cool luminous sky dome above + warm earthy ground bounce below (lifts shadows into readable blue-slate) */}
-			<hemisphereLight ref={hemiRef} color={skyColorZenith} groundColor='#78624b' intensity={1.65} />
-			<ambientLight ref={ambientRef} color={skyColorZenith} intensity={0.44} />
-
-			<mesh ref={meshRef} frustumCulled={false}>
-				<sphereGeometry args={SKY_GEOMETRY_ARGS} />
-				<shaderMaterial
-					ref={materialRef}
-					uniforms={uniforms}
-					vertexShader={skyVertexShader}
-					fragmentShader={skyFragmentShader}
-					side={BackSide}
-					depthWrite={false}
-				/>
+			<fogExp2 attach='fog' args={[lighting.horizonRadiance, getHazeDensity(performanceDegraded)]} />
+			<SkyEnvironment cloudSteps={cloudSteps} performanceDegraded={performanceDegraded} />
+			<hemisphereLight
+				ref={hemisphereRef}
+				color={lighting.hemisphereSkyColor}
+				groundColor={lighting.hemisphereGroundColor}
+				intensity={SKY.hemisphereIntensity * weather.hemisphereScale * lighting.ambientScale}
+			/>
+			<mesh ref={meshRef} frustumCulled={false} renderOrder={1}>
+				<sphereGeometry args={[54000, 96, 48]} />
+				<primitive object={material} attach='material' />
 			</mesh>
 		</>
 	)

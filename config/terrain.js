@@ -103,12 +103,14 @@ export const TERRAIN_DEFAULTS = {
 	terrainLayers: [
 		{
 			name: 'soil',
-			tint: '#857c6e',
+			tint: '#b1a288',
 			textures: {
-				albedo: '/assets/images/ground/brown_mud_dry_diff_1k.jpg',
-				normal: '/assets/images/ground/brown_mud_dry_nor_gl_1k.jpg',
+				albedo: '/assets/images/ground/forest_loam_diff_512.webp',
+				normal: '/assets/images/ground/forest_loam_normal_512.webp',
 			},
-			uvScale: 0.032,
+			uvScale: 0.25,
+			coarseUvScale: 1 / 36,
+			antiTile: true,
 			blend: [],
 		},
 		{
@@ -160,12 +162,13 @@ export const TERRAIN_DEFAULTS = {
 		},
 		{
 			name: 'grass',
-			tint: '#cedc96',
+			tint: '#ffffff',
 			textures: {
-				albedo: '/assets/images/ground/wispy-grass-meadow_albedo.jpg',
-				normal: '/assets/images/ground/wispy-grass-meadow_normal.jpg',
+				albedo: '/assets/images/ground/terrain_grass_desat_512.webp',
 			},
-			uvScale: 0.028,
+			uvScale: 1 / 1.9,
+			coarseUvScale: 1 / 16.5,
+			antiTile: true,
 			blend: [
 				{ input: 'grassCoverage' },
 				{ input: 'height', range: [0.359, 0.3615], noise: 0.002 },
@@ -179,22 +182,24 @@ export const TERRAIN_DEFAULTS = {
 				},
 			],
 		},
-		// Subtle root-level forest loam within close grass blade radius
+		// Subtle near-camera forest dirt showing through close grass blades
 		{
 			name: 'grassDirt',
-			tint: '#4a3d2d',
+			tint: '#a59b7f',
 			textures: {
-				albedo: '/assets/images/ground/brown_mud_dry_diff_1k.jpg',
-				normal: '/assets/images/ground/brown_mud_dry_nor_gl_1k.jpg',
+				albedo: '/assets/images/ground/trail_dirt_diff_1k.webp',
+				normal: '/assets/images/ground/trail_dirt_normal_512.webp',
 			},
-			uvScale: 0.042,
+			uvScale: 1 / 2.2,
+			coarseUvScale: 1 / 21,
+			antiTile: true,
 			roughnessValue: 1.0,
-			opacity: 0.38,
+			opacity: 0.22,
 			blend: [
 				{ input: 'grassCoverage' },
 				{ input: 'height', range: [0.359, 0.3615], noise: 0.002 },
 				{ input: 'slope', range: [0.28, 0.06], noise: 0.08 },
-				{ input: 'cameraDistance', range: [65, 0] },
+				{ input: 'cameraDistance', range: [45, 4] },
 			],
 		},
 		// Slope-aware alpine snow: blankets high saddles & ridges while sheer

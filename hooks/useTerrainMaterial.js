@@ -1,13 +1,18 @@
 import { useMemo, useEffect, useLayoutEffect } from 'react'
-import { ShaderMaterial, TextureLoader, RepeatWrapping, SRGBColorSpace, Vector3 } from 'three'
+import { useFrame } from '@react-three/fiber'
+import { Color, ShaderMaterial, TextureLoader, RepeatWrapping, SRGBColorSpace, Vector3 } from 'three'
 import { useShallow } from 'zustand/react/shallow'
 
 import useTerrainStore from '../store/terrainStore'
+import { getLighting, useLighting, weatherFrame } from '../store/environmentStore'
 import useCSMMaterial from './useCSMMaterial'
-import { setColorHex, computeFogDensity, assignLightUniforms } from '../utils/uniforms'
+import { setColorHex, assignLightUniforms } from '../utils/uniforms'
 import { hexToFloat3 } from '../utils/math'
+import { getMeadowNoiseTexture } from '../utils/grass/meadowNoiseTexture'
+import { AERIAL_PERSPECTIVE_GLSL, AP_UNIFORMS, hazeDensityUniform } from '../utils/environment/aerialPerspective'
+import { CLOUD_SHADOW_GLSL } from '../utils/environment/cloudShadowGlsl'
+import { WET_SURFACE_GLSL, weatherUniforms } from '../utils/environment/weatherUniforms'
 
-import atmosphereGlsl from '../shaders/atmosphere.glsl?raw'
 import climateGlsl from '../shaders/erosion/climate.glsl?raw'
 import terrainVert from '../shaders/terrain/terrain.vert.glsl?raw'
 import terrainFrag from '../shaders/terrain/terrain.frag.glsl?raw'
@@ -21,7 +26,6 @@ const INPUT_VARS = {
 	cameraDistance: 'cameraDist',
 }
 
-// Persistent URL-keyed texture cache so dragging layer sliders never re-downloads textures.
 const _textureLoader = new TextureLoader()
 const _textureCache = new Map()
 
@@ -39,16 +43,15 @@ function getCachedTexture(path, isSRGB = false) {
 	return tex
 }
 
-// Structural signature of terrainLayers: only changes if layers are added/removed
-// or texture/blend input topology changes — NEVER when numeric sliders move.
 function getLayerStructureKey(layers) {
 	return layers
 		.map((l) => {
 			const hasA = l.textures?.albedo ? 1 : 0
 			const hasN = l.textures?.normal ? 1 : 0
 			const hasT = l.tint !== undefined ? 1 : 0
+			const at = l.antiTile ? 1 : 0
 			const bKey = (l.blend || []).map((c) => `${c.input}:${c.range ? 1 : 0}:${c.noise !== undefined ? 1 : 0}`).join(',')
-			return `${l.name}|${hasA}${hasN}${hasT}|${bKey}`
+			return `${l.name}|${hasA}${hasN}${hasT}${at}|${bKey}`
 		})
 		.join(';')
 }
@@ -69,6 +72,7 @@ function generateShader(layers) {
 		if (hasAlbedo) uniformDecls += `uniform sampler2D ${prefix}Albedo;\n`
 		if (hasNormal) uniformDecls += `uniform sampler2D ${prefix}Normal;\n`
 		uniformDecls += `uniform float ${prefix}UVScale;\n`
+		uniformDecls += `uniform float ${prefix}CoarseUVScale;\n`
 		uniformDecls += `uniform float ${prefix}Opacity;\n`
 		if (hasTint) uniformDecls += `uniform vec3 ${prefix}Tint;\n`
 
@@ -102,11 +106,12 @@ function generateShader(layers) {
 						: ''
 
 		const normalUvMult = layer.normalUvScale !== undefined ? layer.normalUvScale.toFixed(4) : '1.0'
+		const antiTileExpr = layer.antiTile ? 'antiTileBlend' : '0.0'
 
 		if (index === 0) {
 			body += `float b0 = (${blendExpr}) * uL0Opacity${biomeGate};\n`
 			if (hasAlbedo) {
-				body += `vec3 c0 = sampleLayerAlbedo(uL0Albedo, vWorldPos.xz, vWorldPos.y, uL0UVScale, macroWeight, cliffWeight * 0.5)${hasTint ? ' * uL0Tint' : ''};\n`
+				body += `vec3 c0 = sampleLayerAlbedo(uL0Albedo, vWorldPos.xz, vWorldPos.y, uL0UVScale, uL0CoarseUVScale, ${antiTileExpr}, macroWeight, cliffWeight * 0.5)${hasTint ? ' * uL0Tint' : ''};\n`
 			} else {
 				body += `vec3 c0 = uL0Tint;\n`
 			}
@@ -122,7 +127,7 @@ function generateShader(layers) {
 			body += `if (b${index} > 0.001) {\n`
 			if (hasAlbedo) {
 				const cliffScale = layer.name === 'rock' ? 'cliffWeight' : '0.0'
-				body += `\tvec3 c${index} = sampleLayerAlbedo(${prefix}Albedo, vWorldPos.xz, vWorldPos.y, ${prefix}UVScale, macroWeight, ${cliffScale})${hasTint ? ` * ${prefix}Tint` : ''};\n`
+				body += `\tvec3 c${index} = sampleLayerAlbedo(${prefix}Albedo, vWorldPos.xz, vWorldPos.y, ${prefix}UVScale, ${prefix}CoarseUVScale, ${antiTileExpr}, macroWeight, ${cliffScale})${hasTint ? ` * ${prefix}Tint` : ''};\n`
 			} else {
 				body += `\tvec3 c${index} = ${prefix}Tint;\n`
 			}
@@ -152,21 +157,11 @@ const selectParams = (state) => ({
 	continentFrequency: state.continentFrequency,
 	moistureFrequency: state.moistureFrequency,
 	tileResolution: state.tileResolution,
-	sunDirection: state.sunDirection,
-	sunColor: state.sunColor,
-	skyColorZenith: state.skyColorZenith,
-	skyColorHorizon: state.skyColorHorizon,
-	viewRange: state.viewRange,
-	rootSize: state.rootSize,
 })
 
-/**
- * Creates and maintains ONE shared ShaderMaterial for the entire GPU-instanced
- * infinite terrain. All layer blend thresholds, tints, scales, opacities, and
- * environment colors are live uniforms — zero shader recompiles on GUI edits.
- */
 const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTexture) => {
 	const params = useTerrainStore(useShallow(selectParams))
+	const lighting = useLighting()
 	const structureKey = useMemo(() => getLayerStructureKey(params.terrainLayers), [params.terrainLayers])
 
 	const material = useMemo(() => {
@@ -177,20 +172,23 @@ const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTextur
 		const fragSrc = terrainFrag
 			.replace('%%LAYER_UNIFORMS%%', uniformDecls)
 			.replace('%%CLIMATE%%', climateGlsl)
-			.replace('%%ATMOSPHERE%%', atmosphereGlsl)
+			.replace('%%AERIAL_PERSPECTIVE%%', AERIAL_PERSPECTIVE_GLSL)
+			.replace('%%CLOUD_SHADOW%%', CLOUD_SHADOW_GLSL)
+			.replace('%%WET_SURFACE%%', WET_SURFACE_GLSL)
 			.replace('%%LAYER_BODY%%', body)
 
 		const state = useTerrainStore.getState()
+		const initLighting = getLighting()
 		const uniforms = {
-			sunColor: { value: hexToFloat3(state.sunColor) },
-			sunDirection: { value: state.sunDirection.clone() },
-			skyColor: { value: hexToFloat3(state.skyColorZenith) },
-			fogColor: { value: hexToFloat3(state.skyColorHorizon) },
-			fogDensity: { value: computeFogDensity(state.viewRange, state.rootSize) },
+			uSunColor: { value: initLighting.lightColor.clone() },
+			uSunDirection: { value: initLighting.lightDirection.clone() },
+			uBounceColor: { value: initLighting.bounceColor.clone() },
+			uHazeDensity: hazeDensityUniform,
 			uWaterLevel: { value: state.waterHeight * state.terrainHeightScale },
 			uHeightmapAtlas: { value: heightAtlasTexture },
 			uNormalAtlas: { value: normalAtlasTexture },
 			uDetailNoise: { value: detailTexture },
+			uMeadowNoise: { value: getMeadowNoiseTexture() },
 			uDesertSlopeAlbedo: { value: getCachedTexture('/assets/images/ground/terrain_sand.jpg', true) },
 			uTerrainSize: { value: state.terrainSize },
 			uTerrainHeightScale: { value: state.terrainHeightScale },
@@ -198,6 +196,8 @@ const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTextur
 			u_seed: { value: state.worldSeed },
 			u_continentFrequency: { value: state.continentFrequency },
 			u_moistureFrequency: { value: state.moistureFrequency },
+			...AP_UNIFORMS,
+			...weatherUniforms,
 		}
 
 		layers.forEach((layer, index) => {
@@ -207,9 +207,11 @@ const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTextur
 			const hasTint = layer.tint !== undefined
 			if (!hasAlbedo && !hasTint) return
 
+			const uvScale = layer.uvScale ?? 0.02
 			if (hasAlbedo) uniforms[`${prefix}Albedo`] = { value: getCachedTexture(layer.textures.albedo, true) }
 			if (hasNormal) uniforms[`${prefix}Normal`] = { value: getCachedTexture(layer.textures.normal, false) }
-			uniforms[`${prefix}UVScale`] = { value: layer.uvScale ?? 0.02 }
+			uniforms[`${prefix}UVScale`] = { value: uvScale }
+			uniforms[`${prefix}CoarseUVScale`] = { value: layer.coarseUvScale ?? uvScale * 0.21 }
 			uniforms[`${prefix}Opacity`] = { value: layer.opacity ?? 1.0 }
 			if (hasTint) uniforms[`${prefix}Tint`] = { value: hexToFloat3(layer.tint) }
 
@@ -222,15 +224,18 @@ const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTextur
 			})
 		})
 
-		return new ShaderMaterial({
+		const mat = new ShaderMaterial({
 			uniforms: assignLightUniforms(uniforms),
 			vertexShader: terrainVert,
 			fragmentShader: fragSrc,
 			lights: true,
 		})
+		// Keep shared uniform objects bound by reference
+		Object.assign(mat.uniforms, AP_UNIFORMS, weatherUniforms, { uHazeDensity: hazeDensityUniform })
+		return mat
 	}, [structureKey, heightAtlasTexture, normalAtlasTexture, detailTexture])
 
-	// Live uniform sync (zero recompilation, zero texture reload)
+	// Live uniform sync for terrain layers & terrain params
 	useLayoutEffect(() => {
 		if (!material) return
 		const u = material.uniforms
@@ -245,15 +250,12 @@ const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTextur
 		u.u_seed.value = params.worldSeed
 		u.u_continentFrequency.value = params.continentFrequency
 		u.u_moistureFrequency.value = params.moistureFrequency
-		u.sunDirection.value.copy(params.sunDirection)
-		setColorHex(u.sunColor, params.sunColor)
-		setColorHex(u.skyColor, params.skyColorZenith)
-		setColorHex(u.fogColor, params.skyColorHorizon)
-		u.fogDensity.value = computeFogDensity(params.viewRange, params.rootSize)
 
 		params.terrainLayers.forEach((layer, index) => {
 			const prefix = `uL${index}`
-			if (u[`${prefix}UVScale`]) u[`${prefix}UVScale`].value = layer.uvScale ?? 0.02
+			const uvScale = layer.uvScale ?? 0.02
+			if (u[`${prefix}UVScale`]) u[`${prefix}UVScale`].value = uvScale
+			if (u[`${prefix}CoarseUVScale`]) u[`${prefix}CoarseUVScale`].value = layer.coarseUvScale ?? uvScale * 0.21
 			if (u[`${prefix}Opacity`]) u[`${prefix}Opacity`].value = layer.opacity ?? 1.0
 			if (u[`${prefix}Tint`] && layer.tint !== undefined) setColorHex(u[`${prefix}Tint`], layer.tint)
 			if (u[`${prefix}Albedo`] && layer.textures?.albedo) u[`${prefix}Albedo`].value = getCachedTexture(layer.textures.albedo, true)
@@ -268,7 +270,21 @@ const useTerrainMaterial = (heightAtlasTexture, normalAtlasTexture, detailTextur
 		})
 	}, [material, params, heightAtlasTexture, normalAtlasTexture, detailTexture])
 
-	// Register the single terrain material with CSM for shadow reception
+	// Live lighting/bounce sync
+	useEffect(() => {
+		if (!material) return
+		material.uniforms.uBounceColor.value.copy(lighting.bounceColor)
+		material.uniforms.uSunDirection.value.copy(lighting.lightDirection)
+	}, [material, lighting])
+
+	useFrame(() => {
+		if (!material) return
+		const l = getLighting()
+		const sunScale = l.lightIntensity * weatherFrame.atmosphere.sunScale
+		material.uniforms.uSunColor.value.copy(l.lightColor).multiplyScalar(sunScale)
+		material.uniforms.uSunDirection.value.copy(l.lightDirection)
+	})
+
 	useCSMMaterial(material)
 
 	useEffect(() => {

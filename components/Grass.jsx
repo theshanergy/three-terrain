@@ -1,423 +1,402 @@
-import { useRef, useMemo, useEffect } from 'react'
-import { useFrame, useLoader } from '@react-three/fiber'
+import { useEffect, useMemo, useRef } from 'react'
+import { useFrame, useThree } from '@react-three/fiber'
 import {
-	InstancedBufferGeometry,
-	InstancedBufferAttribute,
-	BufferAttribute,
-	ShaderMaterial,
-	TextureLoader,
-	RepeatWrapping,
-	SRGBColorSpace,
 	DoubleSide,
+	Frustum,
+	InstancedBufferGeometry,
+	Matrix4,
+	Mesh,
+	ShaderMaterial,
+	UniformsLib,
+	UniformsUtils,
 	Vector2,
 	Vector3,
 	Vector4,
-	Frustum,
-	Matrix4,
-	Box3,
 } from 'three'
 import { useShallow } from 'zustand/react/shallow'
 
 import { useTerrainContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
+import { getLighting, useLighting } from '../store/environmentStore'
 import useCSMMaterial from '../hooks/useCSMMaterial'
-import { SUB_GRID_SIZE } from '../hooks/useRootTerrainCache'
+import { TERRAIN_DEFAULTS } from '../config/terrain'
 import { NO_REFLECTION_LAYER } from '../config/renderer'
-import { setColorHex, computeFogDensity, assignLightUniforms } from '../utils/uniforms'
 import { hexToFloat3 } from '../utils/math'
-import { createSeededRandom } from '../utils/seededRandom'
-import simplex from '../utils/simplex'
+import { getGrassVegetation } from '../utils/terrain/layerUtils'
+import { getMeadowFoliageAtlas } from '../utils/grass/foliageAtlas'
+import { getMeadowNoiseTexture } from '../utils/grass/meadowNoiseTexture'
+import { GrassField, GRASS_FIELD_REBUILD_DIST } from '../utils/grass/grassField'
+import {
+	buildGrassRingPlans,
+	buildRingInstancedGeometry,
+	MAX_GRASS_TILES,
+	selectRingTiles,
+	selectSplitRingTiles,
+} from '../utils/grass/grassGeometry'
+import { AERIAL_PERSPECTIVE_GLSL, AP_UNIFORMS, hazeDensityUniform } from '../utils/environment/aerialPerspective'
+import { CLOUD_SHADOW_GLSL } from '../utils/environment/cloudShadowGlsl'
+import { weatherUniforms } from '../utils/environment/weatherUniforms'
+import { WIND_GLSL, windUniforms } from '../utils/environment/windField'
 
-import atmosphereGlsl from '../shaders/atmosphere.glsl?raw'
-import grassVert from '../shaders/grass/grass.vert.glsl?raw'
-import grassFrag from '../shaders/grass/grass.frag.glsl?raw'
+import grassVertTemplate from '../shaders/grass/grass.vert.glsl?raw'
+import grassFragTemplate from '../shaders/grass/grass.frag.glsl?raw'
 
-// Dual-LOD chunked grass constants (32m world-snapped cells)
-const CELL_SIZE = 32
-const PATCH_RADIUS = 165
-const NEAR_RADIUS = 76
-const MAX_NEAR_CELLS = 32
-const MAX_FAR_CELLS = 64
+/**
+ * Multi-layer instanced alpine meadow vegetation around the camera (exact offroadearth approach).
+ * Connected directly to the unified ORE wind field, weather wetness, cloud shadows, bounce color,
+ * and analytic aerial perspective.
+ */
 
-const NEAR_SEGS = 4
-const FAR_SEGS = 2
-const BLADES_PER_CELL_NEAR = 5600 // ~5.5 blades/m² lush meadow up close
-const BLADES_PER_CELL_FAR = 2200  // ~2.1 blades/m² at distance (wider blades keep full coverage)
+const KIND_ID = { meadow: 0, stalks: 1, flowers: 2 }
 
-const BLADE_WIDTH = 0.13
-const BLADE_HEIGHT_MIN = 0.75
-const BLADE_HEIGHT_MAX = 1.45
+const DEFAULT_GRASS_HEX = getGrassVegetation(TERRAIN_DEFAULTS.terrainLayers)?.color ?? '#8da647'
+const DEFAULT_GRASS_RGB = hexToFloat3(DEFAULT_GRASS_HEX)
 
-// Scratch objects for zero-allocation per-frame cell culling
-const _projScreenMatrix = new Matrix4()
 const _frustum = new Frustum()
-const _cellBox = new Box3()
+const _projScreen = new Matrix4()
+const _splitCounts = { opaque: 0, fade: 0 }
 
-const setNoReflectionLayer = (mesh) => {
-	if (mesh) mesh.layers.set(NO_REFLECTION_LAYER)
+function computeGrassTint(hex, outVec3) {
+	const rgb = hexToFloat3(hex)
+	const rx = DEFAULT_GRASS_RGB[0] > 1e-4 ? rgb[0] / DEFAULT_GRASS_RGB[0] : 1
+	const ry = DEFAULT_GRASS_RGB[1] > 1e-4 ? rgb[1] / DEFAULT_GRASS_RGB[1] : 1
+	const rz = DEFAULT_GRASS_RGB[2] > 1e-4 ? rgb[2] / DEFAULT_GRASS_RGB[2] : 1
+	outVec3.set(
+		Math.max(0.05, Math.min(3.0, rx)),
+		Math.max(0.05, Math.min(3.0, ry)),
+		Math.max(0.05, Math.min(3.0, rz)),
+	)
 }
 
-// Build single-sided blade geometry repeated across maxCells slots.
-// Each instance encodes its cell slot index in offset.z so one instanced draw call
-// renders all visible cells in this LOD ring via uCellOrigin/uCellAtlas uniforms.
-function buildGrassLodGeometry(segs, bladesPerCell, maxCells, widthScale, seedSalt) {
-	const vertsPerBlade = (segs + 1) * 2
-	const indicesPerBlade = segs * 6
-	const totalBlades = bladesPerCell * maxCells
+function buildVertexShader(kind, cellsPerTile, salt, normalMix, textured, fadeEdge, ditherFade) {
+	const defines = []
+	if (textured) defines.push('#define GRASS_TEXTURED')
+	if (fadeEdge === 'outer') defines.push('#define GRASS_FADE_OUTER')
+	else if (fadeEdge === 'inner') defines.push('#define GRASS_FADE_INNER')
+	if (ditherFade) defines.push('#define GRASS_DITHER_FADE')
 
-	const indexBuf = new Uint16Array(indicesPerBlade)
-	let vc = 0
-	let ii = 0
-	for (let s = 0; s < segs; s++) {
-		indexBuf[ii++] = vc
-		indexBuf[ii++] = vc + 1
-		indexBuf[ii++] = vc + 2
-		indexBuf[ii++] = vc + 2
-		indexBuf[ii++] = vc + 1
-		indexBuf[ii++] = vc + 3
-		vc += 2
-	}
-
-	const vindexBuf = new Float32Array(vertsPerBlade)
-	for (let i = 0; i < vertsPerBlade; i++) vindexBuf[i] = i
-
-	// Generate one deterministic tile template and replicate across cell slots
-	// (each world cell applies a deterministic dihedral symmetry in the vertex shader).
-	const rand = createSeededRandom(1337 + seedSalt)
-	const baseOffsets = new Float32Array(bladesPerCell * 4)
-	const baseShapes = new Float32Array(bladesPerCell * 4)
-
-	for (let i = 0; i < bladesPerCell; i++) {
-		const lx = rand() * CELL_SIZE
-		const lz = rand() * CELL_SIZE
-		baseOffsets[i * 4 + 0] = lx
-		baseOffsets[i * 4 + 1] = lz
-		baseOffsets[i * 4 + 2] = 0
-		baseOffsets[i * 4 + 3] = rand() * Math.PI * 2
-
-		let noise = Math.abs(simplex(lx * 0.08, lz * 0.08))
-		noise = noise * noise * 0.85
-		baseShapes[i * 4 + 0] = (BLADE_WIDTH + rand() * BLADE_WIDTH * 0.45) * widthScale
-		baseShapes[i * 4 + 1] = BLADE_HEIGHT_MIN + Math.pow(rand(), 2.2) * (BLADE_HEIGHT_MAX - BLADE_HEIGHT_MIN) + noise
-		baseShapes[i * 4 + 2] = rand() * 0.36
-		baseShapes[i * 4 + 3] = 0.08 + rand() * 0.34
-	}
-
-	const offsetBuf = new Float32Array(totalBlades * 4)
-	const shapeBuf = new Float32Array(totalBlades * 4)
-
-	for (let c = 0; c < maxCells; c++) {
-		const dstStart = c * bladesPerCell * 4
-		offsetBuf.set(baseOffsets, dstStart)
-		shapeBuf.set(baseShapes, dstStart)
-		for (let i = 0; i < bladesPerCell; i++) {
-			offsetBuf[dstStart + i * 4 + 2] = c
-		}
-	}
-
-	const geo = new InstancedBufferGeometry()
-	geo.setAttribute('vindex', new BufferAttribute(vindexBuf, 1))
-	geo.setAttribute('offset', new InstancedBufferAttribute(offsetBuf, 4))
-	geo.setAttribute('shape', new InstancedBufferAttribute(shapeBuf, 4))
-	geo.setIndex(new BufferAttribute(indexBuf, 1))
-	geo.instanceCount = 0
-	return geo
+	return grassVertTemplate
+		.replace('%%WIND_GLSL%%', WIND_GLSL)
+		.replace('%%GRASS_KIND%%', String(KIND_ID[kind]))
+		.replace('%%RING_CELLS%%', String(cellsPerTile))
+		.replace('%%RING_SALT%%', salt.toFixed(1))
+		.replace('%%RING_NORMAL_MIX%%', normalMix.toFixed(2))
+		.replace('%%MAX_GRASS_TILES%%', String(MAX_GRASS_TILES))
+		.replace('%%DEFINES%%', defines.join('\n'))
+		.replace('%%CLOUD_SHADOW%%', CLOUD_SHADOW_GLSL)
 }
 
-function createGrassMaterial(segs, maxCells, { bladeTexture, heightAtlasTexture, normalAtlasTexture, detailTexture, state }) {
-	const vertSrc = grassVert
-		.replace('%%BLADE_SEGS%%', segs.toFixed(1))
-		.replace('%%MAX_CELLS%%', String(maxCells))
-		.replace('%%CELL_SIZE%%', CELL_SIZE.toFixed(1))
-		.replace('%%PATCH_RADIUS%%', PATCH_RADIUS.toFixed(1))
-	const fragSrc = grassFrag.replace('%%ATMOSPHERE%%', atmosphereGlsl)
+function buildFragmentShader(textured, ditherFade) {
+	const defines = []
+	if (textured) defines.push('#define GRASS_TEXTURED')
+	if (ditherFade) defines.push('#define GRASS_DITHER_FADE')
 
-	const cellOrigins = []
-	const cellAtlases = []
-	for (let i = 0; i < maxCells; i++) {
-		cellOrigins.push(new Vector4(0, 0, CELL_SIZE, 0))
-		cellAtlases.push(new Vector4(0, 0, 0, 0))
-	}
-
-	const uniforms = {
-		sunColor: { value: hexToFloat3(state.sunColor) },
-		sunDirection: { value: state.sunDirection.clone() },
-		skyColor: { value: hexToFloat3(state.skyColorZenith) },
-		time: { value: 0.0 },
-		map: { value: bladeTexture },
-		uHeightmapAtlas: { value: heightAtlasTexture },
-		uNormalAtlas: { value: normalAtlasTexture },
-		uDetailNoise: { value: detailTexture },
-		uTerrainSize: { value: state.terrainSize },
-		uTerrainHeightScale: { value: state.terrainHeightScale },
-		uWaterLevel: { value: state.waterHeight * state.terrainHeightScale },
-		drawPos: { value: [0.0, 0.0] },
-		fogColor: { value: hexToFloat3(state.skyColorHorizon) },
-		fogDensity: { value: computeFogDensity(state.viewRange, state.rootSize) },
-		grassFogFar: { value: PATCH_RADIUS },
-		grassColor: { value: hexToFloat3(state.grassColor) },
-		windIntensity: { value: state.grassWindIntensity },
-		uGrassHeightRange: { value: new Vector2(0.359, 0.3615) },
-		uGrassSlopeRange: { value: new Vector3(0.28, 0.06, 0.08) },
-		uCellOrigin: { value: cellOrigins },
-		uCellAtlas: { value: cellAtlases },
-	}
-
-	assignLightUniforms(uniforms)
-
-	return new ShaderMaterial({
-		uniforms,
-		vertexShader: vertSrc,
-		fragmentShader: fragSrc,
-		side: DoubleSide,
-		transparent: true,
-		depthWrite: true,
-		lights: true,
-	})
+	return grassFragTemplate
+		.replace('%%DEFINES%%', defines.join('\n'))
+		.replace('%%AERIAL_PERSPECTIVE%%', AERIAL_PERSPECTIVE_GLSL)
 }
 
-function extractGrassLayerThresholds(layers) {
-	let hFrom = 0.375, hTo = 0.415
-	let sFrom = 0.28, sTo = 0.035, sNoise = 0.1
-	const grassLayer = layers.find((l) => l.vegetation?.some((v) => v.type === 'grass'))
-	if (grassLayer?.blend) {
-		for (const cond of grassLayer.blend) {
-			if (cond.input === 'height' && cond.range) {
-				hFrom = cond.range[0]
-				hTo = cond.range[1]
-			} else if (cond.input === 'slope' && cond.range) {
-				sFrom = cond.range[0]
-				sTo = cond.range[1]
-				sNoise = cond.noise ?? 0
-			}
-		}
+function shareInstancedGeometry(source) {
+	const geometry = new InstancedBufferGeometry()
+	for (const name of Object.keys(source.attributes)) {
+		geometry.setAttribute(name, source.attributes[name])
 	}
-	return { hFrom, hTo, sFrom, sTo, sNoise }
+	geometry.setIndex(source.index)
+	geometry.instanceCount = 0
+	return geometry
 }
 
-const Grass = () => {
+function GrassFieldSystem({ performanceDegraded }) {
+	const { gl } = useThree()
 	const terrain = useTerrainContext()
-	const { heightAtlasTexture, normalAtlasTexture, detailTexture, getEntryForWorld } = terrain
+	const { computeVersion, paramsVersion } = terrain
+	const groupRef = useRef(null)
+	const lighting = useLighting()
 
 	const {
 		grassColor,
-		grassWindIntensity,
-		grassEnabled,
-		sunColor,
-		sunDirection,
-		skyColorZenith,
-		skyColorHorizon,
-		viewRange,
-		rootSize,
 		terrainSize,
 		terrainHeightScale,
 		waterHeight,
 		terrainLayers,
+		worldSeed,
+		continentFrequency,
+		moistureFrequency,
 	} = useTerrainStore(
 		useShallow((s) => ({
 			grassColor: s.grassColor,
-			grassWindIntensity: s.grassWindIntensity,
-			grassEnabled: s.vegetationEnabled && s.grassEnabled,
-			sunColor: s.sunColor,
-			sunDirection: s.sunDirection,
-			skyColorZenith: s.skyColorZenith,
-			skyColorHorizon: s.skyColorHorizon,
-			viewRange: s.viewRange,
-			rootSize: s.rootSize,
 			terrainSize: s.terrainSize,
 			terrainHeightScale: s.terrainHeightScale,
 			waterHeight: s.waterHeight,
 			terrainLayers: s.terrainLayers,
-		}))
+			worldSeed: s.worldSeed,
+			continentFrequency: s.continentFrequency,
+			moistureFrequency: s.moistureFrequency,
+		})),
 	)
 
-	const bladeTexture = useLoader(TextureLoader, '/assets/images/ground/grass_blade.jpg')
-	useEffect(() => {
-		bladeTexture.wrapS = bladeTexture.wrapT = RepeatWrapping
-		bladeTexture.colorSpace = SRGBColorSpace
-		bladeTexture.needsUpdate = true
-	}, [bladeTexture])
+	const fieldRef = useRef(null)
+	if (!fieldRef.current) {
+		fieldRef.current = new GrassField()
+	}
+	const field = fieldRef.current
+	const fieldDirtyRef = useRef(true)
 
-	const lods = useMemo(() => {
-		if (!heightAtlasTexture || !normalAtlasTexture || !detailTexture) return null
+	const ringConfig = useMemo(
+		() =>
+			performanceDegraded
+				? { count: 75_000, patchRadius: 40, bladeSegments: 2 }
+				: { count: 220_000, patchRadius: 56, bladeSegments: 3 },
+		[performanceDegraded],
+	)
+
+	const { layers, materials, sharedUniforms, patchRadius } = useMemo(() => {
 		const state = useTerrainStore.getState()
-		const nearGeo = buildGrassLodGeometry(NEAR_SEGS, BLADES_PER_CELL_NEAR, MAX_NEAR_CELLS, 1.0, 0)
-		const farGeo = buildGrassLodGeometry(FAR_SEGS, BLADES_PER_CELL_FAR, MAX_FAR_CELLS, 1.45, 7919)
-		const nearMat = createGrassMaterial(NEAR_SEGS, MAX_NEAR_CELLS, {
-			bladeTexture,
-			heightAtlasTexture,
-			normalAtlasTexture,
-			detailTexture,
-			state,
+		const foliageAtlas = getMeadowFoliageAtlas()
+		const meadowNoise = getMeadowNoiseTexture()
+
+		const tintVec = new Vector3(1, 1, 1)
+		computeGrassTint(state.grassColor ?? DEFAULT_GRASS_HEX, tintVec)
+
+		const shared = {
+			drawPos: { value: new Vector2() },
+			uField: { value: field.texture },
+			uFieldOrigin: { value: field.origin },
+			uFieldExtent: { value: field.extent },
+			uFieldHeightOrigin: { value: field.heightOrigin },
+			uDetailNoise: { value: meadowNoise },
+			uFoliage: { value: foliageAtlas },
+			uGrassTint: { value: tintVec },
+			uBounceColor: { value: getLighting().bounceColor.clone() },
+			uHazeDensity: hazeDensityUniform,
+			uWetRoad: weatherUniforms.uWetRoad,
+			...AP_UNIFORMS,
+		}
+
+		const { rings, girth, reach } = buildGrassRingPlans(ringConfig)
+		const hasAntialias = Boolean(gl.getContextAttributes?.()?.antialias)
+
+		const opaqueFrag = buildFragmentShader(false, false)
+		const fadeFrag = buildFragmentShader(false, true)
+		const texturedFrag = buildFragmentShader(true, false)
+
+		const allMaterials = []
+
+		const buildPass = (plan, geometry, cellsPerTile, spacing, ditherFade) => {
+			const tiles = Array.from({ length: MAX_GRASS_TILES }, () => new Vector2())
+			const ownUniforms = {
+				uTiles: { value: tiles },
+				uSpacing: { value: spacing },
+				uRing: { value: new Vector4(...plan.ring) },
+				uBaseShade: { value: plan.baseShade },
+				uGirth: { value: girth },
+				uReach: { value: reach },
+			}
+			const material = new ShaderMaterial({
+				uniforms: UniformsUtils.merge([UniformsLib.lights, shared, ownUniforms]),
+				vertexShader: buildVertexShader(
+					plan.kind,
+					cellsPerTile,
+					plan.salt,
+					plan.normalMix,
+					plan.textured,
+					plan.fadeEdge,
+					ditherFade,
+				),
+				fragmentShader: plan.textured ? texturedFrag : ditherFade ? fadeFrag : opaqueFrag,
+				transparent: false,
+				depthWrite: true,
+				alphaToCoverage: (plan.textured || ditherFade) && hasAntialias,
+				lights: true,
+				side: DoubleSide,
+			})
+			// Re-bind shared uniform objects by reference so one write updates all passes.
+			Object.assign(material.uniforms, shared, windUniforms, { uTiles: ownUniforms.uTiles })
+			allMaterials.push(material)
+
+			const mesh = new Mesh(geometry, material)
+			mesh.name = ditherFade ? `${plan.name}-fade` : plan.name
+			mesh.layers.set(NO_REFLECTION_LAYER)
+			mesh.frustumCulled = false
+			mesh.receiveShadow = true
+			mesh.matrixAutoUpdate = false
+			mesh.matrixWorldAutoUpdate = false
+			mesh.visible = false
+			return { geometry, material, mesh, tiles }
+		}
+
+		const built = rings.map((plan) => {
+			const { geometry, cellsPerTile, spacing } = buildRingInstancedGeometry(plan)
+			const opaque = buildPass(plan, geometry, cellsPerTile, spacing, false)
+			const fade = plan.fadeEdge
+				? buildPass(plan, shareInstancedGeometry(geometry), cellsPerTile, spacing, true)
+				: undefined
+			return { plan, cellsPerTile, opaque, fade }
 		})
-		const farMat = createGrassMaterial(FAR_SEGS, MAX_FAR_CELLS, {
-			bladeTexture,
-			heightAtlasTexture,
-			normalAtlasTexture,
-			detailTexture,
-			state,
-		})
-		return { nearGeo, farGeo, nearMat, farMat, materials: [nearMat, farMat] }
-	}, [bladeTexture, heightAtlasTexture, normalAtlasTexture, detailTexture])
+
+		return { layers: built, materials: allMaterials, sharedUniforms: shared, patchRadius: reach }
+	}, [field, ringConfig, gl])
+
+	useEffect(() => {
+		const group = groupRef.current
+		if (!group) return
+		const meshes = []
+		for (const layer of layers) {
+			if (layer.fade && layer.plan.fadeEdge === 'inner') {
+				meshes.push(layer.fade.mesh, layer.opaque.mesh)
+			} else {
+				meshes.push(layer.opaque.mesh)
+				if (layer.fade) meshes.push(layer.fade.mesh)
+			}
+		}
+		for (const mesh of meshes) group.add(mesh)
+		return () => {
+			for (const mesh of meshes) group.remove(mesh)
+		}
+	}, [layers])
 
 	useEffect(() => {
 		return () => {
-			if (!lods) return
-			lods.nearGeo.dispose()
-			lods.farGeo.dispose()
-			lods.nearMat.dispose()
-			lods.farMat.dispose()
-		}
-	}, [lods])
-
-	// Live uniform sync for grass color, wind, lighting, fog, and grass layer blend thresholds
-	useEffect(() => {
-		if (!lods) return
-		const { hFrom, hTo, sFrom, sTo, sNoise } = extractGrassLayerThresholds(terrainLayers)
-		const fogDensity = computeFogDensity(viewRange, rootSize)
-		for (const mat of lods.materials) {
-			const u = mat.uniforms
-			u.windIntensity.value = grassWindIntensity
-			u.uTerrainSize.value = terrainSize
-			u.uTerrainHeightScale.value = terrainHeightScale
-			u.uWaterLevel.value = waterHeight * terrainHeightScale
-			u.sunDirection.value.copy(sunDirection)
-			setColorHex(u.sunColor, sunColor)
-			setColorHex(u.skyColor, skyColorZenith)
-			setColorHex(u.grassColor, grassColor)
-			setColorHex(u.fogColor, skyColorHorizon)
-			u.fogDensity.value = fogDensity
-			u.uGrassHeightRange.value.set(hFrom, hTo)
-			u.uGrassSlopeRange.value.set(sFrom, sTo, sNoise)
-		}
-	}, [lods, grassColor, grassWindIntensity, sunColor, sunDirection, skyColorZenith, skyColorHorizon, viewRange, rootSize, terrainSize, terrainHeightScale, waterHeight, terrainLayers])
-
-	useCSMMaterial(lods?.materials ?? null)
-
-	// Per-frame cell frustum + biome culling (typically ~15-30 active cells; 0 cells over ocean/desert/alpine!)
-	useFrame(({ camera, clock }) => {
-		if (!lods || !grassEnabled) return
-
-		const { waterHeight, terrainHeightScale: hScale } = useTerrainStore.getState()
-		const camX = camera.position.x
-		const camY = camera.position.y
-		const camZ = camera.position.z
-		const elapsed = clock.getElapsedTime()
-
-		const nearU = lods.nearMat.uniforms
-		const farU = lods.farMat.uniforms
-		nearU.time.value = elapsed
-		farU.time.value = elapsed
-		nearU.drawPos.value[0] = camX
-		nearU.drawPos.value[1] = camZ
-		farU.drawPos.value[0] = camX
-		farU.drawPos.value[1] = camZ
-
-		// Skip all grass cells if camera is high in the sky beyond grass visibility range
-		const groundUnderCam = terrain.sampleHeight(camX, camZ) * hScale
-		if (camY - Math.max(groundUnderCam, waterHeight * hScale) > PATCH_RADIUS + 40) {
-			lods.nearGeo.instanceCount = 0
-			lods.farGeo.instanceCount = 0
-			return
-		}
-
-		_projScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
-		_frustum.setFromProjectionMatrix(_projScreenMatrix)
-
-		const centerCellX = Math.floor(camX / CELL_SIZE)
-		const centerCellZ = Math.floor(camZ / CELL_SIZE)
-		const cellRadius = Math.ceil(PATCH_RADIUS / CELL_SIZE)
-		const maxDistSq = (PATCH_RADIUS + CELL_SIZE * 0.75) * (PATCH_RADIUS + CELL_SIZE * 0.75)
-		const nearDistSq = NEAR_RADIUS * NEAR_RADIUS
-
-		let nearCount = 0
-		let farCount = 0
-
-		for (let dz = -cellRadius; dz <= cellRadius; dz++) {
-			const cz = centerCellZ + dz
-			const cellMinZ = cz * CELL_SIZE
-			const cellCenterZ = cellMinZ + CELL_SIZE * 0.5
-			const offZ = cellCenterZ - camZ
-
-			for (let dx = -cellRadius; dx <= cellRadius; dx++) {
-				const cx = centerCellX + dx
-				const cellMinX = cx * CELL_SIZE
-				const cellCenterX = cellMinX + CELL_SIZE * 0.5
-				const offX = cellCenterX - camX
-
-				const distSq = offX * offX + offZ * offZ
-				if (distSq > maxDistSq) continue
-
-				// Lookup owning root entry (zero allocation MRU-cached lookup)
-				const rootEntry = getEntryForWorld(cellCenterX, cellCenterZ)
-				if (!rootEntry || !rootEntry.hasGrass) continue
-
-				// Sub-block occupancy check (O(1) skip for ocean/desert/alpine 256m blocks)
-				const blockWorld = rootEntry.size / SUB_GRID_SIZE
-				const bx = Math.max(0, Math.min(SUB_GRID_SIZE - 1, Math.floor((cellCenterX - rootEntry.origin[0]) / blockWorld)))
-				const bz = Math.max(0, Math.min(SUB_GRID_SIZE - 1, Math.floor((cellCenterZ - rootEntry.origin[1]) / blockWorld)))
-				const bIdx = bz * SUB_GRID_SIZE + bx
-				if (!rootEntry.grassGrid[bIdx]) continue
-
-				const blockMaxH = rootEntry.maxHeightGrid[bIdx]
-				if (blockMaxH <= waterHeight) continue
-				const blockMinH = rootEntry.minHeightGrid[bIdx]
-
-				// Frustum test against this 32m cell's AABB
-				_cellBox.min.set(cellMinX, blockMinH * hScale - 2, cellMinZ)
-				_cellBox.max.set(cellMinX + CELL_SIZE, blockMaxH * hScale + 8, cellMinZ + CELL_SIZE)
-				if (!_frustum.intersectsBox(_cellBox)) continue
-
-				// Deterministic dihedral symmetry 0..7 per world cell
-				const sym = (((cx * 73856093) ^ (cz * 19349663)) & 7)
-				const slot = rootEntry.slot
-				const invRoot = 1 / rootEntry.size
-				const rx0 = (cellMinX - rootEntry.origin[0]) * invRoot
-				const rz0 = (cellMinZ - rootEntry.origin[1]) * invRoot
-				const rSpan = CELL_SIZE * invRoot
-
-				const atlasU = slot.atlasUvOriginX + rx0 * slot.atlasUvSpan
-				const atlasV = slot.atlasUvOriginY + rz0 * slot.atlasUvSpan
-				const atlasSpan = rSpan * slot.atlasUvSpan
-
-				if (distSq <= nearDistSq && nearCount < MAX_NEAR_CELLS) {
-					nearU.uCellOrigin.value[nearCount].set(cellMinX, cellMinZ, CELL_SIZE, sym)
-					nearU.uCellAtlas.value[nearCount].set(atlasU, atlasV, atlasSpan, 0)
-					nearCount++
-				} else if (farCount < MAX_FAR_CELLS) {
-					farU.uCellOrigin.value[farCount].set(cellMinX, cellMinZ, CELL_SIZE, sym)
-					farU.uCellAtlas.value[farCount].set(atlasU, atlasV, atlasSpan, 0)
-					farCount++
+			for (const layer of layers) {
+				layer.opaque.geometry.dispose()
+				layer.opaque.material.dispose()
+				if (layer.fade) {
+					layer.fade.geometry.dispose()
+					layer.fade.material.dispose()
 				}
 			}
 		}
+	}, [layers])
 
-		lods.nearGeo.instanceCount = nearCount * BLADES_PER_CELL_NEAR
-		lods.farGeo.instanceCount = farCount * BLADES_PER_CELL_FAR
+	useEffect(() => () => field.dispose(), [field])
+
+	useEffect(() => {
+		computeGrassTint(grassColor ?? DEFAULT_GRASS_HEX, sharedUniforms.uGrassTint.value)
+	}, [sharedUniforms, grassColor])
+
+	useEffect(() => {
+		sharedUniforms.uBounceColor.value.copy(lighting.bounceColor)
+	}, [sharedUniforms, lighting])
+
+	useEffect(() => {
+		field.syncLayerUniforms(terrainLayers)
+		fieldDirtyRef.current = true
+	}, [
+		field,
+		terrainLayers,
+		terrainSize,
+		terrainHeightScale,
+		waterHeight,
+		worldSeed,
+		continentFrequency,
+		moistureFrequency,
+		computeVersion,
+		paramsVersion,
+	])
+
+	useCSMMaterial(materials)
+
+	useFrame((state) => {
+		const cam = state.camera
+		const camX = cam.position.x
+		const camY = cam.position.y
+		const camZ = cam.position.z
+		const store = useTerrainStore.getState()
+
+		sharedUniforms.drawPos.value.set(camX, camZ)
+
+		const hScale = store.terrainHeightScale
+		const waterLevel = store.waterHeight * hScale
+		const groundUnderCam = terrain.sampleHeight(camX, camZ) * hScale
+		if (camY - Math.max(groundUnderCam, waterLevel) > patchRadius * 2.4) {
+			for (const layer of layers) {
+				layer.opaque.geometry.instanceCount = 0
+				layer.opaque.mesh.visible = false
+				if (layer.fade) {
+					layer.fade.geometry.instanceCount = 0
+					layer.fade.mesh.visible = false
+				}
+			}
+			return
+		}
+
+		const fieldReady = Number.isFinite(field.center.x)
+		const dx = camX - field.center.x
+		const dz = camZ - field.center.y
+		const needsBake =
+			fieldDirtyRef.current ||
+			!fieldReady ||
+			dx * dx + dz * dz > GRASS_FIELD_REBUILD_DIST * GRASS_FIELD_REBUILD_DIST
+
+		if (needsBake) {
+			const ok = field.bake(gl, camX, camZ, terrain, store)
+			if (ok) {
+				fieldDirtyRef.current = false
+				sharedUniforms.uFieldExtent.value = field.extent
+				sharedUniforms.uFieldHeightOrigin.value = field.heightOrigin
+			}
+		}
+
+		const ready = Number.isFinite(field.center.x)
+		if (ready) {
+			cam.updateMatrixWorld()
+			_projScreen.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)
+			_frustum.setFromProjectionMatrix(_projScreen)
+
+			for (const layer of layers) {
+				if (layer.fade) {
+					selectSplitRingTiles(
+						camX,
+						camZ,
+						layer.plan,
+						_frustum,
+						field,
+						layer.opaque.tiles,
+						layer.fade.tiles,
+						_splitCounts,
+					)
+					layer.opaque.geometry.instanceCount = _splitCounts.opaque * layer.cellsPerTile
+					layer.opaque.mesh.visible = _splitCounts.opaque > 0
+					layer.fade.geometry.instanceCount = _splitCounts.fade * layer.cellsPerTile
+					layer.fade.mesh.visible = _splitCounts.fade > 0
+				} else {
+					const count = selectRingTiles(
+						camX,
+						camZ,
+						layer.plan,
+						_frustum,
+						field,
+						layer.opaque.tiles,
+					)
+					layer.opaque.geometry.instanceCount = count * layer.cellsPerTile
+					layer.opaque.mesh.visible = count > 0
+				}
+			}
+		} else {
+			for (const layer of layers) {
+				layer.opaque.geometry.instanceCount = 0
+				layer.opaque.mesh.visible = false
+				if (layer.fade) {
+					layer.fade.geometry.instanceCount = 0
+					layer.fade.mesh.visible = false
+				}
+			}
+		}
 	})
 
-	if (!lods || !grassEnabled) return null
+	return <group ref={groupRef} name='Grass' />
+}
 
-	return (
-		<group name='Grass'>
-			<mesh
-				ref={setNoReflectionLayer}
-				geometry={lods.nearGeo}
-				material={lods.nearMat}
-				frustumCulled={false}
-				renderOrder={10}
-				receiveShadow
-			/>
-			<mesh
-				ref={setNoReflectionLayer}
-				geometry={lods.farGeo}
-				material={lods.farMat}
-				frustumCulled={false}
-				renderOrder={10}
-				receiveShadow
-			/>
-		</group>
+const Grass = () => {
+	const { grassEnabled, performanceDegraded } = useTerrainStore(
+		useShallow((s) => ({
+			grassEnabled: s.vegetationEnabled && s.grassEnabled,
+			performanceDegraded: s.performanceDegraded,
+		})),
 	)
+
+	if (!grassEnabled) return null
+	return <GrassFieldSystem performanceDegraded={performanceDegraded} />
 }
 
 export default Grass

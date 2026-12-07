@@ -3,13 +3,21 @@ import { Canvas } from '@react-three/fiber'
 import { PerformanceMonitor } from '@react-three/drei'
 import { ACESFilmicToneMapping, PCFSoftShadowMap } from 'three'
 
+import { SKY } from '../config/environment'
+import { installAerialPerspective } from '../utils/environment/aerialPerspective'
 import useTerrainStore from '../store/terrainStore'
+import { useEnvironmentStore } from '../store/environmentStore'
 import { TerrainProvider, useTerrainContext } from '../context/TerrainContext'
 import Sun from './Sun'
 import Sky from './Sky'
 import Terrain from './Terrain'
+import WeatherEffects from './WeatherEffects'
+import WindParticles from './WindParticles'
 import Camera from './Camera'
 import Loader from './Loader'
+
+// Patch Three.js built-in fog chunks with physically-based aerial perspective before any material compiles
+installAerialPerspective()
 
 // Dev-only performance monitor — completely excluded from production bundle
 const PerfMonitor = import.meta.env.DEV ? lazy(() => import('./PerformanceMonitor')) : null
@@ -24,7 +32,6 @@ function SceneReady() {
 			setSceneLoaded(true)
 			return undefined
 		}
-		// Safety fallback so Loader never hangs if readback is delayed on a slow GPU
 		const timer = setTimeout(() => setSceneLoaded(true), 4000)
 		return () => clearTimeout(timer)
 	}, [coreReady, setSceneLoaded])
@@ -41,6 +48,7 @@ const ThreeCanvas = () => {
 		if (import.meta.env.DEV || new URLSearchParams(window.location.search).has('perf')) {
 			window.__three = state
 			window.__terrainStore = useTerrainStore
+			window.__environmentStore = useEnvironmentStore
 		}
 	}
 
@@ -53,7 +61,7 @@ const ThreeCanvas = () => {
 				gl={{
 					antialias: true,
 					toneMapping: ACESFilmicToneMapping,
-					toneMappingExposure: 1.04,
+					toneMappingExposure: SKY.exposure,
 				}}
 				shadows={{ enabled: !performanceDegraded, type: PCFSoftShadowMap }}
 				dpr={performanceDegraded ? 1 : [1, 1.5]}
@@ -75,9 +83,11 @@ const ThreeCanvas = () => {
 					<Camera />
 
 					<Suspense fallback={null}>
-						<Sun />
 						<Sky />
+						<Sun />
 						<Terrain />
+						<WeatherEffects />
+						<WindParticles />
 						<SceneReady />
 					</Suspense>
 				</TerrainProvider>

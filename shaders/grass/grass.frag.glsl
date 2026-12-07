@@ -1,6 +1,6 @@
-// Chunked instanced grass blade fragment shader.
-// Uses DoubleSide with gl_FrontFacing normal flip, Three.js Lambert/CSM lighting,
-// golden-hour translucent subsurface backlighting, wind-wave sheen, and shared aerial perspective.
+// Multi-layer instanced alpine meadow vegetation fragment shader (exact offroadearth approach).
+// Wrapped Lambert + golden-green backlit subsurface transmission + cloud shadows +
+// bounce lighting + analytic 3-layer aerial perspective.
 
 #include <common>
 #include <packing>
@@ -9,42 +9,113 @@
 #include <shadowmap_pars_fragment>
 #include <lights_lambert_pars_fragment>
 
-uniform sampler2D map;
-uniform vec3 sunColor;
-uniform vec3 sunDirection;
-uniform vec3 skyColor;
-uniform vec3 fogColor;
-uniform float fogDensity;
-uniform float grassFogFar;
-uniform float uWaterLevel;
+%%DEFINES%%
+
+#ifdef GRASS_TEXTURED
+uniform sampler2D uFoliage;
+#endif
+
+uniform vec3 uBounceColor;
+uniform float uHazeDensity;
+%%AERIAL_PERSPECTIVE%%
 
 varying vec3 vGrassColor;
-varying vec3 vWorldNormal;
+varying vec3 vViewNormal;
+varying vec3 vLeaf; // x = root AO, y = translucency, z = cloud shadow
+varying vec2 vFoliageUv;
+varying float vSpriteKind;
 varying vec3 vWorldPos;
-varying vec2 vUv;
-varying float vHeightPct;
-varying float vWindGust;
+#ifdef GRASS_DITHER_FADE
+varying float vFade;
+#endif
 
-%%ATMOSPHERE%%
+void RE_Direct_Grass(
+	const in IncidentLight directLight,
+	const in vec3 geometryPosition,
+	const in vec3 geometryNormal,
+	const in vec3 geometryViewDir,
+	const in vec3 geometryClearcoatNormal,
+	const in LambertMaterial material,
+	inout ReflectedLight reflectedLight
+) {
+	float ndl = dot(geometryNormal, directLight.direction);
+	float diffuse = saturate((ndl + 0.32) / 1.32);
+	float directOcc = mix(1.0, vLeaf.x, 0.5);
+	reflectedLight.directDiffuse += directLight.color * (diffuse * directOcc) * BRDF_Lambert(material.diffuseColor);
+
+	if (vLeaf.y > 0.01) {
+		float toward = saturate(dot(geometryViewDir, -directLight.direction));
+		float rim = smoothstep(0.3, 1.0, vLeaf.x);
+		float lobe = 0.85 * toward * toward * toward + 0.16 * saturate(0.35 - ndl);
+		float through = vLeaf.y * lobe * (0.3 + 0.7 * rim);
+		vec3 transTint = material.diffuseColor * vec3(1.55, 1.75, 0.60);
+		reflectedLight.directDiffuse += directLight.color * transTint * (through * 1.15) * RECIPROCAL_PI;
+	}
+}
+
+void RE_IndirectDiffuse_Grass(
+	const in vec3 irradiance,
+	const in vec3 geometryPosition,
+	const in vec3 geometryNormal,
+	const in vec3 geometryViewDir,
+	const in vec3 geometryClearcoatNormal,
+	const in LambertMaterial material,
+	inout ReflectedLight reflectedLight
+) {
+	reflectedLight.indirectDiffuse += irradiance * (0.18 + 0.82 * vLeaf.x) * BRDF_Lambert(material.diffuseColor);
+}
+
+#undef RE_Direct
+#define RE_Direct RE_Direct_Grass
+#undef RE_IndirectDiffuse
+#define RE_IndirectDiffuse RE_IndirectDiffuse_Grass
+
+float bladeShade(float u) {
+	float across = u - 0.5;
+	float rib = 1.0 - smoothstep(0.0, 0.2, abs(across));
+	return 0.90 + 0.24 * rib + 0.14 * clamp(across * 6.0, -1.0, 1.0);
+}
 
 void main() {
-	float depth = length(vViewPosition);
+	float alpha = 1.0;
 
-	// Distance-based alpha fade
-	float alpha = 1.0 - smoothstep(grassFogFar * 0.58, grassFogFar * 0.96, depth);
-	if (alpha < 0.01) discard;
+	#ifdef GRASS_DITHER_FADE
+	if (vFade < 0.999) {
+		float rank = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+		#ifdef ALPHA_TO_COVERAGE
+			if (vFade < 0.25) {
+				if (rank >= vFade * 4.0) discard;
+				alpha = 0.26;
+			} else {
+				alpha = clamp(vFade + (rank - 0.5) * 0.24, 0.0, 1.0);
+			}
+		#else
+			if (rank >= vFade) discard;
+		#endif
+	}
+	#endif
 
-	vec4 texColor = texture2D(map, vUv);
-
-	// Softly blend normal for double-sided blades while keeping sky-facing smoothness
-	vec3 worldNorm = gl_FrontFacing ? vWorldNormal : normalize(vec3(-vWorldNormal.x, max(vWorldNormal.y, 0.25), -vWorldNormal.z));
-	vec3 normal = normalize(mat3(viewMatrix) * worldNorm);
-
-	// Modulate blade albedo with subtle blade fiber texture
-	vec3 bladeAlbedo = vGrassColor * mix(vec3(0.75), texColor.rgb * 1.15, 0.55);
+	vec3 normal = normalize(vViewNormal);
 
 	LambertMaterial material;
-	material.diffuseColor = bladeAlbedo;
+	#ifdef GRASS_TEXTURED
+	if (vSpriteKind > 0.5) {
+		vec4 tex = texture2D(uFoliage, vFoliageUv);
+		float fw = max(fwidth(tex.a), 0.0001);
+		float cov = (tex.a - 0.42) / fw + 0.5;
+		#ifdef ALPHA_TO_COVERAGE
+			if (cov < 0.06) discard;
+			alpha = min(cov, 1.0);
+		#else
+			if (cov < 0.5) discard;
+		#endif
+		material.diffuseColor = vGrassColor * tex.rgb;
+	} else {
+		material.diffuseColor = vGrassColor * bladeShade(vFoliageUv.x);
+	}
+	#else
+	material.diffuseColor = vGrassColor * bladeShade(vFoliageUv.x);
+	#endif
 	material.specularStrength = 0.0;
 
 	ReflectedLight reflectedLight = ReflectedLight(vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0));
@@ -52,38 +123,17 @@ void main() {
 	#include <lights_fragment_begin>
 	#include <lights_fragment_end>
 
-	// Root ambient occlusion anchors blades softly into the meadow floor
-	float rootAO = mix(0.48, 1.06, smoothstep(0.0, 0.72, vHeightPct));
-	vec3 finalColor = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse * rootAO;
+	reflectedLight.directDiffuse *= vLeaf.z;
 
-	// Golden-hour subsurface translucency when backlit by the low sun
-	vec3 viewDir = normalize(vWorldPos - cameraPosition);
-	vec3 sunDirN = normalize(sunDirection);
-	float backLight = pow(max(dot(viewDir, sunDirN), 0.0), 4.5);
-	// Mask translucency by direct illumination so deeply shadowed blades don't glow unnaturally
-	float directLit = clamp(dot(reflectedLight.directDiffuse, vec3(0.3, 0.59, 0.11)) * 2.2, 0.08, 1.0);
-	vec3 translucency = bladeAlbedo * vec3(1.45, 1.25, 0.65) * sunColor * backLight * smoothstep(0.18, 0.95, vHeightPct) * directLit * 0.85;
-	finalColor += translucency;
+	float rootAo = 0.18 + 0.82 * vLeaf.x;
+	vec3 outColor = reflectedLight.directDiffuse
+		+ reflectedLight.indirectDiffuse + material.diffuseColor * uBounceColor * rootAo;
 
-	// Subtle sunlit shimmer along wind-bent blade tips
-	float windSheen = vWindGust * smoothstep(0.45, 1.0, vHeightPct) * directLit * 0.12;
-	finalColor += sunColor * bladeAlbedo * windSheen;
+	vec3 apInscatter;
+	vec3 apT = aerialPerspective(vWorldPos, cameraPosition, uHazeDensity, apInscatter);
+	outColor = outColor * apT + apInscatter;
 
-	// Shared height-aware aerial perspective matching terrain, water, and sky
-	finalColor = ApplyAerialPerspective(
-		finalColor,
-		vWorldPos,
-		cameraPosition,
-		depth,
-		uWaterLevel,
-		fogDensity,
-		skyColor,
-		fogColor,
-		sunDirN,
-		sunColor
-	);
-
-	gl_FragColor = vec4(finalColor, alpha);
+	gl_FragColor = vec4(outColor, alpha);
 
 	#include <tonemapping_fragment>
 	#include <colorspace_fragment>

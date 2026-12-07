@@ -1,204 +1,248 @@
-// Chunked dual-LOD instanced grass blade vertex shader.
-// Samples the unified Root Heightmap & Normal Atlases directly so every blade
-// sits flush on the terrain surface, driven live by the grass layer's blend uniforms.
-// Features natural meadow root-to-golden-tip variation, macro mottling, and rolling wind gusts.
+// Multi-layer instanced alpine meadow vegetation vertex shader (exact offroadearth approach).
+// Connected to the unified ORE wind field, weather wetness, cloud shadows, and bounce lighting.
 
+#include <common>
 #include <shadowmap_pars_vertex>
+%%WIND_GLSL%%
 
-#define BLADE_SEGS (%%BLADE_SEGS%%)
-#define MAX_CELLS %%MAX_CELLS%%
-#define CELL_SIZE (%%CELL_SIZE%%)
-#define PATCH_RADIUS (%%PATCH_RADIUS%%)
+#define GRASS_KIND %%GRASS_KIND%%
+#define RING_CELLS %%RING_CELLS%%
+#define RING_SALT %%RING_SALT%%
+#define RING_NORMAL_MIX %%RING_NORMAL_MIX%%
+#define MAX_GRASS_TILES %%MAX_GRASS_TILES%%
+%%DEFINES%%
 
-uniform vec2 drawPos; // camera XZ position
-uniform float time;
-uniform sampler2D uHeightmapAtlas;
-uniform sampler2D uNormalAtlas;
+uniform vec2 drawPos;
+uniform sampler2D uField;
+uniform vec2 uFieldOrigin;
+uniform float uFieldExtent;
+uniform float uFieldHeightOrigin;
 uniform sampler2D uDetailNoise;
-uniform float uTerrainSize;
-uniform float uTerrainHeightScale;
-uniform vec3 grassColor;
-uniform float windIntensity;
+uniform vec3 uApSunDir;
+uniform vec2 uTiles[MAX_GRASS_TILES];
+uniform float uSpacing;
+uniform vec4 uRing;
+uniform float uBaseShade;
+uniform float uGirth;
+uniform float uReach;
+uniform vec3 uGrassTint;
+uniform float uWetRoad;
+%%CLOUD_SHADOW%%
 
-// Live-synced grass layer placement thresholds (from terrainLayers 'grass')
-uniform vec2 uGrassHeightRange; // (from, to)
-uniform vec3 uGrassSlopeRange;  // (from, to, noise)
-
-// Active visible cells packed each frame by CPU frustum + biome cull
-uniform vec4 uCellOrigin[MAX_CELLS]; // (cellMinX, cellMinZ, cellSize, symmetryId 0..7)
-uniform vec4 uCellAtlas[MAX_CELLS];  // (atlasUvOriginX, atlasUvOriginY, atlasUvSpan, 0)
-
-attribute float vindex;
-attribute vec4 offset; // x, y = local [0, CELL_SIZE] pos; z = cell slot index; w = yaw
-attribute vec4 shape;  // x = width, y = height, z = lean, w = curve
+attribute vec2 aCell;
+attribute vec4 aPlant; // x = along, y = sway, z = bladeRand, w = spriteKind (-1 blade, 1 panicle, 2 flower)
+attribute vec2 aTone;  // x = dryBias, y = brightness
 
 varying vec3 vGrassColor;
-varying vec3 vWorldNormal;
+varying vec3 vViewNormal;
 varying vec3 vViewPosition;
+varying vec3 vLeaf;    // x = root AO, y = translucency, z = cloud shadow
+varying vec2 vFoliageUv;
+varying float vSpriteKind;
 varying vec3 vWorldPos;
-varying vec2 vUv;
-varying float vHeightPct;
-varying float vWindGust;
+#ifdef GRASS_DITHER_FADE
+varying float vFade;
+#endif
 
-vec2 rotate2D(float x, float y, vec2 r) {
-	return vec2(x * r.x - y * r.y, x * r.y + y * r.x);
-}
-
-// Apply one of 8 dihedral symmetries inside [0, CELL_SIZE] so adjacent world cells never look stamped.
-vec2 permuteCellLocal(vec2 p, float sym) {
-	vec2 q = p;
-	if (sym >= 4.0) {
-		q.x = CELL_SIZE - q.x;
-		sym -= 4.0;
-	}
-	if (sym >= 2.0) {
-		q = vec2(CELL_SIZE - q.x, CELL_SIZE - q.y);
-		sym -= 2.0;
-	}
-	if (sym >= 1.0) {
-		q = vec2(CELL_SIZE - q.y, q.x);
-	}
-	return q;
+vec4 hash42(vec2 p) {
+	vec4 q = fract(vec4(p.xyxy) * vec4(0.1031, 0.1030, 0.0973, 0.1099));
+	q += dot(q, q.wzxy + 33.33);
+	return fract((q.xxyz + q.yzzw) * q.zywx);
 }
 
 void main() {
-	int cellIdx = int(offset.z + 0.5);
-	vec4 cellOrigin = uCellOrigin[cellIdx];
-	vec4 cellAtlas = uCellAtlas[cellIdx];
+	int tileIdx = gl_InstanceID / RING_CELLS;
+	vec2 tileOrigin = uTiles[tileIdx];
+	vec2 lattice = floor(tileOrigin / uSpacing + 0.5) + aCell;
+	vec4 rnd = hash42(lattice + float(GRASS_KIND) * 17.0 + RING_SALT * 13.7);
 
-	vec2 localXZ = permuteCellLocal(offset.xy, cellOrigin.w);
-	vec2 bladePos = cellOrigin.xy + localXZ;
-	vec2 cellLocalUv = localXZ / CELL_SIZE;
-	vec2 atlasUv = cellAtlas.xy + cellLocalUv * cellAtlas.z;
+	vec2 root = tileOrigin + (aCell + 0.5 + (rnd.xy - 0.5) * 0.94) * uSpacing;
+	vec2 fieldUv = (root - uFieldOrigin) / uFieldExtent;
+	float inBounds = step(0.002, fieldUv.x) * step(fieldUv.x, 0.998)
+	               * step(0.002, fieldUv.y) * step(fieldUv.y, 0.998);
+	vec4 field = texture2D(uField, fieldUv);
 
-	// Sample unified Root Heightmap & Normal Atlases (exact parity with terrain mesh)
-	vec4 hdata = texture2D(uHeightmapAtlas, atlasUv);
-	vec4 ndata = texture2D(uNormalAtlas, atlasUv);
-	float normalizedHeight = hdata.r;
-	float altitude = normalizedHeight * uTerrainHeightScale;
-	vec3 surfNormal = normalize(ndata.xyz * 2.0 - 1.0);
-	float slopeAmount = ndata.a;
+	float viewDist = distance(root, drawPos);
+	#if defined(GRASS_FADE_OUTER)
+		float fade = 1.0 - smoothstep(uRing.z, uRing.w, viewDist);
+		float ring = 1.0;
+	#elif defined(GRASS_FADE_INNER)
+		float fade = smoothstep(uRing.x, uRing.y, viewDist);
+		float ring = 1.0 - smoothstep(uRing.z, uRing.w, viewDist);
+	#else
+		float fade = 1.0;
+		float ring = (uRing.y > 0.0 ? smoothstep(uRing.x, uRing.y, viewDist) : 1.0)
+		           * (1.0 - smoothstep(uRing.z, uRing.w, viewDist));
+	#endif
 
-	// Detail noise breakup (same world tiling UV as terrain fragment shader)
-	vec2 detailUV = fract(bladePos / uTerrainSize + vec2(0.5));
-	float breakup = texture2D(uDetailNoise, detailUV).x;
-	vec2 macroUV = fract(bladePos / (uTerrainSize * 0.28) + vec2(0.37));
-	float macroVar = texture2D(uDetailNoise, macroUV).x;
+	float threshold = fract(rnd.w * 13.37 + rnd.z * 7.1);
+	float maskFade = smoothstep(0.28, 0.68, field.g + (rnd.w - 0.5) * 0.34);
 
-	// Circular distance falloff near patch edge for seamless horizon transition
-	float patchDist = length(bladePos - drawPos);
-	float edgeFade = 1.0 - smoothstep(PATCH_RADIUS * 0.68, PATCH_RADIUS * 0.98, patchDist);
+	float nMacro = texture2D(uDetailNoise, root * 0.017).r;
+	float nMed = texture2D(uDetailNoise, root * 0.047 + vec2(0.37, 0.71)).r;
+	float meadowDryness = clamp(nMacro * 0.72 + nMed * 0.28 - 0.15, 0.0, 1.0);
+	float patchHeight = nMed * 0.70 + nMacro * 0.30;
 
-	// Placement mirrors the configured grass terrain layer (live uniforms)
-	float transitionNoise = breakup * 0.015 - 0.0075;
-	float noisyHeight = normalizedHeight + transitionNoise;
-	float grassAmount = smoothstep(uGrassHeightRange.x, uGrassHeightRange.y, noisyHeight);
-	float slopeMask = smoothstep(uGrassSlopeRange.x, uGrassSlopeRange.y, slopeAmount + breakup * uGrassSlopeRange.z);
-	float degenerate = grassAmount * hdata.b * slopeMask * edgeFade;
+	float chance = fract(rnd.x * 31.7 + rnd.y * 17.3) * 0.999 + 0.0005;
+	float density = 1.0;
+	float size = 1.0;
+	float girth = 1.0;
 
-	// Early-collapse rejected blades to degenerate zero-area triangles
-	if (degenerate <= 0.01) {
-		gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
-		vGrassColor = vec3(0.0);
-		vWorldNormal = vec3(0.0, 1.0, 0.0);
-		vViewPosition = vec3(0.0);
-		vWorldPos = vec3(bladePos.x, altitude, bladePos.y);
-		vUv = vec2(0.0);
-		vHeightPct = 0.0;
-		vWindGust = 0.0;
+	#if GRASS_KIND == 0
+		size = (0.70 + 0.46 * rnd.z) * (0.76 + 0.60 * patchHeight);
+		size *= 1.0 + step(0.958, fract(rnd.y * 7.31 + rnd.x)) * 0.50;
+		size = min(size, 1.45);
+		girth = 0.72 + 0.34 * size;
+	#elif GRASS_KIND == 1
+		float patchTall = texture2D(uDetailNoise, root * 0.032 + vec2(0.61, 0.23)).r;
+		density = smoothstep(0.46, 0.72, patchTall) * 0.72 + smoothstep(0.42, 0.74, meadowDryness) * 0.34;
+		size = 0.72 + 0.44 * rnd.z + 0.18 * patchHeight;
+	#else
+		float bloom = texture2D(uDetailNoise, root * 0.036 + vec2(0.19, 0.83)).r * 0.75 + nMed * 0.25;
+		density = smoothstep(0.48, 0.70, bloom) * 0.85;
+		size = 0.72 + 0.50 * rnd.z;
+	#endif
+
+	#if defined(GRASS_FADE_OUTER)
+		float ringGrow = 1.0;
+	#else
+		float ringGrow = smoothstep(threshold * 0.45, threshold * 0.45 + 0.55, ring);
+	#endif
+	float grow = ringGrow * maskFade * step(chance, density) * inBounds;
+
+	if (grow <= 0.002 || fade <= 0.002) {
+		gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 		return;
 	}
 
-	float di = floor(vindex * 0.5);
-	float hpct = di / BLADE_SEGS;
-	float bedge = mod(vindex, 2.0);
+	float spin = fract(rnd.z * 23.17 + rnd.x * 5.9) * 6.2831853;
+	float cs = cos(spin);
+	float sn = sin(spin);
+	mat2 turn = mat2(cs, sn, -sn, cs);
 
-	// Graceful tapered single-sided blade vertex
-	float taper = pow(1.0 - hpct, 0.68);
-	vec3 vpos = vec3(
-		shape.x * (bedge - 0.5) * taper,
-		shape.y * hpct,
-		0.0
+	vec3 local = position;
+	local.xz = turn * local.xz * (girth * uGirth * mix(0.6, 1.0, grow));
+	local.y *= grow;
+	local *= size;
+
+	float along = aPlant.x;
+
+	// Dual-scale travelling meadow waves + arc-length bending + fast tip whip
+	vec2 windUvMacro = (root - uWindTravel * 0.720) * 0.032;
+	vec2 windUvLocal = (root - uWindTravel * 1.022) * 0.118 + vec2(0.37, 0.71);
+	float macroWave = smoothstep(0.22, 0.78, textureLod(uDetailNoise, windUvMacro, 1.0).r);
+	float localWave = smoothstep(0.20, 0.80, textureLod(uDetailNoise, windUvLocal, 0.5).r);
+	float wave = clamp(macroWave * 0.58 + localWave * 0.56 - 0.10, 0.0, 1.0);
+	float gust = uWindGust - 1.0;
+	float load = uGrassWindLoad;
+	float gustDrive = 0.24 + 0.76 * wave + gust * (0.20 + 0.34 * wave);
+	float whipPhase = uWindFlutterPhase * 3.100 + rnd.x * 6.2831853 + aPlant.z * 6.2831853;
+	float whipDown = sin(whipPhase * 1.17 + rnd.y * 6.2831853) * 0.65 + sin(whipPhase * 2.13 + aPlant.z * 11.3) * 0.35;
+	float whipCross = cos(whipPhase + rnd.z * 6.2831853) * 0.70 + sin(whipPhase * 1.83 + rnd.x * 9.7) * 0.30;
+	float whipAmp = 0.260 * load * (0.35 + 0.65 * load) * (0.45 + 0.75 * wave) * clamp(1.0 + gust * 0.5, 0.55, 1.65);
+
+	float bendAngle = clamp(1.180 * load * max(0.0, gustDrive) + whipDown * whipAmp * 0.55, 0.0, 1.34);
+	float flex = clamp(aPlant.y * pow(max(along, 0.0), 1.25), 0.0, 1.15);
+	float theta = bendAngle * flex;
+	float sinT = sin(theta);
+	float cosT = cos(theta);
+	float lever = max(local.y, 0.0);
+	vec2 crossDir = vec2(-uWindDir.y, uWindDir.x);
+	local.xz += uWindDir * (lever * sinT) + crossDir * (lever * whipCross * whipAmp * flex);
+	local.y -= lever * (1.0 - cosT);
+
+	// Tangent-plane slope offset keeps wide tufts rooted flush on hillsides.
+	vec3 surfNormal = vec3(field.b, sqrt(max(0.01, 1.0 - field.b * field.b - field.a * field.a)), field.a);
+	float slopeY = clamp(-(surfNormal.x * local.x + surfNormal.z * local.z) / max(surfNormal.y, 0.25), -0.45, 0.45);
+	if (position.y < 0.002 && aPlant.w < 0.0) local.y -= 0.032;
+
+	// 3-tone alpine meadow palette matched to terrain_grass_desat_512.webp
+	vec3 colLush = vec3(0.048, 0.086, 0.018) * uGrassTint;
+	vec3 colGreen = vec3(0.074, 0.112, 0.024) * uGrassTint;
+	vec3 colDry = vec3(0.255, 0.195, 0.068) * mix(vec3(1.0), uGrassTint, 0.45);
+
+	float dryness = smoothstep(0.20, 0.82, meadowDryness + (aTone.x - 0.5) * 0.72 + (rnd.y - 0.5) * 0.26);
+	vec3 blade = mix(mix(colLush, colGreen, smoothstep(0.25, 0.75, patchHeight)), colDry, dryness);
+	blade *= 0.80 + 0.44 * aTone.y;
+	blade = mix(blade, blade * vec3(1.42, 1.20, 0.76), along * along * (0.28 + 0.48 * dryness));
+	blade *= mix(0.70, 1.12, smoothstep(0.0, 0.8, along));
+
+	float far = smoothstep(0.32, 0.88, viewDist / uReach);
+	vec3 groundMatch = mix(colGreen, colDry, 0.36) * 0.82;
+
+	vec3 tone = blade;
+	float translucency = 0.72;
+	#if GRASS_KIND == 0
+		tone = mix(blade, mix(blade, groundMatch, 0.60), far);
+		translucency *= 1.0 - 0.58 * far;
+	#elif GRASS_KIND == 1
+		tone = aPlant.w < 0.0
+			? mix(blade, colDry, 0.55)
+			: vec3(0.56, 0.48, 0.34) * (0.85 + 0.30 * rnd.y);
+		tone = mix(tone, mix(tone, groundMatch, 0.50), far);
+		translucency = 0.62 * (1.0 - 0.55 * far);
+	#else
+		tone = aPlant.w < 0.0 ? blade * vec3(0.82, 0.96, 0.82) : vec3(aTone.y);
+		translucency = aPlant.w < 0.0 ? 0.60 : 0.34;
+	#endif
+
+	#if GRASS_KIND == 0
+		float shadeT = smoothstep(0.10, 0.80, clamp(viewDist / uReach, 0.0, 1.0));
+		float baseShade = mix(0.42, 0.78, shadeT);
+		float normalMix = mix(0.62, 0.30, shadeT);
+	#else
+		float baseShade = uBaseShade;
+		float normalMix = RING_NORMAL_MIX;
+	#endif
+
+	// Rain-soaked meadow darkening + cool storm sheen on bent wave crests
+	if (uWetRoad > 0.005) {
+		tone *= 1.0 - uWetRoad * 0.22;
+		tone += vec3(0.014, 0.018, 0.020) * (uWetRoad * sinT * along);
+	}
+
+	vGrassColor = tone;
+	float occlusion = mix(baseShade, 1.0, smoothstep(0.0, 0.62, along));
+	vSpriteKind = aPlant.w;
+	#ifdef GRASS_DITHER_FADE
+		vFade = fade;
+	#endif
+
+	vec2 uvOut = uv;
+	#if GRASS_KIND == 2
+		if (aPlant.w > 1.5) {
+			float spNoise = texture2D(uDetailNoise, root * 0.022 + vec2(0.73, 0.41)).r;
+			float species = floor(clamp(spNoise * 1.65 - 0.32 + (rnd.y - 0.5) * 0.22, 0.0, 0.999) * 4.0);
+			uvOut.x += mod(species, 2.0) * 0.5;
+			uvOut.y -= floor(species * 0.5) * 0.25;
+		}
+	#endif
+	vFoliageUv = uvOut;
+
+	vec3 bladeNormal = vec3(
+		turn[0].x * normal.x + turn[1].x * normal.z,
+		normal.y,
+		turn[0].y * normal.x + turn[1].y * normal.z
 	);
+	bladeNormal = normalize(bladeNormal + vec3(uWindDir.x, 0.30, uWindDir.y) * (sinT * 0.72));
+	vec3 worldNormal = normalize(mix(surfNormal, bladeNormal, normalMix));
+	vViewNormal = normalize((viewMatrix * vec4(worldNormal, 0.0)).xyz);
 
-	// Local blade normal (points along +Z before yaw/bend; fragment flips for back faces)
-	float yaw = offset.w + cellOrigin.w * 0.785398;
-	vec2 yawCS = vec2(cos(yaw), sin(yaw));
-	vec3 normal = vec3(0.0, 0.0, 1.0);
-
-	// Natural blade curve + gentle per-blade flutter sway
-	float curve = shape.w * 2.1 + 0.11 * sin(time * 3.4 + yaw * 0.35 + bladePos.x * 0.45 + bladePos.y * 0.38);
-	float rot = shape.z + curve * hpct;
-	vec2 bendCS = vec2(cos(rot), sin(rot));
-	vec2 bent = rotate2D(vpos.z, vpos.y, bendCS);
-	vpos.z = bent.x;
-	vpos.y = bent.y;
-	vec2 bentN = rotate2D(normal.z, normal.y, bendCS);
-	normal.z = bentN.x;
-	normal.y = bentN.y;
-
-	// Yaw around Y axis
-	vpos.xz = rotate2D(vpos.x, vpos.z, yawCS);
-	normal.xz = rotate2D(normal.x, normal.z, yawCS);
-
-	// Rolling golden-meadow wind waves driven by world-space tiling detail noise
-	vec2 windUV = vec2(
-		bladePos.x / 320.0 - time * 0.065,
-		bladePos.y / 320.0 - time * 0.11
+	vec4 worldPosition = vec4(
+		root.x + local.x,
+		field.r + uFieldHeightOrigin - 0.018 + slopeY + local.y,
+		root.y + local.z,
+		1.0
 	);
-	float windRaw = texture2D(uDetailNoise, fract(windUV)).r;
-	float windGust = clamp((windRaw - 0.22) / 0.78, 0.0, 1.0);
-	float windAngle = -(windGust * windGust * windIntensity * 0.72 * hpct);
-	vec2 windCS = vec2(cos(windAngle), sin(windAngle));
-	bent = rotate2D(vpos.z, vpos.y, windCS);
-	vpos.z = bent.x;
-	vpos.y = bent.y;
-	bentN = rotate2D(normal.z, normal.y, windCS);
-	normal.z = bentN.x;
-	normal.y = bentN.y;
-
-	// Scale blade smoothly at biome borders
-	vpos *= smoothstep(0.01, 0.35, degenerate);
-
-	// Natural alpine-meadow color harmony (linear space):
-	// Deep mossy root AO → warm olive-sage mid-blade → sun-kissed golden-wheat tips
-	float bladeHash = fract(sin(dot(floor(bladePos * 4.0), vec2(12.9898, 78.233))) * 43758.5453);
-	vec3 rootCol = grassColor * vec3(0.36, 0.44, 0.32);
-	vec3 midCol = grassColor * mix(vec3(0.84, 0.94, 0.76), vec3(1.12, 1.05, 0.74), macroVar * 0.65 + bladeHash * 0.35);
-	vec3 tipCol = grassColor * mix(vec3(1.22, 1.18, 0.76), vec3(1.56, 1.32, 0.68), smoothstep(0.32, 0.88, macroVar * 0.6 + bladeHash * 0.4));
-
-	vec3 bladeCol = mix(rootCol, midCol, smoothstep(0.0, 0.48, hpct));
-	bladeCol = mix(bladeCol, tipCol, smoothstep(0.46, 1.0, hpct));
-
-	// Warm golden-straw tint on sparse steppe/dune-edge grass fringes
-	float dryFringe = smoothstep(0.68, 0.14, hdata.b);
-	bladeCol = mix(bladeCol, bladeCol * vec3(1.22, 1.06, 0.68), dryFringe * 0.58);
-
-	// Subtle cool mossy shadow grounding beneath pine stands (matches terrain forestFloor)
-	float forestUnderstory = smoothstep(0.05, 0.72, hdata.a * 2.0 - 1.0);
-	bladeCol = mix(bladeCol, bladeCol * vec3(0.74, 0.84, 0.72), forestUnderstory * 0.45);
-
-	vGrassColor = bladeCol;
-	// Blend strongly toward terrain normal at base so meadow reads as cohesive illuminated surface
-	vWorldNormal = normalize(mix(surfNormal, normalize(normal + surfNormal * 0.85), 0.35 + 0.45 * hpct));
-	vUv = vec2(bedge, di * 2.0);
-	vHeightPct = hpct;
-	vWindGust = windGust;
-
-	vpos.x += bladePos.x;
-	vpos.z += bladePos.y;
-	vpos.y += altitude - 0.04;
-
-	vec4 worldPosition = modelMatrix * vec4(vpos, 1.0);
-	vec4 mvPosition = viewMatrix * worldPosition;
 	vWorldPos = worldPosition.xyz;
+	vLeaf = vec3(occlusion, translucency, cloudShadow(worldPosition.xyz, uApSunDir, uDetailNoise));
+	vec4 mvPosition = viewMatrix * worldPosition;
 	vViewPosition = -mvPosition.xyz;
 	gl_Position = projectionMatrix * mvPosition;
 
-	// Compute shadow coordinates for each CSM cascade
 	#if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
 	#pragma unroll_loop_start
-	for ( int i = 0; i < NUM_DIR_LIGHT_SHADOWS; i ++ ) {
+	for (int i = 0; i < NUM_DIR_LIGHT_SHADOWS; i++) {
 		vDirectionalShadowCoord[ i ] = directionalShadowMatrix[ i ] * worldPosition;
 	}
 	#pragma unroll_loop_end
