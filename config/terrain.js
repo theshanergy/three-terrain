@@ -1,41 +1,4 @@
-export const ATMOSPHERE_MOODS = {
-	'Golden Hour': {
-		sunDirection: [0.78, 0.27, 0.56],
-		sunColor: '#ffd394',
-		skyColorZenith: '#1d56a8',
-		skyColorHorizon: '#b9cfe3',
-		waterColor: '#063345',
-	},
-	'Alpine Dawn': {
-		sunDirection: [-0.82, 0.22, 0.53],
-		sunColor: '#ffc290',
-		skyColorZenith: '#21488e',
-		skyColorHorizon: '#d6bfd0',
-		waterColor: '#093044',
-	},
-	'Highland Noon': {
-		sunDirection: [0.42, 0.72, 0.55],
-		sunColor: '#fff5e4',
-		skyColorZenith: '#246ec2',
-		skyColorHorizon: '#b8d7ee',
-		waterColor: '#063a4d',
-	},
-	'Nordic Mist': {
-		sunDirection: [0.62, 0.24, -0.75],
-		sunColor: '#f2d9be',
-		skyColorZenith: '#335378',
-		skyColorHorizon: '#b4c5d4',
-		waterColor: '#0b2936',
-	},
-}
-
 export const TERRAIN_DEFAULTS = {
-	// Environment — Golden-Hour Pacific-Alpine Wilderness (hero default)
-	sunDirection: [0.78, 0.27, 0.56],
-	sunColor: '#ffd394',
-	skyColorZenith: '#1d56a8',
-	skyColorHorizon: '#b9cfe3',
-
 	// World / climate — one seed-deterministic infinite world. Continentalness
 	// lays out oceans → shorelines → broad continents & mountain ranges; moisture
 	// drives expansive regional biomes (vast deserts/dunes vs multi-range forests).

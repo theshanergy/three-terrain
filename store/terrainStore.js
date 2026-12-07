@@ -2,23 +2,14 @@ import { create } from 'zustand'
 import { TERRAIN_DEFAULTS } from '../config/terrain'
 import { LOD_DEFAULTS } from '../config/renderer'
 import { getGrassVegetation } from '../utils/terrain/layerUtils'
-import { normalizeDirection } from '../utils/math'
 
-function extractGrassProps(layers) {
-	const gv = getGrassVegetation(layers)
-	return {
-		grassColor: gv?.color,
-		grassWindIntensity: gv?.windIntensity,
-		grassEnabled: gv !== null,
-	}
-}
-
-const defaults = { ...TERRAIN_DEFAULTS, ...LOD_DEFAULTS }
+const gv = getGrassVegetation(TERRAIN_DEFAULTS.terrainLayers)
 
 const useTerrainStore = create((set) => ({
-	...defaults,
-	sunDirection: normalizeDirection(defaults.sunDirection),
-	...extractGrassProps(defaults.terrainLayers),
+	...TERRAIN_DEFAULTS,
+	...LOD_DEFAULTS,
+	grassColor: gv?.color,
+	grassEnabled: gv !== null,
 
 	setValue: (key, value) => set({ [key]: value }),
 

@@ -221,46 +221,64 @@ function drawPanicle(ctx, rand) {
 	ctx.restore()
 }
 
-/** Dilate opaque RGB outward into transparent pixels to prevent dark mip/filter fringes. */
+/** Dilate opaque RGB outward into transparent pixels via frontier BFS to prevent dark mip fringes. */
 function dilateTransparentRgb(ctx, w, h) {
 	const img = ctx.getImageData(0, 0, w, h)
 	const d = img.data
-	const filled = new Uint8Array(w * h)
-	for (let i = 0; i < w * h; i++) {
+	const total = w * h
+	const filled = new Uint8Array(total)
+	let frontier = []
+
+	for (let i = 0; i < total; i++) {
 		if (d[i * 4 + 3] > 16) filled[i] = 1
 	}
-	const next = new Uint8Array(filled)
-	for (let pass = 0; pass < 3; pass++) {
-		for (let y = 0; y < h; y++) {
-			const row = y * w
-			for (let x = 0; x < w; x++) {
-				const idx = row + x
-				if (filled[idx]) continue
-				let r = 0, g = 0, b = 0, n = 0
-				for (let dy = -1; dy <= 1; dy++) {
-					const ny = y + dy
-					if (ny < 0 || ny >= h) continue
-					const nrow = ny * w
-					for (let dx = -1; dx <= 1; dx++) {
-						const nx = x + dx
-						if (nx < 0 || nx >= w) continue
-						const ni = nrow + nx
-						if (!filled[ni]) continue
-						r += d[ni * 4]
-						g += d[ni * 4 + 1]
-						b += d[ni * 4 + 2]
-						n++
-					}
-				}
-				if (n > 0) {
-					d[idx * 4] = (r / n) | 0
-					d[idx * 4 + 1] = (g / n) | 0
-					d[idx * 4 + 2] = (b / n) | 0
-					next[idx] = 1
-				}
+	for (let y = 0; y < h; y++) {
+		const row = y * w
+		for (let x = 0; x < w; x++) {
+			const idx = row + x
+			if (filled[idx]) continue
+			if (
+				(x > 0 && filled[idx - 1]) ||
+				(x + 1 < w && filled[idx + 1]) ||
+				(y > 0 && filled[idx - w]) ||
+				(y + 1 < h && filled[idx + w])
+			) {
+				frontier.push(idx)
 			}
 		}
-		filled.set(next)
+	}
+
+	const offsets = [-1, 1, -w, w]
+	for (let pass = 0; pass < 3 && frontier.length > 0; pass++) {
+		const nextFrontier = []
+		const newlyFilled = []
+		for (let k = 0; k < frontier.length; k++) {
+			const idx = frontier[k]
+			if (filled[idx]) continue
+			const x = idx % w
+			const y = (idx - x) / w
+			let r = 0, g = 0, b = 0, n = 0
+			for (let o = 0; o < 4; o++) {
+				if (o === 0 && x === 0) continue
+				if (o === 1 && x + 1 === w) continue
+				if (o === 2 && y === 0) continue
+				if (o === 3 && y + 1 === h) continue
+				const ni = idx + offsets[o]
+				if (filled[ni]) {
+					r += d[ni * 4]; g += d[ni * 4 + 1]; b += d[ni * 4 + 2]; n++
+				} else if (pass < 2) {
+					nextFrontier.push(ni)
+				}
+			}
+			if (n > 0) {
+				d[idx * 4] = (r / n) | 0
+				d[idx * 4 + 1] = (g / n) | 0
+				d[idx * 4 + 2] = (b / n) | 0
+				newlyFilled.push(idx)
+			}
+		}
+		for (let k = 0; k < newlyFilled.length; k++) filled[newlyFilled[k]] = 1
+		frontier = nextFrontier
 	}
 	ctx.putImageData(img, 0, 0)
 }

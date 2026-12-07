@@ -108,7 +108,7 @@ void main() {
 
 	// Exact same deterministic climate masks as terrain.frag.glsl
 	vec2 climateP = worldXZ / uTerrainSize + climateSeedOffset();
-	float climateM = climateMoisture(climateP).x;
+	float climateM = climateMoisture(climateP);
 	float climateBeach = climateBeachW(climateP, climateM);
 
 	float underwaterW = 1.0 - smoothstep(uWaterLevel - 2.0, uWaterLevel + 4.5, worldY);

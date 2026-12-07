@@ -166,8 +166,9 @@ const useWaterMaterial = (heightAtlasTexture, { waterVisibleRef, waterMeshRef, c
 		cameraWorldPosition.setFromMatrixPosition(camera.matrixWorld)
 		u.eye.value.copy(cameraWorldPosition)
 
+		const degraded = state.performanceDegraded
 		const distanceToWater = cameraWorldPosition.y - waterLevel
-		if (!waterVisibleRef.current || distanceToWater <= 0.0 || distanceToWater > 1500) {
+		if (!waterVisibleRef.current || distanceToWater <= 0.0 || distanceToWater > (degraded ? 900 : 1500)) {
 			u.uMirrorValid.value = 0.0
 			return
 		}
@@ -175,18 +176,21 @@ const useWaterMaterial = (heightAtlasTexture, { waterVisibleRef, waterMeshRef, c
 		refs.frameCounter++
 		const cameraMoved = !refs.prevCamMatrix.equals(camera.matrixWorld)
 		const sunMoved = !refs.prevSunDir.equals(lighting.lightDirection)
-		const degraded = state.performanceDegraded
 		const interval = degraded
-			? (cameraMoved || sunMoved ? 4 : 8)
-			: (cameraMoved || sunMoved ? 2 : 6)
+			? (cameraMoved || sunMoved ? 4 : 20)
+			: (cameraMoved || sunMoved ? 2 : 12)
 		if (refs.hasRenderedOnce && refs.frameCounter % interval !== 0) {
 			return
 		}
 
 		const pixelRatio = gl.getPixelRatio()
-		const rtScale = degraded ? 0.45 : 0.6
-		const targetWidth = Math.max(64, Math.floor(gl.domElement.clientWidth * pixelRatio * rtScale))
-		const targetHeight = Math.max(64, Math.floor(gl.domElement.clientHeight * pixelRatio * rtScale))
+		const rtScale = degraded ? 0.35 : 0.55
+		const rawW = gl.domElement.clientWidth * pixelRatio * rtScale
+		const rawH = gl.domElement.clientHeight * pixelRatio * rtScale
+		const maxDim = degraded ? 512 : 1024
+		const cap = Math.max(rawW, rawH) > maxDim ? maxDim / Math.max(rawW, rawH) : 1
+		const targetWidth = Math.max(64, Math.floor(rawW * cap))
+		const targetHeight = Math.max(64, Math.floor(rawH * cap))
 		if (refs.rtWidth !== targetWidth || refs.rtHeight !== targetHeight) {
 			refs.renderTarget.setSize(targetWidth, targetHeight)
 			refs.rtWidth = targetWidth

@@ -36,8 +36,8 @@ varying vec3 vWorldPos;
 varying vec3 vRelPos;
 varying vec2 vAtlasUv;
 varying float vNormalizedHeight;
+varying vec3 vClimate;
 
-%%CLIMATE%%
 %%AERIAL_PERSPECTIVE%%
 %%CLOUD_SHADOW%%
 %%WET_SURFACE%%
@@ -76,18 +76,19 @@ vec3 sampleAntiTileAlbedo(
 	out float outAltMix
 ) {
 	outAltMix = 0.0;
-	vec3 col = texture2D(tex, (MACRO_ROT * worldXZ) * coarseScale).rgb;
-	if (farBlend < 0.999) {
-		vec3 nearC = texture2D(tex, worldXZ * uvScale).rgb;
-		if (altWeight > 0.004) {
-			vec3 altC = texture2D(tex, (ALT_ROT * worldXZ) * (uvScale * 0.783)).rgb;
-			outAltMix = heightBlend(dot(nearC, LUMA), dot(altC, LUMA), altWeight, 0.22);
-			nearC = mix(nearC, altC, outAltMix);
-		}
-		float midMix = clamp(farBlend + midBlend * (0.20 + 0.28 * breakup01), 0.0, 1.0);
-		col = mix(nearC, col, midMix);
+	if (farBlend >= 0.999) {
+		return texture2D(tex, (MACRO_ROT * worldXZ) * coarseScale).rgb;
 	}
-	return col;
+	vec3 nearC = texture2D(tex, worldXZ * uvScale).rgb;
+	if (altWeight > 0.004) {
+		vec3 altC = texture2D(tex, (ALT_ROT * worldXZ) * (uvScale * 0.783)).rgb;
+		outAltMix = heightBlend(dot(nearC, LUMA), dot(altC, LUMA), altWeight, 0.22);
+		nearC = mix(nearC, altC, outAltMix);
+	}
+	float midMix = clamp(farBlend + midBlend * (0.20 + 0.28 * breakup01), 0.0, 1.0);
+	if (midMix <= 0.001) return nearC;
+	vec3 coarseC = texture2D(tex, (MACRO_ROT * worldXZ) * coarseScale).rgb;
+	return mix(nearC, coarseC, midMix);
 }
 
 vec3 sampleAntiTileNormal(
@@ -198,14 +199,11 @@ void main() {
 	float detailNormalWeight = 1.0 - smoothstep(220.0, 620.0, cameraDist);
 	float cliffWeight = smoothstep(0.20, 0.52, slopeAmount) * (1.0 - smoothstep(520.0, 1250.0, cameraDist));
 
-	// Deterministic climate masks (exact match with heightmap compute shader)
-	vec2 climateP = vWorldPos.xz / uTerrainSize + climateSeedOffset();
-	float climateC = climateContinent(climateP).x;
-	float climateM = climateMoisture(climateP).x;
-	float climateO = climateOrogeny(climateP).x;
-	float climateDry = climateDryW(climateM);
-	float climateBeach = climateBeachW(climateP, climateM);
-	float climateMountain = climateInlandW(climateC) * climateOrogenyW(climateO);
+	// Vertex-interpolated low-frequency climate fields
+	float climateM = vClimate.x;
+	float climateBeach = vClimate.y;
+	float climateMountain = vClimate.z;
+	float climateDry = smoothstep(0.06, -0.24, climateM);
 
 	float underwaterW = 1.0 - smoothstep(uWaterLevel - 2.0, uWaterLevel + 4.5, surfaceWorldY);
 	float beachBiomeMask = clamp(max(underwaterW * 0.95, smoothstep(0.14, 0.52, climateBeach + breakup * 0.12)), 0.0, 1.0);

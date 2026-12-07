@@ -13,7 +13,6 @@ import {
 	WIND_MODES,
 	WIND_SPEED_PRESETS,
 } from '../config/environment'
-import { normalizeDirection } from '../utils/math'
 
 const TIME_SCENE_OPTIONS = Object.fromEntries(
 	Object.entries(TIME_PRESETS).map(([key, spec]) => [spec.label, key]),
@@ -156,22 +155,7 @@ const CONTROLS_CONFIG = {
 }
 
 const createControl = (config, initialState, setValue) => {
-	if (config.type === 'boolean') {
-		return {
-			value: initialState[config.key],
-			onChange: (v) => setValue(config.key, v),
-		}
-	}
-
-	if (config.type === 'vec3') {
-		const vec = initialState[config.key]
-		return {
-			value: { x: vec.x, y: vec.y, z: vec.z },
-			onChange: (v) => setValue(config.key, normalizeDirection([v.x, v.y, v.z])),
-		}
-	}
-
-	if (config.type === 'color') {
+	if (config.type === 'boolean' || config.type === 'color') {
 		return {
 			value: initialState[config.key],
 			onChange: (v) => setValue(config.key, v),

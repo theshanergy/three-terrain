@@ -20,7 +20,7 @@ uniform sampler2D uTreeNormal;
 uniform sampler2D uMeadowNoise;
 uniform vec3 uBounceColor;
 uniform float uHazeDensity;
-uniform vec2 uImpostorFade;
+uniform vec3 uImpostorFade; // (fadeStart, fadeEnd, singleTapDist)
 
 varying vec2 vUv;
 varying vec3 vWorldPos;
@@ -52,19 +52,23 @@ void main() {
 	vec2 footprint = fwidth(vUv) * TILE_SIZE;
 	float mip = clamp(log2(max(max(footprint.x, footprint.y), 1.0)), 0.0, MAX_MIP);
 
-	vec2 view = floor(vAtlasView.xy);
-	vec2 blend = smoothstep(vec2(0.30, 0.02), vec2(0.70, 0.98), fract(vAtlasView.xy));
-
 	vec4 albedo = vec4(0.0);
 	vec3 capturedN = vec3(0.0);
 
-	for (int y = 0; y < 2; y++) {
-		float elevationWeight = y == 0 ? 1.0 - blend.y : blend.y;
-		if (elevationWeight <= 0.0) continue;
-		for (int x = 0; x < 2; x++) {
-			float weight = elevationWeight * (x == 0 ? 1.0 - blend.x : blend.x);
-			if (weight > 0.0) {
-				sampleCapture(view + vec2(float(x), float(y)), mip, weight, albedo, capturedN);
+	// Beyond singleTapDist, snap to nearest capture (2 taps instead of 4-8) for 2-4x faster distant forests
+	if (horizDist > uImpostorFade.z) {
+		sampleCapture(floor(vAtlasView.xy + 0.5), mip, 1.0, albedo, capturedN);
+	} else {
+		vec2 view = floor(vAtlasView.xy);
+		vec2 blend = smoothstep(vec2(0.30, 0.02), vec2(0.70, 0.98), fract(vAtlasView.xy));
+		for (int y = 0; y < 2; y++) {
+			float elevationWeight = y == 0 ? 1.0 - blend.y : blend.y;
+			if (elevationWeight <= 0.0) continue;
+			for (int x = 0; x < 2; x++) {
+				float weight = elevationWeight * (x == 0 ? 1.0 - blend.x : blend.x);
+				if (weight > 0.0) {
+					sampleCapture(view + vec2(float(x), float(y)), mip, weight, albedo, capturedN);
+				}
 			}
 		}
 	}

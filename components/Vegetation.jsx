@@ -11,8 +11,7 @@ import {
 	SRGBColorSpace,
 	LinearMipmapLinearFilter,
 	DoubleSide,
-	Color,
-	Vector2,
+	Vector3,
 	Vector4,
 	DynamicDrawUsage,
 } from 'three'
@@ -23,7 +22,7 @@ import useCSMMaterial from '../hooks/useCSMMaterial'
 import { useTerrainContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
 import { TREE_WIND } from '../config/environment'
-import { getLighting, useLighting, weatherFrame } from '../store/environmentStore'
+import { getLighting, weatherFrame } from '../store/environmentStore'
 import { generateVegetationForType, generateVegetationImpostorsForType } from '../utils/terrain/vegetationGeneration'
 import { assignLightUniforms } from '../utils/uniforms'
 import { getMeadowNoiseTexture } from '../utils/grass/meadowNoiseTexture'
@@ -50,10 +49,9 @@ const FRAME_BUDGET_MS = 2.5
 // Tiles larger than this sit beyond CSM maxFar (1500m), so their impostors skip shadow casting.
 const SHADOW_MAX_TILE_SIZE = 512
 
-// Distance range for tree impostors: beyond fadeEnd, distant evergreen canopy shading
-// on the terrain shader takes over seamlessly at zero vegetation CPU/GPU cost.
-const IMPOSTOR_FADE_HIGH = [3200, 4600]
-const IMPOSTOR_FADE_DEGRADED = [2000, 3000]
+// Distance range for tree impostors (fadeStart, fadeEnd, singleTapDist)
+const IMPOSTOR_FADE_HIGH = [3200, 4600, 1600]
+const IMPOSTOR_FADE_DEGRADED = [2000, 3000, 750]
 const VEG_TILE_RANGE_HIGH = 4800
 const VEG_TILE_RANGE_DEGRADED = 3150
 
@@ -95,40 +93,44 @@ function resolveVegetationLod(nodeLod, vt) {
 	return lod <= cap ? lod : -1
 }
 
-// Fast inline column-major 4×4 matrix multiplication: out = A * B
+function isIdentityMatrix(b) {
+	return (
+		b[0] === 1 && b[5] === 1 && b[10] === 1 && b[15] === 1 &&
+		b[1] === 0 && b[2] === 0 && b[3] === 0 && b[4] === 0 &&
+		b[6] === 0 && b[7] === 0 && b[8] === 0 && b[9] === 0 &&
+		b[11] === 0 && b[12] === 0 && b[13] === 0 && b[14] === 0
+	)
+}
+
+// Fast affine column-major 4×4 matrix multiplication (row 3 is always [0, 0, 0, 1])
 function composeInstanceMatrices(tileMatrices, b) {
+	if (isIdentityMatrix(b)) return tileMatrices
 	const len = tileMatrices.length
 	const out = new Float32Array(len)
-	const b00 = b[0], b10 = b[1], b20 = b[2], b30 = b[3]
-	const b01 = b[4], b11 = b[5], b21 = b[6], b31 = b[7]
-	const b02 = b[8], b12 = b[9], b22 = b[10], b32 = b[11]
-	const b03 = b[12], b13 = b[13], b23 = b[14], b33 = b[15]
+	const b00 = b[0], b10 = b[1], b20 = b[2]
+	const b01 = b[4], b11 = b[5], b21 = b[6]
+	const b02 = b[8], b12 = b[9], b22 = b[10]
+	const b03 = b[12], b13 = b[13], b23 = b[14]
 
 	for (let i = 0; i < len; i += 16) {
-		const a00 = tileMatrices[i + 0], a10 = tileMatrices[i + 1], a20 = tileMatrices[i + 2], a30 = tileMatrices[i + 3]
-		const a01 = tileMatrices[i + 4], a11 = tileMatrices[i + 5], a21 = tileMatrices[i + 6], a31 = tileMatrices[i + 7]
-		const a02 = tileMatrices[i + 8], a12 = tileMatrices[i + 9], a22 = tileMatrices[i + 10], a32 = tileMatrices[i + 11]
-		const a03 = tileMatrices[i + 12], a13 = tileMatrices[i + 13], a23 = tileMatrices[i + 14], a33 = tileMatrices[i + 15]
+		const a00 = tileMatrices[i], a10 = tileMatrices[i + 1], a20 = tileMatrices[i + 2]
+		const a01 = tileMatrices[i + 4], a11 = tileMatrices[i + 5], a21 = tileMatrices[i + 6]
+		const a02 = tileMatrices[i + 8], a12 = tileMatrices[i + 9], a22 = tileMatrices[i + 10]
+		const a03 = tileMatrices[i + 12], a13 = tileMatrices[i + 13], a23 = tileMatrices[i + 14]
 
-		out[i + 0] = a00 * b00 + a01 * b10 + a02 * b20 + a03 * b30
-		out[i + 1] = a10 * b00 + a11 * b10 + a12 * b20 + a13 * b30
-		out[i + 2] = a20 * b00 + a21 * b10 + a22 * b20 + a23 * b30
-		out[i + 3] = a30 * b00 + a31 * b10 + a32 * b20 + a33 * b30
-
-		out[i + 4] = a00 * b01 + a01 * b11 + a02 * b21 + a03 * b31
-		out[i + 5] = a10 * b01 + a11 * b11 + a12 * b21 + a13 * b31
-		out[i + 6] = a20 * b01 + a21 * b11 + a22 * b21 + a23 * b31
-		out[i + 7] = a30 * b01 + a31 * b11 + a32 * b21 + a33 * b31
-
-		out[i + 8] = a00 * b02 + a01 * b12 + a02 * b22 + a03 * b32
-		out[i + 9] = a10 * b02 + a11 * b12 + a12 * b22 + a13 * b32
-		out[i + 10] = a20 * b02 + a21 * b12 + a22 * b22 + a23 * b32
-		out[i + 11] = a30 * b02 + a31 * b12 + a32 * b22 + a33 * b32
-
-		out[i + 12] = a00 * b03 + a01 * b13 + a02 * b23 + a03 * b33
-		out[i + 13] = a10 * b03 + a11 * b13 + a12 * b23 + a13 * b33
-		out[i + 14] = a20 * b03 + a21 * b13 + a22 * b23 + a23 * b33
-		out[i + 15] = a30 * b03 + a31 * b13 + a32 * b23 + a33 * b33
+		out[i] = a00 * b00 + a01 * b10 + a02 * b20
+		out[i + 1] = a10 * b00 + a11 * b10 + a12 * b20
+		out[i + 2] = a20 * b00 + a21 * b10 + a22 * b20
+		out[i + 4] = a00 * b01 + a01 * b11 + a02 * b21
+		out[i + 5] = a10 * b01 + a11 * b11 + a12 * b21
+		out[i + 6] = a20 * b01 + a21 * b11 + a22 * b21
+		out[i + 8] = a00 * b02 + a01 * b12 + a02 * b22
+		out[i + 9] = a10 * b02 + a11 * b12 + a12 * b22
+		out[i + 10] = a20 * b02 + a21 * b12 + a22 * b22
+		out[i + 12] = a00 * b03 + a01 * b13 + a02 * b23 + a03
+		out[i + 13] = a10 * b03 + a11 * b13 + a12 * b23 + a13
+		out[i + 14] = a20 * b03 + a21 * b13 + a22 * b23 + a23
+		out[i + 15] = 1
 	}
 	return out
 }
@@ -308,8 +310,6 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 		}
 	}, [impostorAlbedo, impostorNormal])
 
-	const lighting = useLighting()
-
 	// Shared multi-angle impostor material + lightweight 1-tap shadow depth material
 	const { impostorMaterial, impostorDepthMaterial } = useMemo(() => {
 		const initLighting = getLighting()
@@ -322,7 +322,7 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 			uTreeFrames: { value: treeFrames },
 			uBounceColor: { value: initLighting.bounceColor.clone() },
 			uHazeDensity: hazeDensityUniform,
-			uImpostorFade: { value: new Vector2(IMPOSTOR_FADE_HIGH[0], IMPOSTOR_FADE_HIGH[1]) },
+			uImpostorFade: { value: new Vector3(...IMPOSTOR_FADE_HIGH) },
 			uWindFrame: windFrameUniform,
 			...AP_UNIFORMS,
 			...windUniforms,
@@ -367,10 +367,6 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 			impostorDepthMaterial.dispose()
 		}
 	}, [impostorMaterial, impostorDepthMaterial])
-
-	useEffect(() => {
-		impostorMaterial.uniforms.uBounceColor.value.copy(lighting.bounceColor).multiplyScalar(weatherFrame.atmosphere.envScale)
-	}, [impostorMaterial, lighting])
 
 	const terrainQueries = useMemo(() => ({
 		sampleHeight: terrain.sampleHeight,
@@ -483,63 +479,36 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 			}
 		}
 
-		for (const tileKey of visibleTileKeys.current) {
-			if (nextVisibleTileKeys.has(tileKey)) continue
-
+		const removeTile = (tileKey) => {
 			const bucketKeys = tileBucketsRef.current.get(tileKey)
 			if (bucketKeys) {
 				for (const key of bucketKeys) {
 					const bucket = bucketCache.current.get(key)
 					if (bucket && bucket.chunks.delete(tileKey)) dirtyBuckets.current.add(key)
 				}
+				tileBucketsRef.current.delete(tileKey)
 			}
-			tileBucketsRef.current.delete(tileKey)
-
 			const impTier = tileImpostorTiersRef.current.get(tileKey)
 			if (impTier) {
-				if (impostorBucketsRef.current[impTier].chunks.delete(tileKey)) {
-					dirtyImpostorTiers.current.add(impTier)
-				}
+				if (impostorBucketsRef.current[impTier].chunks.delete(tileKey)) dirtyImpostorTiers.current.add(impTier)
 				tileImpostorTiersRef.current.delete(tileKey)
 			}
 			tileRootTierRef.current.delete(tileKey)
 		}
 
-		for (const node of inRangeNodes) {
-			if (queuedKeys.current.has(node.key)) {
-				continue
-			}
-			// Wait until this tile's root heightmap has finished baking for the active paramsVersion
-			// so seed/moisture/erosion changes never place stale trees on outdated terrain.
-			const rootEntry = terrainQueries.getEntryForWorld?.(node.centerX, node.centerZ, node.size)
-			if (!rootEntry || rootEntry.paramsVersion !== terrainQueries.paramsVersion) {
-				continue
-			}
+		for (const tileKey of visibleTileKeys.current) {
+			if (!nextVisibleTileKeys.has(tileKey)) removeTile(tileKey)
+		}
 
-			const alreadyBuilt = tileBucketsRef.current.has(node.key) || tileImpostorTiersRef.current.has(node.key)
-			if (alreadyBuilt) {
-				// Re-snap tile trees only if this tile upgraded from Tier 0 (16.4m/texel) to the
-				// 512m Detail Tier (4.1m/texel) after streaming in.
+		for (const node of inRangeNodes) {
+			if (queuedKeys.current.has(node.key)) continue
+			const rootEntry = terrainQueries.getEntryForWorld?.(node.centerX, node.centerZ, node.size)
+			if (!rootEntry || rootEntry.paramsVersion !== terrainQueries.paramsVersion) continue
+
+			if (tileBucketsRef.current.has(node.key) || tileImpostorTiersRef.current.has(node.key)) {
 				const builtTier = tileRootTierRef.current.get(node.key)
-				if (builtTier === rootEntry.tier || builtTier !== 0) {
-					continue
-				}
-				const oldBuckets = tileBucketsRef.current.get(node.key)
-				if (oldBuckets) {
-					for (const key of oldBuckets) {
-						const bucket = bucketCache.current.get(key)
-						if (bucket && bucket.chunks.delete(node.key)) dirtyBuckets.current.add(key)
-					}
-				}
-				tileBucketsRef.current.delete(node.key)
-				const oldImp = tileImpostorTiersRef.current.get(node.key)
-				if (oldImp) {
-					if (impostorBucketsRef.current[oldImp].chunks.delete(node.key)) {
-						dirtyImpostorTiers.current.add(oldImp)
-					}
-					tileImpostorTiersRef.current.delete(node.key)
-				}
-				tileRootTierRef.current.delete(node.key)
+				if (builtTier === rootEntry.tier || builtTier !== 0) continue
+				removeTile(node.key)
 			}
 
 			pendingTiles.current.push(node)
@@ -563,8 +532,13 @@ const VegetationInstances = ({ leafTiles, terrain, minTileSize, vegetationDensit
 		const l = getLighting()
 		const degraded = useTerrainStore.getState().performanceDegraded
 		const fade = degraded ? IMPOSTOR_FADE_DEGRADED : IMPOSTOR_FADE_HIGH
-		impostorMaterial.uniforms.uImpostorFade.value.set(fade[0], fade[1])
+		impostorMaterial.uniforms.uImpostorFade.value.set(fade[0], fade[1], fade[2])
 		impostorMaterial.uniforms.uBounceColor.value.copy(l.bounceColor).multiplyScalar(weatherFrame.atmosphere.envScale)
+
+		// Skip alpha-blended LOD0 foliage fringe pass on degraded GPUs to halve near-tree overdraw
+		for (const bucket of bucketCache.current.values()) {
+			if (bucket.fringeMesh) bucket.fringeMesh.visible = !degraded
+		}
 
 		if (!vegetationModels || !sceneGroupRef.current) return
 		const queue = pendingTiles.current

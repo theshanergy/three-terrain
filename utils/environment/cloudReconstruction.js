@@ -111,7 +111,7 @@ void main() {
 /**
  * Spatial + temporal volumetric cloud reconstruction buffer (exact port of offroadearth cloudReconstruction.ts).
  */
-export function createCloudReconstruction(sky, steps, scale) {
+export function createCloudReconstruction(sky, steps, scale, maxWidth = 960) {
 	const makeTarget = () =>
 		new WebGLRenderTarget(1, 1, {
 			type: HalfFloatType,
@@ -195,8 +195,11 @@ export function createCloudReconstruction(sky, steps, scale) {
 		},
 		render(renderer, view) {
 			renderer.getCurrentViewport(viewport)
-			const w = Math.max(1, Math.ceil(viewport.z * scale))
-			const h = Math.max(1, Math.ceil(viewport.w * scale))
+			const rawW = viewport.z * scale
+			const rawH = viewport.w * scale
+			const capScale = rawW > maxWidth ? maxWidth / rawW : 1
+			const w = Math.max(1, Math.ceil(rawW * capScale))
+			const h = Math.max(1, Math.ceil(rawH * capScale))
 			if (w !== width || h !== height) {
 				width = w
 				height = h

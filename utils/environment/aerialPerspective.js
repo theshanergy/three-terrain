@@ -2,7 +2,6 @@ import { ShaderChunk, ShaderLib, UniformsLib } from 'three'
 import { CLOUDS, FOG, RAIN_CLOUD_BASE_DROP, SKY } from '../../config/environment'
 import { BETA_ME, BETA_MS, BETA_R, HM, HR, MIE_G } from './atmosphere'
 import { windFrameUniform, windUniforms } from './windField'
-import { installGlobalUniforms } from './globalUniforms'
 
 /**
  * Physically-based analytic single-scattering aerial perspective (exact port of
@@ -33,13 +32,11 @@ export function setHorizonRadius(radius) {
 
 export const hazeDensityUniform = { value: FOG.hazeDensity }
 
-export function desaturateStormRgb(r, g, b, desat, tintR, tintG, tintB, dim = 1) {
+export function desaturateStormRgb(out, r, g, b, desat, tintR, tintG, tintB, dim = 1) {
 	const luma = r * 0.2126 + g * 0.7152 + b * 0.0722
-	return [
-		(r + (luma * tintR - r) * desat) * dim,
-		(g + (luma * tintG - g) * desat) * dim,
-		(b + (luma * tintB - b) * desat) * dim,
-	]
+	out[0] = (r + (luma * tintR - r) * desat) * dim
+	out[1] = (g + (luma * tintG - g) * desat) * dim
+	out[2] = (b + (luma * tintB - b) * desat) * dim
 }
 
 export function syncAerialPerspective(lighting, weather, waterLevel, flash = 0, performanceDegraded = false) {
@@ -67,15 +64,15 @@ export function syncAerialPerspective(lighting, weather, waterLevel, flash = 0, 
 
 	const f = FOG.skyFill * 0.5
 	const fill = AP_UNIFORMS.uApSkyE.value
-	let fr = (z.x + h.r) * f
-	let fg = (z.y + h.g) * f
-	let fb = (z.z + h.b) * f
+	fill[0] = (z.x + h.r) * f
+	fill[1] = (z.y + h.g) * f
+	fill[2] = (z.z + h.b) * f
 	if (weather.rain > 0.001) {
-		;[fr, fg, fb] = desaturateStormRgb(fr, fg, fb, weather.rain * 0.78, 0.92, 0.97, 1.04, 1 - weather.rain * 0.36)
+		desaturateStormRgb(fill, fill[0], fill[1], fill[2], weather.rain * 0.78, 0.92, 0.97, 1.04, 1 - weather.rain * 0.36)
 	}
-	fill[0] = fr + flash * 0.16
-	fill[1] = fg + flash * 0.20
-	fill[2] = fb + flash * 0.28
+	fill[0] += flash * 0.16
+	fill[1] += flash * 0.20
+	fill[2] += flash * 0.28
 }
 
 const g = (v) => (Number.isInteger(v) ? v.toFixed(1) : String(v))
@@ -170,7 +167,13 @@ let aerialPerspectiveInstalled = false
 export function installAerialPerspective() {
 	if (aerialPerspectiveInstalled) return
 	aerialPerspectiveInstalled = true
-	installGlobalUniforms(AP_UNIFORMS, UniformsLib.fog, '__apUniforms')
+	for (const shader of Object.values(ShaderLib)) {
+		Object.assign(shader.uniforms, AP_UNIFORMS)
+	}
+	Object.assign(UniformsLib.fog, AP_UNIFORMS)
+	if (import.meta.env.DEV && typeof window !== 'undefined') {
+		window.__apUniforms = AP_UNIFORMS
+	}
 
 	for (const shader of Object.values(ShaderLib)) {
 		if (!shader.fragmentShader.includes('#include <fog_fragment>')) continue

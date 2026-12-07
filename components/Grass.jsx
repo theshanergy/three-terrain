@@ -17,7 +17,7 @@ import { useShallow } from 'zustand/react/shallow'
 
 import { useTerrainContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
-import { getLighting, useLighting, weatherFrame } from '../store/environmentStore'
+import { getLighting, weatherFrame } from '../store/environmentStore'
 import useCSMMaterial from '../hooks/useCSMMaterial'
 import { TERRAIN_DEFAULTS } from '../config/terrain'
 import { NO_REFLECTION_LAYER } from '../config/renderer'
@@ -68,7 +68,7 @@ function computeGrassTint(hex, outVec3) {
 	)
 }
 
-function buildVertexShader(kind, cellsPerTile, salt, normalMix, textured, fadeEdge, ditherFade) {
+function buildVertexShader(kind, grid, cellsPerTile, salt, normalMix, textured, fadeEdge, ditherFade) {
 	const defines = []
 	if (textured) defines.push('#define GRASS_TEXTURED')
 	if (fadeEdge === 'outer') defines.push('#define GRASS_FADE_OUTER')
@@ -79,6 +79,7 @@ function buildVertexShader(kind, cellsPerTile, salt, normalMix, textured, fadeEd
 		.replace('%%WIND_GLSL%%', WIND_GLSL)
 		.replace('%%GRASS_KIND%%', String(KIND_ID[kind]))
 		.replace('%%RING_CELLS%%', String(cellsPerTile))
+		.replace('%%RING_GRID%%', String(grid))
 		.replace('%%RING_SALT%%', salt.toFixed(1))
 		.replace('%%RING_NORMAL_MIX%%', normalMix.toFixed(2))
 		.replace('%%MAX_GRASS_TILES%%', String(MAX_GRASS_TILES))
@@ -106,12 +107,23 @@ function shareInstancedGeometry(source) {
 	return geometry
 }
 
+function hideAllLayers(layers) {
+	for (let i = 0; i < layers.length; i++) {
+		const layer = layers[i]
+		layer.opaque.geometry.instanceCount = 0
+		layer.opaque.mesh.visible = false
+		if (layer.fade) {
+			layer.fade.geometry.instanceCount = 0
+			layer.fade.mesh.visible = false
+		}
+	}
+}
+
 function GrassFieldSystem({ performanceDegraded }) {
 	const { gl } = useThree()
 	const terrain = useTerrainContext()
 	const { computeVersion, paramsVersion } = terrain
 	const groupRef = useRef(null)
-	const lighting = useLighting()
 
 	const {
 		grassColor,
@@ -182,7 +194,7 @@ function GrassFieldSystem({ performanceDegraded }) {
 
 		const allMaterials = []
 
-		const buildPass = (plan, geometry, cellsPerTile, spacing, ditherFade) => {
+		const buildPass = (plan, geometry, grid, cellsPerTile, spacing, ditherFade) => {
 			const tiles = Array.from({ length: MAX_GRASS_TILES }, () => new Vector2())
 			const ownUniforms = {
 				uTiles: { value: tiles },
@@ -196,6 +208,7 @@ function GrassFieldSystem({ performanceDegraded }) {
 				uniforms: UniformsUtils.merge([UniformsLib.lights, shared, ownUniforms]),
 				vertexShader: buildVertexShader(
 					plan.kind,
+					grid,
 					cellsPerTile,
 					plan.salt,
 					plan.normalMix,
@@ -210,7 +223,6 @@ function GrassFieldSystem({ performanceDegraded }) {
 				lights: true,
 				side: DoubleSide,
 			})
-			// Re-bind shared uniform objects by reference so one write updates all passes.
 			Object.assign(material.uniforms, shared, windUniforms, { uTiles: ownUniforms.uTiles })
 			allMaterials.push(material)
 
@@ -226,10 +238,10 @@ function GrassFieldSystem({ performanceDegraded }) {
 		}
 
 		const built = rings.map((plan) => {
-			const { geometry, cellsPerTile, spacing } = buildRingInstancedGeometry(plan)
-			const opaque = buildPass(plan, geometry, cellsPerTile, spacing, false)
+			const { geometry, grid, cellsPerTile, spacing } = buildRingInstancedGeometry(plan)
+			const opaque = buildPass(plan, geometry, grid, cellsPerTile, spacing, false)
 			const fade = plan.fadeEdge
-				? buildPass(plan, shareInstancedGeometry(geometry), cellsPerTile, spacing, true)
+				? buildPass(plan, shareInstancedGeometry(geometry), grid, cellsPerTile, spacing, true)
 				: undefined
 			return { plan, cellsPerTile, opaque, fade }
 		})
@@ -275,10 +287,6 @@ function GrassFieldSystem({ performanceDegraded }) {
 	}, [sharedUniforms, grassColor])
 
 	useEffect(() => {
-		sharedUniforms.uBounceColor.value.copy(lighting.bounceColor).multiplyScalar(weatherFrame.atmosphere.envScale)
-	}, [sharedUniforms, lighting])
-
-	useEffect(() => {
 		field.syncLayerUniforms(terrainLayers)
 		fieldDirtyRef.current = true
 	}, [
@@ -310,77 +318,41 @@ function GrassFieldSystem({ performanceDegraded }) {
 		const waterLevel = store.waterHeight * hScale
 		const groundUnderCam = terrain.sampleHeight(camX, camZ) * hScale
 		if (camY - Math.max(groundUnderCam, waterLevel) > patchRadius * 2.4) {
-			for (const layer of layers) {
-				layer.opaque.geometry.instanceCount = 0
-				layer.opaque.mesh.visible = false
-				if (layer.fade) {
-					layer.fade.geometry.instanceCount = 0
-					layer.fade.mesh.visible = false
-				}
-			}
+			hideAllLayers(layers)
 			return
 		}
 
 		const fieldReady = Number.isFinite(field.center.x)
 		const dx = camX - field.center.x
 		const dz = camZ - field.center.y
-		const needsBake =
-			fieldDirtyRef.current ||
-			!fieldReady ||
-			dx * dx + dz * dz > GRASS_FIELD_REBUILD_DIST * GRASS_FIELD_REBUILD_DIST
-
-		if (needsBake) {
-			const ok = field.bake(gl, camX, camZ, terrain, store)
-			if (ok) {
+		if (fieldDirtyRef.current || !fieldReady || dx * dx + dz * dz > GRASS_FIELD_REBUILD_DIST * GRASS_FIELD_REBUILD_DIST) {
+			if (field.bake(gl, camX, camZ, terrain, store)) {
 				fieldDirtyRef.current = false
 				sharedUniforms.uFieldExtent.value = field.extent
 				sharedUniforms.uFieldHeightOrigin.value = field.heightOrigin
 			}
 		}
 
-		const ready = Number.isFinite(field.center.x)
-		if (ready) {
-			cam.updateMatrixWorld()
-			_projScreen.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)
-			_frustum.setFromProjectionMatrix(_projScreen)
+		if (!Number.isFinite(field.center.x) || !field.hasGrass) {
+			hideAllLayers(layers)
+			return
+		}
 
-			for (const layer of layers) {
-				if (layer.fade) {
-					selectSplitRingTiles(
-						camX,
-						camZ,
-						layer.plan,
-						_frustum,
-						field,
-						layer.opaque.tiles,
-						layer.fade.tiles,
-						_splitCounts,
-					)
-					layer.opaque.geometry.instanceCount = _splitCounts.opaque * layer.cellsPerTile
-					layer.opaque.mesh.visible = _splitCounts.opaque > 0
-					layer.fade.geometry.instanceCount = _splitCounts.fade * layer.cellsPerTile
-					layer.fade.mesh.visible = _splitCounts.fade > 0
-				} else {
-					const count = selectRingTiles(
-						camX,
-						camZ,
-						layer.plan,
-						_frustum,
-						field,
-						layer.opaque.tiles,
-					)
-					layer.opaque.geometry.instanceCount = count * layer.cellsPerTile
-					layer.opaque.mesh.visible = count > 0
-				}
-			}
-		} else {
-			for (const layer of layers) {
-				layer.opaque.geometry.instanceCount = 0
-				layer.opaque.mesh.visible = false
-				if (layer.fade) {
-					layer.fade.geometry.instanceCount = 0
-					layer.fade.mesh.visible = false
-				}
+		cam.updateMatrixWorld()
+		_projScreen.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)
+		_frustum.setFromProjectionMatrix(_projScreen)
+
+		for (const layer of layers) {
+			if (layer.fade) {
+				selectSplitRingTiles(camX, camZ, layer.plan, _frustum, field, layer.opaque.tiles, layer.fade.tiles, _splitCounts)
+				layer.opaque.geometry.instanceCount = _splitCounts.opaque * layer.cellsPerTile
+				layer.opaque.mesh.visible = _splitCounts.opaque > 0
+				layer.fade.geometry.instanceCount = _splitCounts.fade * layer.cellsPerTile
+				layer.fade.mesh.visible = _splitCounts.fade > 0
+			} else {
+				const count = selectRingTiles(camX, camZ, layer.plan, _frustum, field, layer.opaque.tiles)
+				layer.opaque.geometry.instanceCount = count * layer.cellsPerTile
+				layer.opaque.mesh.visible = count > 0
 			}
 		}
 	})

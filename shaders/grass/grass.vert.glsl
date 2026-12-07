@@ -7,6 +7,7 @@
 
 #define GRASS_KIND %%GRASS_KIND%%
 #define RING_CELLS %%RING_CELLS%%
+#define RING_GRID %%RING_GRID%%
 #define RING_SALT %%RING_SALT%%
 #define RING_NORMAL_MIX %%RING_NORMAL_MIX%%
 #define MAX_GRASS_TILES %%MAX_GRASS_TILES%%
@@ -29,7 +30,6 @@ uniform vec3 uGrassTint;
 uniform float uWetRoad;
 %%CLOUD_SHADOW%%
 
-attribute vec2 aCell;
 attribute vec4 aPlant; // x = along, y = sway, z = bladeRand, w = spriteKind (-1 blade, 1 panicle, 2 flower)
 attribute vec2 aTone;  // x = dryBias, y = brightness
 
@@ -52,11 +52,14 @@ vec4 hash42(vec2 p) {
 
 void main() {
 	int tileIdx = gl_InstanceID / RING_CELLS;
+	int localIdx = gl_InstanceID - tileIdx * RING_CELLS;
+	int cellY = localIdx / RING_GRID;
+	vec2 cell = vec2(float(localIdx - cellY * RING_GRID), float(cellY));
 	vec2 tileOrigin = uTiles[tileIdx];
-	vec2 lattice = floor(tileOrigin / uSpacing + 0.5) + aCell;
+	vec2 lattice = floor(tileOrigin / uSpacing + 0.5) + cell;
 	vec4 rnd = hash42(lattice + float(GRASS_KIND) * 17.0 + RING_SALT * 13.7);
 
-	vec2 root = tileOrigin + (aCell + 0.5 + (rnd.xy - 0.5) * 0.94) * uSpacing;
+	vec2 root = tileOrigin + (cell + 0.5 + (rnd.xy - 0.5) * 0.94) * uSpacing;
 	vec2 fieldUv = (root - uFieldOrigin) / uFieldExtent;
 	float inBounds = step(0.002, fieldUv.x) * step(fieldUv.x, 0.998)
 	               * step(0.002, fieldUv.y) * step(fieldUv.y, 0.998);

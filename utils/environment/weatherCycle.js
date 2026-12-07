@@ -2,7 +2,8 @@ import { createSeededRandom } from '../seededRandom'
 import { WEATHER_PRESETS, WIND_SPEED_PRESETS } from '../../config/environment'
 
 /**
- * Dynamic weather cycle & lightning schedule (exact port of offroadearth src/state/weatherCycle.ts).
+ * Dynamic weather cycle & lightning schedule.
+ * Cycle table is lazily baked into a compact Float32Array only when dynamic weather is used.
  */
 
 const FRONT = [
@@ -36,13 +37,7 @@ export function dynamicWeather(seconds) {
 	return FRONT[0]
 }
 
-const AUTO_WIND = {
-	clear: 1.6,
-	fair: 1.2,
-	cloudy: 3.2,
-	overcast: 2.6,
-	storm: 12.5,
-}
+const AUTO_WIND = { clear: 1.6, fair: 1.2, cloudy: 3.2, overcast: 2.6, storm: 12.5 }
 
 export function weatherWindSpeed(weather, wind, seconds, phase) {
 	const fixed = WIND_SPEED_PRESETS[wind]?.speed ?? null
@@ -54,26 +49,20 @@ export function weatherWindSpeed(weather, wind, seconds, phase) {
 	)
 }
 
-export function approachWeather(current, target, delta, seconds) {
+function approachWeather(current, target, delta, seconds) {
 	const value = target + (current - target) * Math.exp(-delta / seconds)
 	return Math.abs(value - target) < 0.001 ? target : value
 }
 
 const WEATHER_STEP = 0.5
 const stepsPerCycle = Math.round(WEATHER_CYCLE_SECONDS / WEATHER_STEP)
-const atmosphereKeys = [
-	'coverage',
-	'sunScale',
-	'hemisphereScale',
-	'envScale',
-	'fogScale',
-	'cloudAmbientScale',
-	'rain',
-]
+const ATMOSPHERE_KEYS = ['coverage', 'sunScale', 'hemisphereScale', 'envScale', 'fogScale', 'cloudAmbientScale', 'rain']
+const CYCLE_STRIDE = ATMOSPHERE_KEYS.length + 2 // 7 atmosphere + windSpeed + wetness
 
 export function stepWeatherState(state, target, targetWindSpeed, dt) {
 	const { atmosphere } = state
-	for (const key of atmosphereKeys) {
+	for (let k = 0; k < ATMOSPHERE_KEYS.length; k++) {
+		const key = ATMOSPHERE_KEYS[k]
 		atmosphere[key] = approachWeather(atmosphere[key], target[key], dt, key === 'rain' ? 2.5 : 4)
 	}
 	atmosphere.label = target.label
@@ -81,57 +70,52 @@ export function stepWeatherState(state, target, targetWindSpeed, dt) {
 	state.wetness = approachWeather(state.wetness, Math.min(1, atmosphere.rain * 1.6), dt, atmosphere.rain > 0.05 ? 9 : 48)
 }
 
-function bakeWeatherCycle() {
-	const state = {
-		atmosphere: { ...WEATHER_PRESETS.fair },
-		windSpeed: FRONT[0].windSpeed,
-		wetness: 0,
-	}
-	const frames = []
+let cachedCycle = null
+
+function getWeatherCycle() {
+	if (cachedCycle) return cachedCycle
+	const state = { atmosphere: { ...WEATHER_PRESETS.fair }, windSpeed: FRONT[0].windSpeed, wetness: 0 }
+	const table = new Float32Array((stepsPerCycle + 1) * CYCLE_STRIDE)
 	for (let i = -stepsPerCycle * 2; i <= stepsPerCycle; i++) {
 		if (i >= 0) {
-			frames.push({
-				atmosphere: { ...state.atmosphere },
-				windSpeed: state.windSpeed,
-				wetness: state.wetness,
-			})
+			const base = i * CYCLE_STRIDE
+			for (let k = 0; k < ATMOSPHERE_KEYS.length; k++) table[base + k] = state.atmosphere[ATMOSPHERE_KEYS[k]]
+			table[base + 7] = state.windSpeed
+			table[base + 8] = state.wetness
 		}
 		const seconds = i * WEATHER_STEP
 		const phase = dynamicWeather(seconds)
 		stepWeatherState(state, WEATHER_PRESETS[phase.condition], weatherWindSpeed('dynamic', 'auto', seconds, phase), WEATHER_STEP)
 	}
-	return frames
-}
-
-const weatherCycle = bakeWeatherCycle()
-
-function weatherFrameIndex(seconds) {
-	return wrap(seconds, WEATHER_CYCLE_SECONDS) / WEATHER_STEP
-}
-
-function interpolateWindSpeed(a, b, t) {
-	return a.windSpeed + (b.windSpeed - a.windSpeed) * t
+	cachedCycle = table
+	return table
 }
 
 export function dynamicWindSpeedAt(seconds) {
-	const index = weatherFrameIndex(seconds)
+	const table = getWeatherCycle()
+	const index = wrap(seconds, WEATHER_CYCLE_SECONDS) / WEATHER_STEP
 	const i = Math.floor(index)
-	return interpolateWindSpeed(weatherCycle[i], weatherCycle[i + 1], index - i)
+	const f = index - i
+	const a = table[i * CYCLE_STRIDE + 7]
+	const b = table[(i + 1) * CYCLE_STRIDE + 7]
+	return a + (b - a) * f
 }
 
 export function sampleDynamicWeather(seconds, wind, out) {
+	const table = getWeatherCycle()
 	const condition = dynamicWeather(seconds).condition
-	const index = weatherFrameIndex(seconds)
+	const index = wrap(seconds, WEATHER_CYCLE_SECONDS) / WEATHER_STEP
 	const i = Math.floor(index)
-	const fraction = index - i
-	const a = weatherCycle[i]
-	const b = weatherCycle[i + 1]
-	for (const key of atmosphereKeys) {
-		out.atmosphere[key] = a.atmosphere[key] + (b.atmosphere[key] - a.atmosphere[key]) * fraction
+	const f = index - i
+	const offA = i * CYCLE_STRIDE
+	const offB = (i + 1) * CYCLE_STRIDE
+	for (let k = 0; k < ATMOSPHERE_KEYS.length; k++) {
+		const a = table[offA + k]
+		out.atmosphere[ATMOSPHERE_KEYS[k]] = a + (table[offB + k] - a) * f
 	}
 	out.atmosphere.label = WEATHER_PRESETS[condition].label
-	out.windSpeed = WIND_SPEED_PRESETS[wind]?.speed ?? interpolateWindSpeed(a, b, fraction)
-	out.wetness = a.wetness + (b.wetness - a.wetness) * fraction
+	out.windSpeed = WIND_SPEED_PRESETS[wind]?.speed ?? (table[offA + 7] + (table[offB + 7] - table[offA + 7]) * f)
+	out.wetness = table[offA + 8] + (table[offB + 8] - table[offA + 8]) * f
 	return condition
 }
 

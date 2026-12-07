@@ -1,5 +1,5 @@
 // Detail noise texture for terrain material breakup
-// Multi-octave gradient noise providing fine-scale surface variation
+// Multi-octave tiled gradient noise providing fine-scale surface variation
 
 uniform vec3 iResolution;
 
@@ -13,14 +13,13 @@ void main() {
         discard;
     }
     vec2 uv = fragCoord / BUFFER_SIZE;
-    vec3 color = vec3(0.0);
+    float val = 0.0;
     float a = 0.5;
     float f = 2.0;
     for (int i = 0; i < 8; i++) {
-        // f is always a power of 2 (2,4,8,...,256) — integer — so noised_tiled tiles exactly at period f
-        color += noised_tiled(uv * f, f) * a;
+        val += noise_tiled(uv * f, f) * a;
         a *= 0.95;
         f *= 2.0;
     }
-    gl_FragColor = vec4(color, 1.0);
+    gl_FragColor = vec4(val, 0.0, 0.0, 1.0);
 }

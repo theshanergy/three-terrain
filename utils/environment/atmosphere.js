@@ -1,10 +1,10 @@
 import { Color, Vector3 } from 'three'
 import { CLOUDS, EXPOSURE, SKY } from '../../config/environment'
+import { smoothstep } from '../math'
 
 /**
  * Physically-based single-scattering atmosphere shared by the sky dome shader
- * and the CPU (exact port of offroadearth src/scene/atmosphere/atmosphere.ts).
- * Bruneton-style Rayleigh + Mie + ozone with analytical segment transmittance.
+ * and the CPU (Bruneton-style Rayleigh + Mie + ozone with analytical segment transmittance).
  */
 
 const RG = 6360e3
@@ -29,6 +29,9 @@ const float ATM_BETA_MS = 3.996e-6;
 const float ATM_BETA_ME = 4.44e-6;
 const vec3 ATM_BETA_O = vec3(0.65e-6, 1.881e-6, 0.085e-6);
 uniform float uAtmCamAlt;
+#ifndef ATM_SUN_STEPS
+#define ATM_SUN_STEPS 16
+#endif
 
 vec3 atmSegmentTransmittance(vec3 opticalDepth) {
 	return (vec3(1.0) - exp(-opticalDepth)) / max(opticalDepth, vec3(1e-8));
@@ -56,9 +59,9 @@ vec3 atmExtinction(vec3 densities) {
 
 vec3 atmSunTau(vec3 p, vec3 sunDir) {
 	float t = atmRaySphere(p, sunDir, ATM_RT);
-	float ds = t / 16.0;
+	float ds = t / float(ATM_SUN_STEPS);
 	vec3 d = vec3(0.0);
-	for (int i = 0; i < 16; i++) {
+	for (int i = 0; i < ATM_SUN_STEPS; i++) {
 		vec3 q = p + sunDir * ((float(i) + 0.5) * ds);
 		d += atmDensities(length(q) - ATM_RG) * ds;
 	}
@@ -66,101 +69,98 @@ vec3 atmSunTau(vec3 p, vec3 sunDir) {
 }
 `
 
-function raySphere(o, d, r) {
-	const b = o.dot(d)
-	const disc = b * b - (o.lengthSq() - r * r)
-	if (disc < 0) return -1
-	return -b + Math.sqrt(disc)
+// Zero-allocation scalar atmospheric raymarch helpers
+const _tauOut = new Float64Array(3)
+
+function raySphereScalar(ox, oy, oz, dx, dy, dz, r) {
+	const b = ox * dx + oy * dy + oz * dz
+	const disc = b * b - (ox * ox + oy * oy + oz * oz - r * r)
+	return disc < 0 ? -1 : -b + Math.sqrt(disc)
 }
 
-function densities(h) {
-	h = Math.max(h, 0)
-	return [
-		Math.exp(-h / HR),
-		Math.exp(-h / HM),
-		Math.max(0, 1 - Math.abs(h - 25000) / 15000),
-	]
-}
-
-function extinction(d) {
-	return [
-		BETA_R[0] * d[0] + BETA_ME * d[1] + BETA_O[0] * d[2],
-		BETA_R[1] * d[0] + BETA_ME * d[1] + BETA_O[1] * d[2],
-		BETA_R[2] * d[0] + BETA_ME * d[1] + BETA_O[2] * d[2],
-	]
-}
-
-const origin = (altitude) => new Vector3(0, RG + Math.max(altitude, 1), 0)
-
-function sunTau(p, sunDir) {
-	const t = raySphere(p, sunDir, RT)
-	const steps = 16
-	const ds = t / steps
-	const acc = [0, 0, 0]
-	const q = new Vector3()
-	for (let i = 0; i < steps; i++) {
-		q.copy(sunDir).multiplyScalar((i + 0.5) * ds).add(p)
-		const d = densities(q.length() - RG)
-		acc[0] += d[0] * ds
-		acc[1] += d[1] * ds
-		acc[2] += d[2] * ds
+function sunTauInto(px, py, pz, sx, sy, sz, out) {
+	const t = raySphereScalar(px, py, pz, sx, sy, sz, RT)
+	const ds = t / 16
+	let a0 = 0
+	let a1 = 0
+	let a2 = 0
+	for (let i = 0; i < 16; i++) {
+		const u = (i + 0.5) * ds
+		const qx = px + sx * u
+		const qy = py + sy * u
+		const qz = pz + sz * u
+		const h = Math.max(Math.sqrt(qx * qx + qy * qy + qz * qz) - RG, 0)
+		a0 += Math.exp(-h / HR) * ds
+		a1 += Math.exp(-h / HM) * ds
+		const oz = 1 - Math.abs(h - 25000) / 15000
+		if (oz > 0) a2 += oz * ds
 	}
-	return extinction(acc)
+	out[0] = BETA_R[0] * a0 + BETA_ME * a1 + BETA_O[0] * a2
+	out[1] = BETA_R[1] * a0 + BETA_ME * a1 + BETA_O[1] * a2
+	out[2] = BETA_R[2] * a0 + BETA_ME * a1 + BETA_O[2] * a2
 }
 
 export function sunTransmittance(sunDir, altitude) {
-	const tau = sunTau(origin(altitude), sunDir)
-	return new Vector3(Math.exp(-tau[0]), Math.exp(-tau[1]), Math.exp(-tau[2]))
+	sunTauInto(0, RG + Math.max(altitude, 1), 0, sunDir.x, sunDir.y, sunDir.z, _tauOut)
+	return new Vector3(Math.exp(-_tauOut[0]), Math.exp(-_tauOut[1]), Math.exp(-_tauOut[2]))
 }
 
-const phaseRayleigh = (mu) => 0.0596831 * (1 + mu * mu)
-const phaseMie = (mu, g) =>
-	(0.0795775 * (1 - g * g)) / Math.pow(1 + g * g - 2 * g * mu, 1.5)
-
-export function skyRadiance(dir, sunDir, altitude = CAMERA_ALTITUDE) {
-	const o = origin(altitude)
-	let tEnd = raySphere(o, dir, RT)
-	if (dir.y < 0) {
-		const b = o.dot(dir)
-		const discG = b * b - (o.lengthSq() - RG * RG)
+function skyRadianceInto(dx, dy, dz, sx, sy, sz, altitude, out) {
+	const oy = RG + Math.max(altitude, 1)
+	let tEnd = raySphereScalar(0, oy, 0, dx, dy, dz, RT)
+	if (dy < 0) {
+		const b = oy * dy
+		const discG = b * b - (oy * oy - RG * RG)
 		if (discG > 0) {
 			const tG = -b - Math.sqrt(discG)
 			if (tG > 0) tEnd = tG
 		}
 	}
-	const steps = 32
-	const ds = tEnd / steps
-	const p = new Vector3()
-	const tauView = [0, 0, 0]
-	const sumR = [0, 0, 0]
-	const sumM = [0, 0, 0]
-	for (let i = 0; i < steps; i++) {
-		p.copy(dir).multiplyScalar((i + 0.5) * ds).add(o)
-		const d = densities(p.length() - RG)
-		const ext = extinction(d)
-		const tauS = sunTau(p, sunDir)
-		for (let c = 0; c < 3; c++) {
-			const segmentTau = ext[c] * ds
-			const segmentT = -Math.expm1(-segmentTau) / Math.max(segmentTau, 1e-8)
-			const T = Math.exp(-tauView[c] - tauS[c]) * segmentT
-			sumR[c] += T * d[0] * ds
-			sumM[c] += T * d[1] * ds
-			tauView[c] += segmentTau
-		}
+	const ds = tEnd / 32
+	let tv0 = 0, tv1 = 0, tv2 = 0
+	let sr0 = 0, sr1 = 0, sr2 = 0
+	let sm0 = 0, sm1 = 0, sm2 = 0
+	for (let i = 0; i < 32; i++) {
+		const u = (i + 0.5) * ds
+		const px = dx * u
+		const py = oy + dy * u
+		const pz = dz * u
+		const h = Math.max(Math.sqrt(px * px + py * py + pz * pz) - RG, 0)
+		const d0 = Math.exp(-h / HR)
+		const d1 = Math.exp(-h / HM)
+		const d2 = Math.max(0, 1 - Math.abs(h - 25000) / 15000)
+		sunTauInto(px, py, pz, sx, sy, sz, _tauOut)
+
+		const st0 = (BETA_R[0] * d0 + BETA_ME * d1 + BETA_O[0] * d2) * ds
+		const st1 = (BETA_R[1] * d0 + BETA_ME * d1 + BETA_O[1] * d2) * ds
+		const st2 = (BETA_R[2] * d0 + BETA_ME * d1 + BETA_O[2] * d2) * ds
+
+		const T0 = Math.exp(-tv0 - _tauOut[0]) * (-Math.expm1(-st0) / Math.max(st0, 1e-8))
+		const T1 = Math.exp(-tv1 - _tauOut[1]) * (-Math.expm1(-st1) / Math.max(st1, 1e-8))
+		const T2 = Math.exp(-tv2 - _tauOut[2]) * (-Math.expm1(-st2) / Math.max(st2, 1e-8))
+
+		sr0 += T0 * d0 * ds; sm0 += T0 * d1 * ds; tv0 += st0
+		sr1 += T1 * d0 * ds; sm1 += T1 * d1 * ds; tv1 += st1
+		sr2 += T2 * d0 * ds; sm2 += T2 * d1 * ds; tv2 += st2
 	}
-	const mu = dir.dot(sunDir)
-	const phR = phaseRayleigh(mu) + SKY.multiScatter
-	const phM = phaseMie(mu, MIE_G)
-	return new Vector3(
-		(sumR[0] * BETA_R[0] * phR * SKY.rayleighTint[0] + sumM[0] * BETA_MS * phM) * SKY.sunRadiance,
-		(sumR[1] * BETA_R[1] * phR * SKY.rayleighTint[1] + sumM[1] * BETA_MS * phM) * SKY.sunRadiance,
-		(sumR[2] * BETA_R[2] * phR * SKY.rayleighTint[2] + sumM[2] * BETA_MS * phM) * SKY.sunRadiance,
+	const mu = dx * sx + dy * sy + dz * sz
+	const phR = 0.0596831 * (1 + mu * mu) + SKY.multiScatter
+	const phM = (0.0795775 * (1 - MIE_G * MIE_G)) / Math.pow(1 + MIE_G * MIE_G - 2 * MIE_G * mu, 1.5)
+	return out.set(
+		(sr0 * BETA_R[0] * phR * SKY.rayleighTint[0] + sm0 * BETA_MS * phM) * SKY.sunRadiance,
+		(sr1 * BETA_R[1] * phR * SKY.rayleighTint[1] + sm1 * BETA_MS * phM) * SKY.sunRadiance,
+		(sr2 * BETA_R[2] * phR * SKY.rayleighTint[2] + sm2 * BETA_MS * phM) * SKY.sunRadiance,
 	)
 }
 
+export function skyRadiance(dir, sunDir, altitude = CAMERA_ALTITUDE) {
+	return skyRadianceInto(dir.x, dir.y, dir.z, sunDir.x, sunDir.y, sunDir.z, altitude, new Vector3())
+}
+
+const _tmpRad = new Vector3()
+
 function skyIrradiance(sunDir, altitude = CAMERA_ALTITUDE) {
 	const result = new Vector3()
-	const direction = new Vector3()
 	const rings = 8
 	const sectors = 8
 	for (let ring = 0; ring < rings; ring++) {
@@ -168,74 +168,66 @@ function skyIrradiance(sunDir, altitude = CAMERA_ALTITUDE) {
 		const radius = Math.sqrt(1 - y * y)
 		for (let sector = 0; sector < sectors; sector++) {
 			const azimuth = ((sector + 0.5 * (ring % 2)) * 2 * Math.PI) / sectors
-			direction.set(radius * Math.cos(azimuth), y, radius * Math.sin(azimuth))
-			result.add(skyRadiance(direction, sunDir, altitude))
+			skyRadianceInto(radius * Math.cos(azimuth), y, radius * Math.sin(azimuth), sunDir.x, sunDir.y, sunDir.z, altitude, _tmpRad)
+			result.add(_tmpRad)
 		}
 	}
 	return result.multiplyScalar(Math.PI / (rings * sectors))
 }
 
+function horizonAverage(sunDir, altitude) {
+	const acc = new Vector3()
+	const invLen = 1 / Math.hypot(1, 0.035)
+	const hy = 0.035 * invLen
+	for (let i = 0; i < 8; i++) {
+		const a = (i / 8) * Math.PI * 2
+		skyRadianceInto(Math.cos(a) * invLen, hy, Math.sin(a) * invLen, sunDir.x, sunDir.y, sunDir.z, altitude, _tmpRad)
+		acc.add(_tmpRad)
+	}
+	return acc.divideScalar(8)
+}
+
 function toneMap(c, exposure) {
 	const e = exposure / 0.6
-	const r0 = c.r * e
-	const g0 = c.g * e
-	const b0 = c.b * e
-
-	let r = 0.59719 * r0 + 0.35458 * g0 + 0.04823 * b0
-	let g = 0.076 * r0 + 0.90834 * g0 + 0.01566 * b0
-	let b = 0.0284 * r0 + 0.13383 * g0 + 0.83777 * b0
-
-	const fit = (v) =>
-		(v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.432951) + 0.238081)
-	r = fit(r)
-	g = fit(g)
-	b = fit(b)
-
-	const or = 1.60475 * r - 0.53108 * g - 0.07367 * b
-	const og = -0.10208 * r + 1.10813 * g - 0.00605 * b
-	const ob = -0.00327 * r - 0.07276 * g + 1.07602 * b
-
+	const r0 = c.r * e, g0 = c.g * e, b0 = c.b * e
+	const fit = (v) => (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.432951) + 0.238081)
+	const r = fit(0.59719 * r0 + 0.35458 * g0 + 0.04823 * b0)
+	const g = fit(0.076 * r0 + 0.90834 * g0 + 0.01566 * b0)
+	const b = fit(0.0284 * r0 + 0.13383 * g0 + 0.83777 * b0)
 	const sat = (v) => Math.min(1, Math.max(0, v))
-	return new Color(sat(or), sat(og), sat(ob))
+	return new Color(
+		sat(1.60475 * r - 0.53108 * g - 0.07367 * b),
+		sat(-0.10208 * r + 1.10813 * g - 0.00605 * b),
+		sat(-0.00327 * r - 0.07276 * g + 1.07602 * b),
+	)
 }
 
 const MOON_COLOR = new Color(0.58, 0.68, 0.85)
-
 const normalized = (v) => {
 	const m = Math.max(v.x, v.y, v.z)
-	if (m < 1e-7) return new Color(0.45, 0.55, 0.75)
-	return new Color(v.x / m, v.y / m, v.z / m)
+	return m < 1e-7 ? new Color(0.45, 0.55, 0.75) : new Color(v.x / m, v.y / m, v.z / m)
 }
-
 const luminance = (v) => v.x * 0.2126 + v.y * 0.7152 + v.z * 0.0722
 
-const smoothstep = (e0, e1, x) => {
-	const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)))
-	return t * t * (3 - 2 * t)
-}
-
-const REF_DIR = new Vector3(0.88, Math.sin(28 * (Math.PI / 180)), 0).normalize()
-const REF_SUN_LUM = luminance(sunTransmittance(REF_DIR, CAMERA_ALTITUDE))
-const REF_ZENITH = skyRadiance(new Vector3(0, 1, 0), REF_DIR)
-const REF_AMBIENT_LUM = luminance(skyIrradiance(REF_DIR))
-
-function horizonAverage(sunDir, altitude) {
-	const acc = new Vector3()
-	const dir = new Vector3()
-	const n = 8
-	for (let i = 0; i < n; i++) {
-		const a = (i / n) * Math.PI * 2
-		dir.set(Math.cos(a), 0.035, Math.sin(a)).normalize()
-		acc.add(skyRadiance(dir, sunDir, altitude))
+// Lazy reference calibration constants (avoids work until first computeLighting call)
+let _ref = null
+function getRef() {
+	if (_ref) return _ref
+	const dir = new Vector3(0.88, Math.sin(28 * (Math.PI / 180)), 0).normalize()
+	const sunT = sunTransmittance(dir, CAMERA_ALTITUDE)
+	const ambientLum = luminance(skyIrradiance(dir))
+	_ref = {
+		sunLum: luminance(sunT),
+		zenith: skyRadianceInto(0, 1, 0, dir.x, dir.y, dir.z, CAMERA_ALTITUDE, new Vector3()),
+		ambientLum,
+		groundLum: luminance(sunT.clone().multiplyScalar(SKY.sunRadiance * dir.y)) + ambientLum,
+		horizonLum: luminance(horizonAverage(dir, CAMERA_ALTITUDE)),
 	}
-	return acc.divideScalar(n)
+	return _ref
 }
-
-const REF_GROUND_LUM =
-	luminance(sunTransmittance(REF_DIR, CAMERA_ALTITUDE).multiplyScalar(SKY.sunRadiance * REF_DIR.y)) + REF_AMBIENT_LUM
-const REF_HORIZON_LUM = luminance(horizonAverage(REF_DIR, CAMERA_ALTITUDE))
 
 export function computeLighting(sunDir, night, altitude = CAMERA_ALTITUDE) {
+	const ref = getRef()
 	const sunDirection = new Vector3(...sunDir).normalize()
 	const sunT = sunTransmittance(sunDirection, altitude)
 	const sunLightColor = normalized(sunT)
@@ -243,7 +235,7 @@ export function computeLighting(sunDir, night, altitude = CAMERA_ALTITUDE) {
 	const fogAcc = horizonAverage(sunDirection, altitude)
 	const horizonRadiance = new Color(fogAcc.x, fogAcc.y, fogAcc.z)
 
-	const zenithRadiance = skyRadiance(new Vector3(0, 1, 0), sunDirection, altitude)
+	const zenithRadiance = skyRadianceInto(0, 1, 0, sunDirection.x, sunDirection.y, sunDirection.z, altitude, new Vector3())
 	const diffuseSky = skyIrradiance(sunDirection, altitude)
 
 	const y = sunDirection.y
@@ -254,24 +246,21 @@ export function computeLighting(sunDir, night, altitude = CAMERA_ALTITUDE) {
 	const moonIntensity = (0.07 + 0.13 * moonIllum) * moonUp * (1 - smoothstep(-0.15, -0.06, y))
 
 	const floorScale = nightK * (0.13 + 0.09 * moonIllum * moonUp)
-	const zenithFloor = REF_ZENITH.clone().multiplyScalar(floorScale)
+	const zenithFloor = ref.zenith.clone().multiplyScalar(floorScale)
 	const nightSky = zenithFloor.clone()
 	zenithRadiance.add(zenithFloor)
 	diffuseSky.addScaledVector(zenithFloor, Math.PI * (1.45 - (0.65 * 2) / 3))
 	fogAcc.addScaledVector(zenithFloor, 1.5)
 	horizonRadiance.setRGB(fogAcc.x, fogAcc.y, fogAcc.z)
 
-	const sunIntensity = Math.min(luminance(sunT) / REF_SUN_LUM, 1.15) * smoothstep(-0.03, 0.01, y)
+	const sunIntensity = Math.min(luminance(sunT) / ref.sunLum, 1.15) * smoothstep(-0.03, 0.01, y)
 	const moonIsLight = moonIntensity > sunIntensity
 	const lightDirection = moonIsLight ? moonDirection.clone() : sunDirection.clone()
 	const lightColor = moonIsLight ? MOON_COLOR.clone() : sunLightColor
 	const lightIntensity = moonIsLight ? moonIntensity : sunIntensity
 
-	const ambientScale = Math.min(1.2, Math.max(0.22, luminance(diffuseSky) / REF_AMBIENT_LUM))
-
-	const moonE = new Vector3(MOON_COLOR.r, MOON_COLOR.g, MOON_COLOR.b).multiplyScalar(
-		SKY.sunRadiance * moonIntensity,
-	)
+	const ambientScale = Math.min(1.2, Math.max(0.22, luminance(diffuseSky) / ref.ambientLum))
+	const moonE = new Vector3(MOON_COLOR.r, MOON_COLOR.g, MOON_COLOR.b).multiplyScalar(SKY.sunRadiance * moonIntensity)
 
 	const cloudSunE = sunTransmittance(sunDirection, (CLOUDS.baseAltitude + CLOUDS.topAltitude) / 2)
 		.multiplyScalar(SKY.sunRadiance)
@@ -287,13 +276,8 @@ export function computeLighting(sunDir, night, altitude = CAMERA_ALTITUDE) {
 	const envGround = new Vector3(...SKY.groundAlbedo).multiply(groundIrradiance).divideScalar(Math.PI)
 	const diffuseRadiance = diffuseSky.clone().divideScalar(Math.PI)
 
-	const sceneKey =
-		(0.5 * luminance(groundIrradiance)) / REF_GROUND_LUM +
-		(0.5 * luminance(fogAcc)) / REF_HORIZON_LUM
-	const exposure = Math.min(
-		EXPOSURE.max,
-		Math.max(EXPOSURE.min, Math.pow(Math.max(sceneKey, 1e-4), -EXPOSURE.adaptation)),
-	)
+	const sceneKey = (0.5 * luminance(groundIrradiance)) / ref.groundLum + (0.5 * luminance(fogAcc)) / ref.horizonLum
+	const exposure = Math.min(EXPOSURE.max, Math.max(EXPOSURE.min, Math.pow(Math.max(sceneKey, 1e-4), -EXPOSURE.adaptation)))
 	const hemisphereScale = Math.max(diffuseRadiance.x, diffuseRadiance.y, diffuseRadiance.z, 1e-7)
 
 	return {

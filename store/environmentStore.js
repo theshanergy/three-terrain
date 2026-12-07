@@ -309,13 +309,6 @@ export function getHazeDensity(performanceDegraded = false) {
 	return base * weatherFrame.atmosphere.fogScale
 }
 
-export function formatLocationTime(ms, lon = WORLD_ORIGIN.lon) {
-	const local = new Date(ms + localTimeOffsetMs(lon))
-	const h24 = local.getUTCHours()
-	const h12 = h24 % 12 === 0 ? 12 : h24 % 12
-	return `${h12}:${String(local.getUTCMinutes()).padStart(2, '0')} ${h24 < 12 ? 'AM' : 'PM'}`
-}
-
 export function useLighting() {
 	useEnvironmentStore((s) => s.lightingRev)
 	return getLighting()

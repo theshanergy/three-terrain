@@ -1,11 +1,4 @@
-import {
-	Box3,
-	BufferAttribute,
-	BufferGeometry,
-	InstancedBufferAttribute,
-	InstancedBufferGeometry,
-	Vector3,
-} from 'three'
+import { Box3, BufferAttribute, BufferGeometry, InstancedBufferGeometry, Vector3 } from 'three'
 import { createSeededRandom } from '../seededRandom'
 
 /**
@@ -433,7 +426,7 @@ export function buildGrassRingPlans(config) {
 	return { rings, girth, reach }
 }
 
-/** Wrap a layer's tuft geometry with per-instance lattice cell coords across MAX_GRASS_TILES. */
+/** Wrap a layer's tuft geometry as an InstancedBufferGeometry (cell coords computed procedurally in vertex shader). */
 export function buildRingInstancedGeometry(plan) {
 	const grid = Math.max(2, Math.round(plan.tile / plan.spacing))
 	const cellsPerTile = grid * grid
@@ -450,16 +443,8 @@ export function buildRingInstancedGeometry(plan) {
 		geometry.setAttribute(name, tuft.attributes[name])
 	}
 	geometry.setIndex(tuft.index)
-
-	const cellCoords = new Float32Array(cellsPerTile * MAX_GRASS_TILES * 2)
-	for (let i = 0; i < cellsPerTile * MAX_GRASS_TILES; i++) {
-		const local = i % cellsPerTile
-		cellCoords[i * 2] = local % grid
-		cellCoords[i * 2 + 1] = Math.floor(local / grid)
-	}
-	geometry.setAttribute('aCell', new InstancedBufferAttribute(cellCoords, 2))
 	geometry.instanceCount = 0
-	return { geometry, cellsPerTile, spacing }
+	return { geometry, grid, cellsPerTile, spacing }
 }
 
 const _tileBox = new Box3()

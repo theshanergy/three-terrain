@@ -1,12 +1,7 @@
 // General-purpose math utilities.
-import { Color, Vector3 } from 'three'
+import { Color } from 'three'
 
 const _tmpColor = new Color()
-
-export const normalizeDirection = (arr) => {
-	const len = Math.sqrt(arr[0] * arr[0] + arr[1] * arr[1] + arr[2] * arr[2])
-	return len > 0 ? new Vector3(arr[0] / len, arr[1] / len, arr[2] / len) : new Vector3(0, 1, 0)
-}
 
 // Convert a CSS sRGB hex color string (e.g. '#ff8800') to linear working-space [r, g, b] floats
 // so custom ShaderMaterials match Three.js PBR/ACES Filmic lighting and Color uniforms.

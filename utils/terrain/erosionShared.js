@@ -89,7 +89,7 @@ export function createQuadRenderer(resolution) {
 	return { material, scene, camera, geometry, mesh }
 }
 
-// Bilinear-interpolated sample from a CPU-side Float32 pixel buffer.
+// Bilinear-interpolated sample of a single channel from a CPU-side Float32 RGBA pixel buffer.
 export function samplePixelBilinear(pixels, bufferSize, origin, size, worldX, worldZ, channelIndex) {
 	let u = (worldX - origin[0]) / size
 	let v = (worldZ - origin[1]) / size
@@ -113,11 +113,47 @@ export function samplePixelBilinear(pixels, bufferSize, origin, size, worldX, wo
 
 	const row0 = iy0 * bufferSize
 	const row1 = iy1 * bufferSize
-	const h00 = pixels[(row0 + ix0) * 4 + channelIndex]
-	const h10 = pixels[(row0 + ix1) * 4 + channelIndex]
-	const h01 = pixels[(row1 + ix0) * 4 + channelIndex]
-	const h11 = pixels[(row1 + ix1) * 4 + channelIndex]
-
 	const invFx = 1 - fx
-	return (h00 * invFx + h10 * fx) * (1 - fy) + (h01 * invFx + h11 * fx) * fy
+	return (
+		(pixels[(row0 + ix0) * 4 + channelIndex] * invFx + pixels[(row0 + ix1) * 4 + channelIndex] * fx) * (1 - fy) +
+		(pixels[(row1 + ix0) * 4 + channelIndex] * invFx + pixels[(row1 + ix1) * 4 + channelIndex] * fx) * fy
+	)
+}
+
+// Bilinear-interpolated sample of all 4 RGBA channels in one coordinate lookup (zero allocation).
+export function samplePixelBilinearRGBA(pixels, bufferSize, origin, size, worldX, worldZ, out) {
+	let u = (worldX - origin[0]) / size
+	let v = (worldZ - origin[1]) / size
+	if (u < 0) u = 0
+	else if (u > 1) u = 1
+	if (v < 0) v = 0
+	else if (v > 1) v = 1
+
+	const px = u * bufferSize - 0.5
+	const py = v * bufferSize - 0.5
+	const ix = Math.floor(px)
+	const iy = Math.floor(py)
+	const fx = px - ix
+	const fy = py - iy
+	const maxIdx = bufferSize - 1
+	const ix0 = ix < 0 ? 0 : ix > maxIdx ? maxIdx : ix
+	const iy0 = iy < 0 ? 0 : iy > maxIdx ? maxIdx : iy
+	const ix1 = ix + 1 < 0 ? 0 : ix + 1 > maxIdx ? maxIdx : ix + 1
+	const iy1 = iy + 1 < 0 ? 0 : iy + 1 > maxIdx ? maxIdx : iy + 1
+
+	const i00 = (iy0 * bufferSize + ix0) * 4
+	const i10 = (iy0 * bufferSize + ix1) * 4
+	const i01 = (iy1 * bufferSize + ix0) * 4
+	const i11 = (iy1 * bufferSize + ix1) * 4
+	const invFx = 1 - fx
+	const invFy = 1 - fy
+	const w00 = invFx * invFy
+	const w10 = fx * invFy
+	const w01 = invFx * fy
+	const w11 = fx * fy
+
+	out[0] = pixels[i00] * w00 + pixels[i10] * w10 + pixels[i01] * w01 + pixels[i11] * w11
+	out[1] = pixels[i00 + 1] * w00 + pixels[i10 + 1] * w10 + pixels[i01 + 1] * w01 + pixels[i11 + 1] * w11
+	out[2] = pixels[i00 + 2] * w00 + pixels[i10 + 2] * w10 + pixels[i01 + 2] * w01 + pixels[i11 + 2] * w11
+	out[3] = pixels[i00 + 3] * w00 + pixels[i10 + 3] * w10 + pixels[i01 + 3] * w01 + pixels[i11 + 3] * w11
 }

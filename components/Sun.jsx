@@ -9,8 +9,9 @@ import useTerrainStore from '../store/terrainStore'
 
 /**
  * Cascaded Shadow Maps (CSM) directional light driven by the physically-based
- * atmosphere lighting rig (sun by day, moon at night, weather sunScale dimming).
- * On-demand shadow map updates whenever camera, light direction, or casters change.
+ * atmosphere lighting rig. When performanceDegraded is active (shadows disabled),
+ * switches to a single lightweight DirectionalLight to eliminate shadow VRAM,
+ * CSM frustum updates, and multi-light fragment loop overhead.
  */
 const Sun = () => {
 	const scene = useThree((state) => state.scene)
@@ -18,27 +19,30 @@ const Sun = () => {
 	const gl = useThree((state) => state.gl)
 	const performanceDegraded = useTerrainStore((state) => state.performanceDegraded)
 	const setCSM = useTerrainStore((state) => state.setCSM)
-	const csmRef = useRef(null)
-	const lightDir = useRef(new Vector3())
 
+	const csmRef = useRef(null)
+	const fallbackLightRef = useRef(null)
+	const lightDir = useRef(new Vector3())
 	const prevCameraMatrix = useRef(new Matrix4())
 	const prevLightDir = useRef(new Vector3())
 	const prevShadowVersion = useRef(-1)
 
 	useEffect(() => {
+		if (performanceDegraded) {
+			setCSM(null)
+			return undefined
+		}
+
 		const lighting = getLighting()
 		const initialIntensity = SKY.sunIntensity * lighting.lightIntensity * weatherFrame.atmosphere.sunScale
-
-		const cascades = performanceDegraded ? 2 : 3
-		const shadowMapSize = performanceDegraded ? 1024 : 2048
 
 		const csm = new CSM({
 			camera,
 			parent: scene,
-			cascades,
-			maxFar: performanceDegraded ? 1500 : 2200,
+			cascades: 3,
+			maxFar: 2200,
 			mode: 'practical',
-			shadowMapSize,
+			shadowMapSize: 2048,
 			lightDirection: lighting.lightDirection.clone().negate().normalize(),
 			lightIntensity: initialIntensity,
 			lightNear: 0.1,
@@ -46,7 +50,6 @@ const Sun = () => {
 			shadowBias: 0.000001,
 			lightMargin: 600,
 		})
-
 		csm.fade = true
 
 		for (const light of csm.lights) {
@@ -57,7 +60,6 @@ const Sun = () => {
 		}
 
 		csm.update()
-
 		csmRef.current = csm
 		setCSM(csm)
 
@@ -75,25 +77,30 @@ const Sun = () => {
 	}, [scene, camera, gl, performanceDegraded, setCSM])
 
 	useFrame(() => {
-		const csm = csmRef.current
-		if (!csm) return
-
 		const lighting = getLighting()
 		const effectiveIntensity = SKY.sunIntensity * lighting.lightIntensity * weatherFrame.atmosphere.sunScale
 		const visible = effectiveIntensity > 0.005
-		const { shadowVersion } = useTerrainStore.getState()
 
-		// Cheap per-frame color/intensity update for smooth cloud/storm/twilight dimming
+		const csm = csmRef.current
+		if (!csm) {
+			const light = fallbackLightRef.current
+			if (!light) return
+			light.color.copy(lighting.lightColor)
+			light.intensity = effectiveIntensity
+			light.visible = visible
+			light.position.copy(lighting.lightDirection).multiplyScalar(1000)
+			return
+		}
+
 		for (const light of csm.lights) {
 			light.color.copy(lighting.lightColor)
 			light.intensity = effectiveIntensity
 			light.visible = visible
 		}
-
 		if (!visible) return
 
 		lightDir.current.copy(lighting.lightDirection).negate().normalize()
-
+		const { shadowVersion } = useTerrainStore.getState()
 		const camChanged = !prevCameraMatrix.current.equals(camera.matrixWorld)
 		const lightDirChanged = !prevLightDir.current.equals(lightDir.current)
 		const castersChanged = prevShadowVersion.current !== shadowVersion
@@ -111,7 +118,8 @@ const Sun = () => {
 		gl.shadowMap.needsUpdate = true
 	})
 
-	return null
+	if (!performanceDegraded) return null
+	return <directionalLight ref={fallbackLightRef} castShadow={false} />
 }
 
 export default Sun

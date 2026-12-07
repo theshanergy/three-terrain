@@ -3,7 +3,6 @@
 
 // Static tiling detail noise texture resolution (rendered once at startup).
 export const DETAIL_TEXTURE_SIZE = 1024
-export const BUFFER_SIZE = DETAIL_TEXTURE_SIZE
 
 // Unified GPU Root Terrain Atlas configuration.
 // All active roots share a single pooled 2048×2048 RGBA32F heightmap atlas and
@@ -12,7 +11,6 @@ export const BUFFER_SIZE = DETAIL_TEXTURE_SIZE
 // filtering and central-difference normals are 100% seamless across root edges
 // with zero cross-slot bleeding.
 export const ROOT_SLOT_SIZE = 128
-export const ROOT_BLEND_MAP_SIZE = ROOT_SLOT_SIZE
 export const ROOT_APRON_TEXELS = 1
 export const ATLAS_GRID_SIZE = 16
 export const ATLAS_SIZE = ROOT_SLOT_SIZE * ATLAS_GRID_SIZE // 2048

@@ -64,6 +64,15 @@ uniform vec3 uSunDirection;
 void main() {
 	vDir = position;
 	vec3 dir = normalize(position);
+#ifndef ENV_PASS
+	if (dir.y < -0.15) {
+		vRayleigh = vec3(0.0);
+		vMie = vec3(0.0);
+		vTransmittance = vec3(0.0);
+		gl_Position = projectionMatrix * (modelViewMatrix * vec4(position, 1.0));
+		return;
+	}
+#endif
 	vec3 o = vec3(0.0, ATM_RG + max(uAtmCamAlt, 1.0), 0.0);
 
 	float tEnd = atmRaySphere(o, dir, ATM_RT);
@@ -76,11 +85,11 @@ void main() {
 		}
 	}
 
-	float ds = tEnd / 32.0;
+	float ds = tEnd / 24.0;
 	vec3 sumR = vec3(0.0);
 	vec3 sumM = vec3(0.0);
 	vec3 tauView = vec3(0.0);
-	for (int i = 0; i < 32; i++) {
+	for (int i = 0; i < 24; i++) {
 		vec3 p = o + dir * ((float(i) + 0.5) * ds);
 		vec3 dens = atmDensities(length(p) - ATM_RG);
 		vec3 segmentTau = atmExtinction(dens) * ds;
@@ -93,8 +102,7 @@ void main() {
 	vMie = sumM * ATM_BETA_MS;
 	vTransmittance = exp(-tauView);
 
-	vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-	gl_Position = projectionMatrix * mvPosition;
+	gl_Position = projectionMatrix * (modelViewMatrix * vec4(position, 1.0));
 }
 `
 
@@ -271,6 +279,8 @@ function getCloudJitterTexture() {
 	return cachedJitterTex
 }
 
+const _stormRgb = new Float32Array(3)
+
 function applySkyPreset(u, lighting, weather, performanceDegraded) {
 	u.uSunDirection.value.copy(lighting.sunDirection)
 	u.uSunGlow.value = SKY.sunGlow * weather.sunScale
@@ -282,7 +292,8 @@ function applySkyPreset(u, lighting, weather, performanceDegraded) {
 	u.uRainVeil.value = weather.rain
 	const cloudAmb = u.uCloudAmbient.value.copy(lighting.cloudAmbient).multiplyScalar(weather.cloudAmbientScale)
 	if (weather.rain > 0.001) {
-		cloudAmb.set(...desaturateStormRgb(cloudAmb.x, cloudAmb.y, cloudAmb.z, weather.rain * 0.76, 0.92, 0.96, 1.02))
+		desaturateStormRgb(_stormRgb, cloudAmb.x, cloudAmb.y, cloudAmb.z, weather.rain * 0.76, 0.92, 0.96, 1.02)
+		cloudAmb.set(_stormRgb[0], _stormRgb[1], _stormRgb[2])
 	}
 	u.uEnvGround.value.copy(lighting.envGround)
 	u.uNightSky.value.copy(lighting.nightSky)
@@ -334,29 +345,13 @@ function createSkyUniforms(lighting, weather, performanceDegraded) {
 	return uniforms
 }
 
-function renderSkyEnvironment(gl, scene, resources, lighting, weather, cloudSteps, performanceDegraded) {
-	const material = new ShaderMaterial({
-		uniforms: createSkyUniforms(lighting, weather, performanceDegraded),
-		vertexShader,
-		fragmentShader,
-		side: BackSide,
-		depthWrite: false,
-		defines: { CLOUD_STEPS: String(cloudSteps), ENV_PASS: '1' },
-	})
-	material.toneMapped = false
-	const geometry = new SphereGeometry(100, 48, 32)
-	const envScene = new Scene()
-	envScene.add(new Mesh(geometry, material))
-
-	try {
-		resources.camera.update(gl, envScene)
-	} finally {
-		material.dispose()
-		geometry.dispose()
-	}
-
+function renderSkyEnvironment(gl, scene, resources, lighting, weather, performanceDegraded) {
 	if (gl.getContext().isContextLost()) return
-
+	const u = resources.material.uniforms
+	u.uAtmCamAlt.value = getObserverAltitude()
+	applySkyPreset(u, lighting, weather, performanceDegraded)
+	resources.camera.update(gl, resources.envScene)
+	if (gl.getContext().isContextLost()) return
 	scene.environment = resources.target.texture
 	scene.environmentIntensity = SKY.envIntensity * weather.envScale
 	gl.setClearColor(lighting.clearColor)
@@ -367,7 +362,6 @@ function SkyEnvironment({ cloudSteps, performanceDegraded }) {
 	const scene = useThree((s) => s.scene)
 	const lighting = useLighting()
 	const weather = WEATHER_PRESETS[useWeatherCondition()]
-	const { coreReady } = useTerrainContext()
 	const environment = useRef(null)
 
 	useEffect(() => {
@@ -377,29 +371,37 @@ function SkyEnvironment({ cloudSteps, performanceDegraded }) {
 			minFilter: LinearMipmapLinearFilter,
 		})
 		const camera = new CubeCamera(1, 400, target)
-		environment.current = { target, camera }
+		const material = new ShaderMaterial({
+			uniforms: createSkyUniforms(lighting, weather, performanceDegraded),
+			vertexShader,
+			fragmentShader,
+			side: BackSide,
+			depthWrite: false,
+			defines: { CLOUD_STEPS: String(cloudSteps), ATM_SUN_STEPS: '12', ENV_PASS: '1' },
+		})
+		material.toneMapped = false
+		const geometry = new SphereGeometry(100, 32, 20)
+		const envScene = new Scene()
+		envScene.add(new Mesh(geometry, material))
+		environment.current = { target, camera, material, geometry, envScene }
 
 		return () => {
 			environment.current = null
 			if (scene.environment === target.texture) scene.environment = null
+			material.dispose()
+			geometry.dispose()
 			target.dispose()
 		}
-	}, [scene])
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [scene, cloudSteps])
 
 	useEffect(() => {
 		const resources = environment.current
 		if (!resources) return
-		renderSkyEnvironment(gl, scene, resources, lighting, weather, cloudSteps, performanceDegraded)
-	}, [gl, scene, lighting, weather, coreReady, cloudSteps, performanceDegraded])
-
-	useEffect(() => {
-		const restoreEnvironment = () => {
-			const resources = environment.current
-			if (!resources) return
-			renderSkyEnvironment(gl, scene, resources, lighting, weather, cloudSteps, performanceDegraded)
-		}
-		gl.domElement.addEventListener('webglcontextrestored', restoreEnvironment)
-		return () => gl.domElement.removeEventListener('webglcontextrestored', restoreEnvironment)
+		renderSkyEnvironment(gl, scene, resources, lighting, weather, performanceDegraded)
+		const restore = () => renderSkyEnvironment(gl, scene, resources, lighting, weather, performanceDegraded)
+		gl.domElement.addEventListener('webglcontextrestored', restore)
+		return () => gl.domElement.removeEventListener('webglcontextrestored', restore)
 	}, [gl, scene, lighting, weather, cloudSteps, performanceDegraded])
 
 	return null
@@ -423,14 +425,12 @@ const AtmosphericSky = () => {
 
 	const cloudSteps = performanceDegraded ? CLOUDS.stepsDegraded : CLOUDS.stepsHigh
 	const cloudRenderScale = performanceDegraded ? CLOUDS.renderScaleDegraded : CLOUDS.renderScaleHigh
+	const cloudMaxWidth = performanceDegraded ? 640 : 960
 
-	// Keep terrainStore.sunDirection aligned for scenic vista finder
 	useEffect(() => {
-		useTerrainStore.getState().setValue('sunDirection', lighting.lightDirection.clone())
-	}, [lighting])
-
-	const waterLevelInit = useTerrainStore.getState().waterHeight * useTerrainStore.getState().terrainHeightScale
-	syncAerialPerspective(lighting, weather, waterLevelInit, weatherFrame.flash, performanceDegraded)
+		const { waterHeight, terrainHeightScale } = useTerrainStore.getState()
+		syncAerialPerspective(lighting, weatherFrame.atmosphere, waterHeight * terrainHeightScale, weatherFrame.flash, performanceDegraded)
+	}, [lighting, performanceDegraded])
 
 	const material = useMemo(() => {
 		const mat = new ShaderMaterial({
@@ -442,6 +442,7 @@ const AtmosphericSky = () => {
 			fog: false,
 			defines: {
 				CLOUD_STEPS: String(cloudSteps),
+				ATM_SUN_STEPS: '12',
 				...(cloudSteps > 0 ? { CLOUD_RECONSTRUCTION: 1 } : {}),
 			},
 		})
@@ -455,7 +456,7 @@ const AtmosphericSky = () => {
 	useEffect(() => {
 		const mesh = meshRef.current
 		if (!mesh || cloudSteps === 0) return
-		const clouds = createCloudReconstruction(material.uniforms, cloudSteps, cloudRenderScale)
+		const clouds = createCloudReconstruction(material.uniforms, cloudSteps, cloudRenderScale, cloudMaxWidth)
 		mesh.onBeforeRender = (renderer, _scene, renderCamera) => {
 			if (renderCamera === mainCamera) {
 				clouds.render(renderer, renderCamera)
@@ -471,7 +472,7 @@ const AtmosphericSky = () => {
 			gl.domElement.removeEventListener('webglcontextrestored', reset)
 			clouds.dispose()
 		}
-	}, [gl, mainCamera, material, cloudSteps, cloudRenderScale])
+	}, [gl, mainCamera, material, cloudSteps, cloudRenderScale, cloudMaxWidth])
 
 	useFrame((state, delta) => {
 		const camPos = state.camera.position
@@ -555,7 +556,7 @@ const AtmosphericSky = () => {
 				intensity={SKY.hemisphereIntensity * weather.hemisphereScale * lighting.ambientScale}
 			/>
 			<mesh ref={meshRef} scale={720000} frustumCulled={false} renderOrder={1}>
-				<sphereGeometry args={[1, 96, 48]} />
+				<sphereGeometry args={[1, 64, 32]} />
 				<primitive object={material} attach='material' />
 			</mesh>
 		</>
