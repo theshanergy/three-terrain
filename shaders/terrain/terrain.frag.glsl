@@ -1,11 +1,4 @@
-// Terrain fragment shader for single-draw GPU-instanced quadtree terrain.
-// Features:
-// - Unified linear PBR/ACES Filmic color space with sRGB albedo textures
-// - ORE-style rotated anti-tiling + independent coarse scale for crisp meadow/loam scans
-// - Desert dunes, gritty desert slopes, sandstone cliffs, geological strata, alpine snow
-// - ORE physically-based lighting (CSM + hemisphere + bounce), cloud shadows, rain wetness/puddles,
-//   and analytic 3-layer aerial perspective matching the procedural sky dome.
-
+// Terrain radiance, local substrate and continuous ecological zones.
 #include <common>
 #include <packing>
 #include <bsdfs>
@@ -18,12 +11,12 @@ uniform vec3 uSunDirection;
 uniform vec3 uBounceColor;
 uniform float uHazeDensity;
 uniform float uWaterLevel;
+uniform float uWaterClarity;
 
 uniform sampler2D uHeightmapAtlas;
 uniform sampler2D uNormalAtlas;
 uniform sampler2D uDetailNoise;
 uniform sampler2D uMeadowNoise;
-uniform sampler2D uDesertSlopeAlbedo;
 #ifdef USE_MACRO_SHADOW
 uniform sampler2D uMacroShadow;
 uniform vec3 uMacroShadowRect; // (originX, originZ, extent)
@@ -36,299 +29,270 @@ varying vec3 vWorldPos;
 varying vec3 vRelPos;
 varying vec2 vAtlasUv;
 varying float vNormalizedHeight;
-varying vec3 vClimate;
+varying float vGrove;
+flat varying vec4 vBasin, vSecondBasin;
+flat varying vec2 vLevels;
 
+%%ATLAS%%
 %%AERIAL_PERSPECTIVE%%
 %%CLOUD_SHADOW%%
 %%WET_SURFACE%%
 
-#define LUMA vec3(0.299, 0.587, 0.114)
+%%SURFACES%%
 
-// Exact ORE luminance-height blend: sharpens transitions so raised/bright texture
-// features of the incoming layer appear first instead of a flat cross-fade.
-float heightBlend(float hA, float hB, float blend, float contrast) {
-	if (blend <= 0.001) return 0.0;
-	if (blend >= 0.999) return 1.0;
-	float ha = hA + (1.0 - blend);
-	float hb = hB + blend;
-	float ma = max(ha, hb) - contrast;
-	float ba = max(ha - ma, 0.0);
-	float bb = max(hb - ma, 0.0);
-	return bb / max(ba + bb, 0.001);
-}
-
-// Irrational rotation matrices (~37 deg coarse, ~113 deg anti-tile) matching ORE
-const mat2 MACRO_ROT = mat2(0.79863551, 0.60181502, -0.60181502, 0.79863551);
-const mat2 ALT_ROT = mat2(-0.39430339, 0.91898033, -0.91898033, -0.39430339);
-
-// Exact ORE dual-tap anti-tiled sampling for grass, loam, and dirt scans:
-// luminance-height blends rotated near copies (preserving crisp blade contrast)
-// and weaves in the rotated coarse tap over 14-260m.
-vec3 sampleAntiTileAlbedo(
-	sampler2D tex,
-	vec2 worldXZ,
-	float uvScale,
-	float coarseScale,
-	float farBlend,
-	float midBlend,
-	float altWeight,
-	float breakup01,
-	out float outAltMix
-) {
-	outAltMix = 0.0;
-	if (farBlend >= 0.999) {
-		return texture2D(tex, (MACRO_ROT * worldXZ) * coarseScale).rgb;
-	}
-	vec3 nearC = texture2D(tex, worldXZ * uvScale).rgb;
-	if (altWeight > 0.004) {
-		vec3 altC = texture2D(tex, (ALT_ROT * worldXZ) * (uvScale * 0.783)).rgb;
-		outAltMix = heightBlend(dot(nearC, LUMA), dot(altC, LUMA), altWeight, 0.22);
-		nearC = mix(nearC, altC, outAltMix);
-	}
-	float midMix = clamp(farBlend + midBlend * (0.20 + 0.28 * breakup01), 0.0, 1.0);
-	if (midMix <= 0.001) return nearC;
-	vec3 coarseC = texture2D(tex, (MACRO_ROT * worldXZ) * coarseScale).rgb;
-	return mix(nearC, coarseC, midMix);
-}
-
-vec3 sampleAntiTileNormal(
-	sampler2D tex,
-	vec2 worldXZ,
-	float uvScale,
-	vec3 terrainNormal,
-	float farBlend,
-	float altMix
-) {
-	if (farBlend >= 0.999) return terrainNormal;
-	vec3 ns = texture2D(tex, worldXZ * uvScale).xyz * 2.0 - 1.0;
-	vec3 detailN = normalize(vec3(ns.x + terrainNormal.x, abs(ns.z) * terrainNormal.y, ns.y + terrainNormal.z));
-	if (altMix > 0.004) {
-		vec3 ans = texture2D(tex, (ALT_ROT * worldXZ) * (uvScale * 0.783)).xyz * 2.0 - 1.0;
-		vec2 rotXY = vec2(ans.x * -0.39430339 + ans.y * 0.91898033, -ans.x * 0.91898033 + ans.y * -0.39430339);
-		vec3 altN = normalize(vec3(rotXY.x + terrainNormal.x, abs(ans.z) * terrainNormal.y, rotXY.y + terrainNormal.z));
-		detailN = normalize(mix(detailN, altN, altMix));
-	}
-	return normalize(mix(detailN, terrainNormal, farBlend));
-}
-
-// Non-anti-tiled sampling for desert dunes, beaches, rock cliffs, and snow.
-// At far distances (macroW >= 0.99), takes a single rotated coarse tap to cut
-// fragment texture bandwidth in half and prevent distant tiling shimmer.
-vec3 sampleLayerAlbedo(
-	sampler2D tex,
-	vec2 worldXZ,
-	float worldY,
-	float uvScale,
-	float coarseScale,
-	float macroW,
-	float cliffW
-) {
-	if (macroW >= 0.99) {
-		return texture2D(tex, (MACRO_ROT * worldXZ) * coarseScale).rgb;
-	}
-
-	vec2 uvNear = worldXZ * uvScale;
-	vec3 col = texture2D(tex, uvNear).rgb;
-
-	if (cliffW > 0.01) {
-		vec2 uvCliff = vec2((worldXZ.x + worldXZ.y) * 0.7071, worldY) * uvScale;
-		col = mix(col, texture2D(tex, uvCliff).rgb, cliffW);
-	}
-
-	if (macroW > 0.01) {
-		vec2 uvMacro = (MACRO_ROT * worldXZ) * coarseScale;
-		col = mix(col, texture2D(tex, uvMacro).rgb, macroW);
-	}
-	return col;
-}
-
-vec3 sampleLayerNormal(sampler2D tex, vec2 uv, vec3 terrainNormal, float weight) {
-	if (weight <= 0.001) return terrainNormal;
-	vec3 ns = texture2D(tex, uv).xyz * 2.0 - 1.0;
-	vec3 detailed = normalize(vec3(ns.x * 1.15 + terrainNormal.x, abs(ns.z) * terrainNormal.y, ns.y * 1.15 + terrainNormal.z));
-	return normalize(mix(terrainNormal, detailed, weight));
+// Let the bed, bank, wetness and high water mark follow the local outlet.
+// Fade the deposit into the dry ground at the bounding ridge.
+float shoreHeight(float h, vec4 rim, float level) {
+	vec2 inside = min(vWorldPos.xz - rim.xy, rim.zw - vWorldPos.xz);
+	float border = smoothstep(0.0, 4.0, min(inside.x, inside.y));
+	return mix(h, h - level + uWaterLevel, border);
 }
 
 void main() {
-	vec4 hmData = texture2D(uHeightmapAtlas, vAtlasUv);
-	vec4 nmData = texture2D(uNormalAtlas, vAtlasUv);
-
-	float erosion = clamp(hmData.g * 2.0 - 0.5, 0.0, 1.0);
-	float grassCoverage = hmData.b;
-	float trees = hmData.a * 2.0 - 1.0;
-
-	float cameraDist = length(vRelPos);
-	float cameraHorizDist = length(vRelPos.xz);
-
-	// Multi-scale detail noise for organic macro variation & ORE meadow breakup.
-	// Beyond 1200m, skip near-only meadow noise fetches (anti-tile/puddles are inactive).
-	vec2 detailUv1 = fract(vWorldPos.xz / uTerrainSize + 0.5);
-	vec2 detailUv2 = fract((MACRO_ROT * vWorldPos.xz) / (uTerrainSize * 0.24) + 0.37);
-	float breakup = texture2D(uDetailNoise, detailUv1).x;
-	float macroNoise = texture2D(uDetailNoise, detailUv2).x;
-	float microPatch = cameraDist < 4500.0
-		? texture2D(uDetailNoise, fract(vWorldPos.xz / (uTerrainSize * 0.065) + vec2(0.19, 0.73))).x
-		: 0.0;
-
-	float meadowBreakup = 0.5;
-	float bnoise = 0.0;
-	float altNoise = 0.5;
-	float macroMeadow = 0.0;
-	if (cameraHorizDist < 1200.0) {
-		meadowBreakup = texture2D(uMeadowNoise, puddleNoiseUv(vWorldPos.xz)).r;
-		bnoise = meadowBreakup * 2.0 - 1.0;
-		altNoise = texture2D(uMeadowNoise, vWorldPos.xz * (1.0 / 19.0)).r;
-		macroMeadow = texture2D(uMeadowNoise, vWorldPos.xz * (1.0 / 620.0)).r * 2.0 - 1.0;
-	}
-
-	// Use un-dropped surface height so downward skirt vertices match surface biome/snow shading identically
+	vec4 hm = readAtlas(uHeightmapAtlas);
+	vec4 nm = readAtlas(uNormalAtlas);
 	float normalizedHeight = vNormalizedHeight;
 	float surfaceWorldY = normalizedHeight * uTerrainHeightScale;
-	vec3 terrainNormal = normalize(nmData.xyz * 2.0 - 1.0);
-	float slopeAmount = nmData.a;
-
-	// ORE anti-tile & distance transitions (70-260m far, 14-95m mid, 55-105m alt)
-	float farBlend = smoothstep(70.0, 260.0, cameraHorizDist);
-	float midBlend = smoothstep(14.0, 95.0, cameraHorizDist);
-	float altWeight = clamp((altNoise - 0.5) * 3.4 + 0.5, 0.0, 1.0)
-		* (1.0 - smoothstep(55.0, 105.0, cameraHorizDist));
-
-	// Smooth distance transitions for non-anti-tile layers (dunes, cliffs, snow).
-	// Ramps cleanly to 1.0 over 900-2400m so distant fragments take a single coarse tap.
-	float macroWeight = smoothstep(45.0, 320.0, cameraDist) * 0.65 + smoothstep(900.0, 2400.0, cameraDist) * 0.35;
-	float detailNormalWeight = 1.0 - smoothstep(220.0, 620.0, cameraDist);
-	float cliffWeight = smoothstep(0.20, 0.52, slopeAmount) * (1.0 - smoothstep(520.0, 1250.0, cameraDist));
-
-	// Vertex-interpolated low-frequency climate fields
-	float climateM = vClimate.x;
-	float climateBeach = vClimate.y;
-	float climateMountain = vClimate.z;
-	float climateDry = smoothstep(0.06, -0.24, climateM);
-
-	float underwaterW = 1.0 - smoothstep(uWaterLevel - 2.0, uWaterLevel + 4.5, surfaceWorldY);
-	float beachBiomeMask = clamp(max(underwaterW * 0.95, smoothstep(0.14, 0.52, climateBeach + breakup * 0.12)), 0.0, 1.0);
-	float aridBiomeMask = smoothstep(0.28, -0.04, climateM + breakup * 0.22 + macroNoise * 0.12);
-	float snowBiomeMask = mix(0.25, 1.0, smoothstep(-0.30, 0.06, climateM + breakup * 0.14));
-
-	// --- Generated layer blend, sample, and composite ---
-	%%LAYER_BODY%%
-
-	// Mask for pure open dunes & smooth sandy beaches
 	float heightAboveWater = surfaceWorldY - uWaterLevel;
-	float mountainTransition = clamp(
-		smoothstep(0.05, 0.48, climateMountain)
-		+ smoothstep(0.05, 0.125, slopeAmount) * 0.85
-		+ smoothstep(0.398, 0.438, normalizedHeight + breakup * 0.018) * 0.85,
-		0.0, 1.0
-	);
-	float openDuneW = aridBiomeMask * smoothstep(0.04, -0.18, climateM)
-		* (1.0 - grassCoverage) * (1.0 - mountainTransition);
-	float smoothBeachW = beachBiomeMask * (1.0 - smoothstep(10.0, 48.0, heightAboveWater))
-		* (1.0 - grassCoverage) * (1.0 - smoothstep(0.08, 0.18, slopeAmount));
-	float cleanSandMask = clamp(max(openDuneW, smoothBeachW), 0.0, 1.0);
-
-	// Gritty weathered desert scree/alluvial slope texture where dunes climb mountain foothills
-	float desertSlopeW = aridBiomeMask * (1.0 - grassCoverage) * mountainTransition
-		* (1.0 - smoothstep(0.20, 0.34, slopeAmount))
-		* smoothstep(uWaterLevel + 6.0, uWaterLevel + 28.0, surfaceWorldY);
-	if (desertSlopeW > 0.01) {
-		vec3 grittySlope = cameraDist < 6500.0
-			? sampleLayerAlbedo(uDesertSlopeAlbedo, vWorldPos.xz, surfaceWorldY, 0.022, 0.022 * 0.21, macroWeight, cliffWeight * 0.4) * vec3(0.92, 0.84, 0.72)
-			: vec3(0.42, 0.35, 0.26);
-		float climbBlend = clamp(desertSlopeW * (0.72 + breakup * 0.25), 0.0, 0.92);
-		fc = mix(fc, grittySlope, climbBlend);
-		fn = normalize(mix(fn, terrainNormal, climbBlend * 0.55));
+	float erosion = clamp(hm.g * 2.0 - 0.5, 0.0, 1.0);
+	float grassCoverage = hm.b;
+	float trees = hm.a * 2.0 - 1.0;
+	float r2 = dot(nm.rg, nm.rg);
+	vec3 terrainNormal = vec3(2.0 * nm.r, 1.0 - r2, 2.0 * nm.g) / (1.0 + r2);
+	float slopeAmount = 1.0 - terrainNormal.y;
+	float climateM = nm.b;
+	float climateBeach = nm.a;
+	float cameraDist = length(vRelPos);
+	float bank = heightAboveWater;
+	if (vLevels.x > 0.0) {
+		bank = shoreHeight(heightAboveWater, vBasin, vLevels.x);
+		if (vLevels.y > 0.0) bank = min(bank, shoreHeight(heightAboveWater, vSecondBasin, vLevels.y));
+		bank = mix(heightAboveWater, bank, lakeRange(cameraDist));
 	}
-
-	// Distant evergreen forest canopy tone: seamlessly takes over from fading tree impostors
-	// beyond ~2.2-4.6 km so far forested valleys and mountain ridges keep rich dark-pine depth
-	// all the way to the horizon at zero vegetation instance cost.
-	float farCanopyDist = smoothstep(2200.0, 4600.0, cameraDist);
-	if (farCanopyDist > 0.005) {
-		float canopySuitability = smoothstep(0.08, 0.72, trees)
-			* smoothstep(0.32, 0.72, grassCoverage)
-			* smoothstep(0.364, 0.372, normalizedHeight)
-			* smoothstep(0.492, 0.452, normalizedHeight)
-			* (1.0 - smoothstep(0.08, 0.22, slopeAmount));
-		float canopyWeight = canopySuitability * farCanopyDist;
-		if (canopyWeight > 0.005) {
-			float canopyVar = 0.84 + 0.32 * clamp(macroNoise * 0.5 + 0.5, 0.0, 1.0);
-			vec3 coniferCanopy = vec3(0.072, 0.118, 0.056) * canopyVar;
-			fc = mix(fc, coniferCanopy, canopyWeight * 0.72);
+	// Apply the same atmospheric column even when a distant water tile
+	// exposes a submerged triangle along the filtered shoreline.
+	vec3 apInscatter;
+	vec3 apT = aerialPerspective(vWorldPos, cameraPosition, uHazeDensity, apInscatter);
+	pixelX = dFdx(vRelPos);
+	pixelY = dFdy(vRelPos);
+	// Through deep water the projected bed loses contrast and red light
+	// before the fine relief can be resolved. Estimate the water column
+	// along the actual sight line to the submerged fragment. This also
+	// softens occlusion edges between two submerged shelves.
+	float attenuation = 0.0;
+	vec3 seabed = vec3(0.0);
+	if (bank < 0.0) {
+		float vertical = clamp(-vRelPos.y / cameraDist, 0.0, 1.0);
+		float path = -bank / (0.23 + 0.77 * vertical);
+		attenuation = smoothstep(0.019, 0.139, path / uWaterClarity);
+		vec3 fill = uApSkyE * 0.86 + uSunColor * (0.12 + 0.37 * max(uSunDirection.y, 0.0));
+		seabed = vec3(0.038, 0.078, 0.073) * fill;
+		if (attenuation >= 1.0) {
+			gl_FragColor = vec4(seabed * apT + apInscatter, 1.0);
+			return;
 		}
 	}
+	float cameraHorizDist = length(vRelPos.xz);
+	vec2 xz = vWorldPos.xz;
+	// Warp large features without warping individual stones. The octave sums
+	// and ridged fields are mip-filtered in world space on long flights.
+	vec4 region = texture2D(uDetailNoise, xz / uTerrainSize + 0.5);
+	vec4 meso = texture2D(uDetailNoise, (MACRO_ROT * xz) / (uTerrainSize * 0.24) + 0.37);
+	vec4 local = texture2D(uDetailNoise, xz / (uTerrainSize * 0.043) + vec2(0.19, 0.73));
+	float breakup = region.r;
+	float hummock = meso.r + 0.5 * local.g;
+	float breakupFine = local.r;
+	float meadowBreakup = texture2D(uMeadowNoise, puddleNoiseUv(xz)).r;
+	float meadow = (meadowBreakup - 0.5) * 2.0;
+	float dry = 1.0 - smoothstep(-0.24, 0.015, climateM + 0.065 * region.g);
+	float arid = 1.0 - smoothstep(-0.23, -0.095, climateM);
+	float moist = smoothstep(-0.11, 0.18, climateM + 0.06 * hummock);
+	float forest = smoothstep(0.02, 0.72, trees);
+	float gentle = 1.0 - smoothstep(0.04, 0.205, slopeAmount);
+	float ledges = smoothstep(0.056, 0.25, slopeAmount);
+	float aboveShore = smoothstep(1.9, 8.7, bank + 2.2 * hummock);
+	float highland = smoothstep(270.0, 590.0, heightAboveWater + 78.0 * breakup);
 
-	// Organic multi-scale tonal variation:
-	// - Meadows/soil use ORE's crisp 19m/64m/620m luminance modulation (preserving rich meadow chroma)
-	// - Rock/cliffs/foothills retain painterly warm-cool geological variation
-	// - Open sand dunes & beaches stay spotless and silky
-	float meadowToneMask = grassCoverage * (1.0 - smoothstep(0.20, 0.32, slopeAmount)) * (1.0 - cleanSandMask);
-	float oreMottle = 1.0 + bnoise * 0.14 + macroMeadow * 0.08 + (altNoise - 0.5) * 0.10;
-	float macro01 = clamp(macroNoise * 0.5 + 0.5, 0.0, 1.0);
-	float micro01 = clamp(microPatch * 0.5 + 0.5, 0.0, 1.0);
-	vec3 warmCoolShift = mix(vec3(0.90, 0.95, 1.02), vec3(1.10, 1.04, 0.90), macro01);
-	float patchTone = mix(0.90, 1.10, micro01);
-	float nonMeadowStrength = mix(0.36, 0.06, cleanSandMask) * (1.0 - meadowToneMask);
-	vec3 geoMod = mix(vec3(1.0), warmCoolShift * patchTone, nonMeadowStrength)
-		* (1.0 + breakup * mix(0.14, 0.025, cleanSandMask) * (1.0 - meadowToneMask));
-	fc *= mix(geoMod, vec3(oreMottle), meadowToneMask);
+	surfacePoint = vec3(xz.x, surfaceWorldY, xz.y);
+	axes = terrainNormal * terrainNormal;
+	axes *= axes;
+	// Only sample secondary planes when they can contribute. Suppress
+	// side projections across meadows, broad beaches and little ripples.
+	axes = max(axes - 0.019 * dot(axes, vec3(1.0)), vec3(0.0));
+	axes /= dot(axes, vec3(1.0));
+	distanceM = cameraDist;
+	normalFade = 1.0 - smoothstep(185.0, 850.0, cameraDist);
+	// Interleave two sets of scan origins. Each jumps to another patch
+	// only where the other scan has full coverage. Independent gradients
+	// keep pebbles and needles in focus across the changing offsets.
+	float patchNoise = texture2D(uMeadowNoise, xz / 17.7 + 0.21).r;
+	float phase = patchNoise * 5.3 + local.g * 1.27 + meadow + 0.41 * local.a;
+	variant = smoothstep(0.13, 0.87, 1.0 - abs(mod(phase, 2.0) - 1.0));
+	patchA = floor(0.5 * phase + 0.5) * vec2(9.517, -14.16);
+	patchB = floor(0.5 * phase) * vec2(-10.82, -2.61);
+	coarseWarp = meso.ga * 4.3 + region.gr * 10.0;
 
-	// Biome-coherent sandstone desert cliffs & cool alpine scree shading
-	float exposedRockMask = smoothstep(0.09, 0.24, slopeAmount);
-	if (exposedRockMask * climateDry > 0.01) {
-		vec3 sandstoneRock = fc * vec3(1.48, 1.12, 0.82) + vec3(0.032, 0.020, 0.010);
-		fc = mix(fc, sandstoneRock, exposedRockMask * climateDry * 0.82);
+	// A regional dip ties the sandstone beds together across adjacent walls.
+	float strata = heightAboveWater + 32.0 * sin(dot(xz, vec2(0.00049, -0.00029)))
+		+ 13.0 * region.g + 3.2 * meso.g + 0.47 * local.g;
+	vec4 cracks, ledge;
+	fractures(uDetailNoise, xz, heightAboveWater, region, meso, local, cracks, ledge);
+	fractureWarp = coarseWarp * 1.47 + vec2(9.2, 12.8) * cracks.ga + 4.7 * ledge.ga;
+	float joints = cracks.g + 0.56 * cracks.a + 0.13 * local.r;
+	float fissure = (1.0 - smoothstep(0.002, 0.081, abs(joints))) *
+		smoothstep(-0.17, 0.25, cracks.r + 0.41 * ledge.g);
+	float runnel = incisions(cracks, meso, ledge);
+
+	// A variable strand line at the water datum. Sheltered coves collect
+	// finer sand, exposed points and the backshore grade into shingle.
+	float shore = (1.0 - smoothstep(3.0, 18.0, heightAboveWater + 5.0 * hummock)) * gentle;
+	float exposed = 1.0 - smoothstep(0.32, 0.78, climateBeach + 0.19 * local.g + 0.24 * meso.g);
+	float wrack = smoothstep(0.04, 0.34, local.r + meso.b + 0.65 * meadow);
+	float shelf = (1.0 - smoothstep(41.0, 99.0, heightAboveWater)) * exposed * moist
+		* (1.0 - smoothstep(0.04, 0.55, grassCoverage));
+	float stone = shelf * smoothstep(0.4, 8.2, heightAboveWater + slopeAmount * 38.0 + 4.8 * local.a + 3.1 * meso.g);
+	float rockExposure = max(slopeAmount, 0.29 * stone);
+	float shingle = shore * mix(0.75, 1.0, exposed) * (1.0 - stone);
+	if (vLevels.x > 0.0) {
+		float gravel = 1.0 - smoothstep(0.65, 4.7, bank + 2.4 * hummock);
+		shingle = max(shingle, gravel * (1.0 - ledges) * (0.78 + 0.22 * wrack));
 	}
-	float desertFoothillW = climateDry * (1.0 - grassCoverage) * mountainTransition * (1.0 - exposedRockMask * 0.45);
-	if (desertFoothillW > 0.01) {
-		float screeVar = mix(0.82, 1.08, clamp(erosion * 0.70 + micro01 * 0.30, 0.0, 1.0));
-		fc *= mix(vec3(1.0), vec3(1.03, 0.94, 0.82) * screeVar, desertFoothillW * 0.55);
-	}
-	float alpineScreeMask = smoothstep(0.45, 0.50, normalizedHeight + breakup * 0.02)
-		* (1.0 - grassCoverage) * (1.0 - aridBiomeMask) * (1.0 - smoothstep(0.50, 0.55, normalizedHeight));
-	if (alpineScreeMask > 0.01) {
-		float lum = dot(fc, vec3(0.299, 0.587, 0.114));
-		vec3 coolScree = vec3(lum * 0.94, lum * 0.97, lum * 1.03);
-		fc = mix(fc, coolScree, alpineScreeMask * 0.65);
-	}
+	float sandBeach = (1.0 - exposed) * (1.0 - 0.70 * wrack * aboveShore);
+	float desertBench = smoothstep(93.0, 169.0, heightAboveWater + 31.0 * region.g + 19.0 * meso.r + 10.0 * local.g);
+	float dunes = max(arid, dry * (1.0 - highland)) * (1.0 - 0.76 * ledges)
+		* (1.0 - desertBench * (0.85 + 0.14 * wrack));
+	float shoreline = 1.0 - smoothstep(0.9, 4.5, bank + 1.2 * local.r);
 
-	// Warm sun-baked golden-olive tint along semi-arid steppe meadows bordering deserts
-	float steppeTintW = smoothstep(0.26, -0.08, climateM) * grassCoverage;
-	if (steppeTintW > 0.01) {
-		fc *= mix(vec3(1.0), vec3(1.13, 1.03, 0.78), steppeTintW * 0.48);
-	}
+	// Thin lenses of loose talus below the rock line. Moss grows on cool,
+	// humid outcrops. The exposed sedimentary cap is warm in the rain shadow.
+	float stony = (1.0 - grassCoverage) * (0.6 + 0.4 * highland);
+	float talus = smoothstep(0.03, 0.88, highland + ledges * 0.8 + 0.26 * hummock) * (1.0 - dry);
+	float scree = (0.38 + 0.55 * stony) * smoothstep(0.02, 0.17, slopeAmount + 0.06 * breakup)
+		* (1.0 - smoothstep(0.18, 0.39, slopeAmount)) * smoothstep(-0.4, 0.24, meso.b + local.b);
+	float apron = dry * desertBench * smoothstep(-0.26, 0.38, meso.a + 0.63 * local.g + 0.39 * meadow);
+	float debris = rockfall(heightAboveWater, slopeAmount, erosion, dry, forest, region, meso, local, runnel);
+	scree = max(scree, (apron * 0.89 + debris * 0.87) * (1.0 - ledges));
+	float sandstone = dry * max(0.36 * apron, smoothstep(0.012, 0.169, slopeAmount + breakupFine * 0.036));
+	float block = smoothstep(-0.39, 0.45, 0.78 * meso.r + local.g * 0.4 + region.g + 0.23 * terrainNormal.z);
+	float jointed = max(ledges, stone) * (1.0 - dry) * (0.12 + block * 0.71);
+	float bedsMask = sandstone * (0.14 + 0.42 * block) * smoothstep(-0.39, 0.29, ledge.g + meso.a);
+	float lichen = moist * (1.0 - highland * 0.78) * (1.0 - shoreline)
+		* smoothstep(-0.05, 0.34, local.g - terrainNormal.z * 0.11 + 0.25 * meso.b)
+		* smoothstep(0.025, 0.19, slopeAmount) * (1.0 - smoothstep(0.24, 0.63, slopeAmount)) * 0.69;
 
-	// Subtle horizontal geological strata on steep rock slopes (near/mid only)
-	float strataMask = cameraDist < 5000.0 ? smoothstep(0.16, 0.42, slopeAmount) : 0.0;
-	if (strataMask > 0.01) {
-		float strataWave = sin(surfaceWorldY * 0.14 + breakup * 5.2 + macroNoise * 2.4) * 0.5 + 0.5;
-		float fineStrata = sin(surfaceWorldY * 0.42 - breakup * 3.1) * 0.5 + 0.5;
-		float strataTone = mix(0.82, 1.14, strataWave * 0.7 + fineStrata * 0.3);
-		fc *= mix(1.0, strataTone, strataMask * 0.55);
-	}
+	float dryMeadow = (1.0 - dry) * aboveShore * (1.0 - debris);
+	float crag = smoothstep(0.05, 0.28, slopeAmount + 0.074 * local.r + 0.054 * cracks.g);
+	float turf = (1.0 - shoreline) * (1.0 - 0.77 * crag) * (1.0 - debris);
+	float underGrass = (1.0 - shoreline) * (1.0 - 0.48 * moist) * (1.0 - debris);
+	float heath = grassCoverage * aboveShore * gentle * (0.48 + forest * 0.43) * (1.0 - 0.62 * crag) * (1.0 - debris) *
+		smoothstep(-0.15, 0.49, meadow + local.g + meso.a * 0.59);
+	// Under closed woodland, mats of needles and broken twigs give way to
+	// moss on the damp side of hummocks. Fallen leaves follow sheltered groves.
+	float clonal = smoothstep(0.54, 0.73, vGrove + (0.4 - climateM) * 0.13)
+		* (1.0 - smoothstep(0.069, 0.129, heightAboveWater / uTerrainHeightScale + (hm.g - 0.5) * 0.025));
+	float duff = (0.77 + 0.23 * smoothstep(-0.36, 0.44, meso.a + local.r - meadow)) * aboveShore;
+	float groveFloor = forest * gentle * aboveShore * smoothstep(0.31, 0.77, grassCoverage);
+	float woodlandMoss = groveFloor * moist * smoothstep(-0.19, 0.31, meadow + 0.68 * local.g + 0.31 * meso.a);
+	float leafLitter = groveFloor * clonal * smoothstep(-0.42, 0.13, -meadow + 0.53 * local.r + 0.37 * meso.g);
 
-	float drySandMask = cleanSandMask * smoothstep(0.5, 5.5, heightAboveWater);
+	// Uneven snowline and wind-scoured ridges. Retain cornices and shaded
+	// gullies while the exposed faces of the same ridge shed snow.
+	vec2 drift = snowSite(normalizedHeight, terrainNormal, erosion, region, meso, local, cracks, ledge);
+	float snowHeight = drift.x;
+	float snowSlope = drift.y;
+	float snow = coverSnow(climateM, slopeAmount);
+	float drought = swardDryness(climateM, forest, meadowBreakup, local, meso);
 
-	// Wet shoreline darkening right above and below waterline (near/mid only)
-	float wetBand = cameraDist < 3500.0
-		? (1.0 - smoothstep(0.0, 3.2 + breakup * 1.2, heightAboveWater)) * smoothstep(-14.0, -0.5, heightAboveWater)
-		: 0.0;
-	fc *= mix(1.0, 0.62, wetBand);
+	float sunGrass = clamp(0.55 + 0.63 * meso.g + 0.42 * local.r + 0.35 * meadow, 0.0, 1.0);
+	float green = clamp(0.20 + 0.64 * moist + 0.32 * grassCoverage - 0.66 * dry - 0.32 * sunGrass, 0.0, 1.0);
+	vec3 grassTint = mix(vec3(1.16, 1.10, 0.88), vec3(0.44, 1.04, 0.61), green);
+	grassTint *= mix(0.84, 1.24, sunGrass) * mix(1.0, 0.74, forest);
+	grassTint *= mix(vec3(0.95, 0.98, 1.04), vec3(1.83, 1.17, 1.16), smoothstep(0.14, 0.82, drought));
+	vec3 heathTint = mix(vec3(1.16, 1.14, 1.30), vec3(0.65, 1.13, 1.62), green);
+	vec3 forestTint = mix(vec3(0.64, 0.64, 0.62), vec3(0.51, 0.74, 0.51), moist * sunGrass);
+	vec3 cliffTint = mix(vec3(0.38, 0.43, 0.48), vec3(0.86, 0.91, 0.97),
+		clamp(0.4 + meso.g + 0.32 * breakup + 0.53 * highland, 0.0, 1.0));
+	vec3 mesaTint = mix(vec3(0.86, 0.79, 0.81), vec3(1.19, 1.07, 0.92), clamp(0.54 + region.g, 0.0, 1.0));
+	vec3 screeTint = mix(vec3(1.0), vec3(0.99, 0.79, 0.69), dry);
+	vec3 soilTint = mix(vec3(1.0), vec3(1.09, 1.08, 1.05), dry * desertBench);
+	vec3 sandTint = mix(vec3(1.09, 1.05, 0.94), vec3(1.17, 0.97, 0.88), clamp(0.36 + region.r, 0.0, 1.0));
 
-	// Weather rain wetness & flat-ground puddle pooling (skipped on snow, underwater, & far horizon)
-	float snowMask = smoothstep(0.48, 0.55, normalizedHeight) * (1.0 - smoothstep(0.18, 0.36, slopeAmount)) * snowBiomeMask;
+	Choices choices = Choices(vec3(0.0), vec3(0.0), 1.0);
+	float snowMask = 0.0;
+	%%LAYER_BODY%%
+	Surface surf = combineLayers(layers);
+	vec3 fc = surf.color;
+	vec3 grad = surf.bump;
+	float drySandMask = dunes * gentle * (1.0 - grassCoverage) * (1.0 - snowMask);
+	float cleanSandMask = max(shore * sandBeach, drySandMask);
+
+	// A few resistant ledges, broad oxidation streaks, softer seams and
+	// occasional undercuts. Fine beds disappear as their footprint shrinks.
+	float scarp = max(ledges, stone) * (1.0 - snowMask);
+	float patina = (1.0 - smoothstep(2.0, 57.0, heightAboveWater + 13.4 * meso.a)) * (1.0 - dry);
+	vec3 rock = mix(vec3(0.55, 0.65, 0.80), vec3(1.34, 1.26, 1.11), runnel);
+	rock *= (1.0 - 0.45 * fissure) * (1.0 + 0.36 * ledge.r + 0.26 * cracks.b);
+	rock *= mix(vec3(1.0), vec3(0.57, 0.64, 0.70), patina);
+	rock *= mix(vec3(1.0), vec3(0.82, 0.87, 0.86), stone);
+	float layerDepth = strata + 2.9 * ledge.r + 0.47 * cracks.a;
+	float bandwidth = fwidth(layerDepth);
+	float laminae = sin(1.17 * layerDepth + 9.4 * ledge.g) * (1.0 - smoothstep(0.84, 3.9, bandwidth));
+	float seam = sin(0.067 * layerDepth + 0.74 * region.g) + 0.62 * sin(0.128 * layerDepth + 4.5 * ledge.g);
+	float ledgeEdge = smoothstep(0.49, 1.41, seam + 0.24 * ledge.r);
+	float strataGain = 0.77 + 0.16 * ledge.r + 0.034 * laminae + 0.32 * ledgeEdge;
+	// Resistant pale cap, iron-rich red member and cooler basal beds.
+	// Dark varnish streaks run down from breaks in the pale rim.
+	vec3 beds = mix(vec3(0.68, 0.72, 0.94), vec3(1.06, 0.81, 0.76), smoothstep(178.0, 194.0, layerDepth));
+	beds = mix(beds, vec3(1.19, 1.49, 1.70), smoothstep(264.0, 273.0, layerDepth));
+	beds *= 1.0 - 0.38 * (1.0 - runnel) * smoothstep(0.11, 0.39, -cracks.g + 0.29 * ledge.a);
+	rock *= mix(vec3(1.0), beds * strataGain, dry);
+	fc *= mix(vec3(1.0), rock, scarp);
+	grad += scarp * vec3(0.22 * cracks.b, 0.21 * ledge.r, 0.30 * cracks.g);
+	fc *= 1.0 + (0.21 * meso.r + 0.136 * local.g + 0.14 * region.r) * (1.0 - 0.56 * snowMask);
+
+	// Ripple trains fan out on slip faces and die into hardpan. Warp and
+	// change the spacing where two different wind directions overlap.
+	float wave = dot(xz, vec2(0.94, -0.34)) * 34.1 + 5.1 * local.r + 38.4 * local.g
+		+ 19.0 * meso.g + 21.7 * meadow + 3.4 * local.a;
+	float rippleStrength = drySandMask * (1.0 - smoothstep(0.48, 3.2, fwidth(wave)))
+		* smoothstep(-0.18, 0.35, meso.g + local.b - 0.77 * meadow);
+	float ripple = sin(wave) + 0.31 * sin(wave * 2.0 + 0.4) + 0.25 * sin(0.74 * wave + 9.5 * local.a);
+	grad.xz += vec2(0.94, -0.34) * ripple * rippleStrength * 0.119;
+
+	// Forest beyond the last crown LOD follows the same tree suitability
+	// as the streamed groves and fades continuously towards the horizon.
+	float shadowLoss = smoothstep(1650.0, 2490.0, cameraDist);
+	float crownLoss = smoothstep(2550.0, 4530.0, length(vRelPos * vec3(1.0, 0.52, 1.0)));
+	float distantPines = (0.43 * shadowLoss + 0.57 * crownLoss) * forest * grassCoverage * gentle;
+	vec3 spruce = vec3(0.037, 0.069, 0.041) * (1.0 + 0.42 * meso.r + 0.26 * local.g);
+	fc = mix(fc, spruce, distantPines);
+	float wetBand = 1.0 - smoothstep(0.34, 1.78, bank + 0.53 * (local.a + local.r));
+	float highTide = 1.0 - smoothstep(1.1, 4.6, heightAboveWater + 0.5 * ledge.r + 0.24 * breakupFine);
+	fc *= mix(vec3(1.0), vec3(0.38, 0.48, 0.32), scarp * highTide * exposed);
+	fc *= mix(vec3(1.0), vec3(0.46, 0.52, 0.56), wetBand);
+
+	// Reorient scan gradients into the tangent plane of the smooth atlas.
+	float grain = mix(0.59, 1.37, scarp) * mix(1.0, 0.48, snowMask);
+	grad -= terrainNormal * dot(terrainNormal, grad);
+	vec3 fn = normalize(terrainNormal + grad * grain);
+	fc *= 1.0 + (surf.height - 0.5) * mix(0.44, 0.16, snowMask);
+
 	float weatherWet = cameraHorizDist < 1200.0
-		? uWetRoad * smoothstep(0.0, 1.5, heightAboveWater) * (1.0 - snowMask)
+		? uWetRoad * smoothstep(0.0, 1.5, bank) * (1.0 - snowMask) * (1.0 - smoothstep(760.0, 1200.0, cameraHorizDist))
 		: 0.0;
 	float puddlePools = 0.0;
 	if (weatherWet > 0.005) {
-		puddlePools = weatherWet * puddleFlatness(terrainNormal.y) * puddlePatch(meadowBreakup) * (1.0 - cleanSandMask * 0.7);
-		fc *= 1.0 - weatherWet * (0.24 + 0.21 * puddlePools);
+		// Water penetrates moss, litter, sand and deep turf. Broad pools
+		// only survive on exposed, nearly level patches of stone or mud.
+		float porous = max(cleanSandMask, max(groveFloor, grassCoverage * gentle));
+		float basin = puddlePatch(meadowBreakup + 0.18 * (patchNoise - 0.5) + 0.11 * (0.5 - surf.height));
+		puddlePools = weatherWet * puddleFlatness(terrainNormal.y) * basin * (1.0 - 0.95 * porous);
+		fc *= 1.0 - weatherWet * (0.18 + 0.26 * puddlePools);
 		fn = normalize(mix(fn, terrainNormal, puddlePools * 0.70));
 	}
 
 	// ---------------------------------------------------------------
-	// Lighting — Three.js Lambert/Hemisphere + CSM + full ORE bounce & cloud shadows
+	// Lambertian diffuse, sky fill, contact and terrain shadows
 	// ---------------------------------------------------------------
 	vec3 worldNormal = normalize(fn);
 	vec3 normal = normalize(mat3(viewMatrix) * worldNormal);
@@ -355,14 +319,13 @@ void main() {
 	float directVis = cShadow * tShadow;
 	reflectedLight.directDiffuse *= directVis;
 
-	// Emphasize geological crevice relief on steep eroded rock/slopes while
-	// keeping rolling meadows and open dunes luminous and true to ORE's exposure
+	// Reduce cavity darkening on loose deposits.
 	float aoRelief = (1.0 - cleanSandMask * 0.85) * mix(0.24, 1.0, smoothstep(0.05, 0.22, slopeAmount));
 	float creviceAO = mix(1.0, mix(0.72, 1.10, erosion), aoRelief);
 	float cavityDarken = mix(1.0, mix(0.84, 1.05, erosion), aoRelief);
 
 	vec3 finalColor = reflectedLight.directDiffuse * cavityDarken
-		+ (reflectedLight.indirectDiffuse + fc * uBounceColor) * creviceAO;
+		+ (reflectedLight.indirectDiffuse * 1.23 + fc * uBounceColor * 1.35) * creviceAO;
 
 	// Physically-motivated specular sheen: wet shoreline, dunes, snow, & rain puddles (near/mid only)
 	if (cameraDist < 5500.0) {
@@ -373,27 +336,25 @@ void main() {
 		float ndotl = max(dot(worldNormal, sunDirN), 0.0);
 		float fresnel = pow(1.0 - max(dot(worldNormal, viewDir), 0.0), 4.0);
 
-		float wetSpec = pow(ndoth, 96.0) * wetBand * ndotl * (0.35 + 0.85 * fresnel);
+		float sheenFade = 1.0 - smoothstep(3800.0, 5500.0, cameraDist);
+		float shoreSheen = sheenFade * wetBand * (1.0 - scarp) * (0.34 + 0.66 * fresnel);
+		finalColor += shoreSheen * uApSkyE * 0.13;
+		float wetSpec = pow(ndoth, mix(142.0, 38.0, surf.rough)) * wetBand * ndotl * (0.35 + 0.85 * fresnel);
 		float duneSheen = pow(ndoth, 18.0) * drySandMask * ndotl * (0.06 + 0.14 * fresnel);
 		float snowSheen = pow(ndoth, 36.0) * snowMask * ndotl * (0.12 + 0.25 * fresnel);
-		finalColor += uSunColor * directVis * (wetSpec * 0.85 + duneSheen * 0.32 + snowSheen * 0.55);
+		finalColor += sheenFade * uSunColor * directVis * (wetSpec * 0.85 + duneSheen * 0.32 + snowSheen * 0.55);
 
 		if (weatherWet > 0.005) {
 			float wFresnel = wetFresnel(worldNormal, viewDir);
-			vec3 rainSky = wetSkyColor(uApSkyE * 2.2);
-			float sheenAmt = weatherWet * (0.14 + 0.62 * puddlePools) * wFresnel;
+			vec3 rainSky = wetSkyColor(uApSkyE * 1.42);
+			float film = mix(0.12, 0.031, max(grassCoverage, surf.rough));
+			float sheenAmt = weatherWet * (film + 0.57 * puddlePools) * wFresnel * (1.0 - 0.87 * forest);
 			finalColor = mix(finalColor, rainSky, clamp(sheenAmt, 0.0, 0.72));
 		}
 	}
 
-	// ---------------------------------------------------------------
-	// ORE Analytic 3-layer Aerial Perspective (Rayleigh + Mie + Haze)
-	// ---------------------------------------------------------------
-	vec3 apInscatter;
-	vec3 apT = aerialPerspective(vWorldPos, cameraPosition, uHazeDensity, apInscatter);
-	finalColor = finalColor * apT + apInscatter;
-
-	gl_FragColor = vec4(finalColor, 1.0);
+	finalColor = mix(finalColor, seabed, attenuation);
+	gl_FragColor = vec4(finalColor * apT + apInscatter, 1.0);
 
 	#include <tonemapping_fragment>
 	#include <colorspace_fragment>

@@ -1,4 +1,4 @@
-import { DataTexture, LinearFilter, RGBAFormat, RepeatWrapping, UnsignedByteType } from 'three'
+import { Data3DTexture, DataTexture, LinearFilter, RedFormat, RGBAFormat, RepeatWrapping, UnsignedByteType } from 'three'
 
 /**
  * Tileable 256×256 RGBA cloud noise generated on CPU at startup:
@@ -128,6 +128,55 @@ function addWorleyOctave(out, period, seed, weight) {
 }
 
 let cached = null
+
+// Tileable 3D billows. Splat each cell's nearest-point distance into its
+// bounding box, visiting only the texels it can influence. A single R8
+// volume shared by all the passes costs 108 KiB.
+let volume = null
+export function getCloudDetailVolume() {
+	if (volume) return volume
+	const n = 48
+	const data = new Uint8Array(n ** 3)
+	const distances = new Float32Array(data.length)
+	function addLayer(period, seed, weight) {
+		distances.fill(1)
+		const radius = n / period
+		for (let k = 0; k < period; k++) {
+			for (let j = 0; j < period; j++) {
+				for (let i = 0; i < period; i++) {
+					const slice = k * period + j
+					const x = (i + hash(i, slice, seed)) * radius
+					const y = (j + hash(i, slice, seed + 7)) * radius
+					const z = (k + hash(i, slice, seed + 21)) * radius
+					for (let w = Math.ceil(z - radius); w <= z + radius; w++) {
+						const dz = (w - z) / radius
+						const plane = ((w + n) % n) * n * n
+						for (let v = Math.ceil(y - radius); v <= y + radius; v++) {
+							const dy = (v - y) / radius
+							const d = dz * dz + dy * dy
+							if (d >= 1) continue
+							const start = plane + ((v + n) % n) * n
+							for (let u = Math.ceil(x - radius); u <= x + radius; u++) {
+								const dx = (u - x) / radius
+								const index = start + ((u + n) % n)
+								distances[index] = Math.min(distances[index], d + dx * dx)
+							}
+						}
+					}
+				}
+			}
+		}
+		for (let i = 0; i < data.length; i++) data[i] += (1 - Math.sqrt(distances[i])) * weight
+	}
+	addLayer(5, 534, 169)
+	addLayer(10, 737, 86)
+	volume = new Data3DTexture(data, n, n, n)
+	volume.format = RedFormat
+	volume.wrapS = volume.wrapT = volume.wrapR = RepeatWrapping
+	volume.minFilter = volume.magFilter = LinearFilter
+	volume.needsUpdate = true
+	return volume
+}
 
 export function getCloudNoiseTexture() {
 	if (cached) return cached

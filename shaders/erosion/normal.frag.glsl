@@ -1,9 +1,14 @@
-// Derives surface normals + slope from a slot in the unified heightmap atlas
-// via central differences and packs into RGBA: RGB = normal * 0.5 + 0.5, A = slopeAmount.
+// RGBA16F. The stereographic projection of an upward-facing normal fits in
+// two signed channels. Cache the regional moisture and beach fields alongside
+// it so geometry LOD, reflection and grass all see the same habitat.
 // Clamps sample UVs inside the current atlas slot's texel bounds so apron texels
 // never bleed across neighboring root slots.
 
+CLIMATE_CODE
+
 uniform sampler2D uHeightmap;
+uniform vec2 uGridOrigin;
+uniform float uTerrainSize;
 uniform float uHeightScale;
 uniform float uTexelWorldSize;
 uniform float uAtlasSize;
@@ -32,6 +37,8 @@ void main() {
 		-(hU - hD) / spanZ
 	));
 
-	// RGB = packed world normal in [0, 1], A = slopeAmount (1.0 - normal.y)
-	gl_FragColor = vec4(normal * 0.5 + 0.5, 1.0 - normal.y);
+	vec2 grid = uGridOrigin + (uv - uSlotUvBounds.xy) * uAtlasSize;
+	vec2 p = grid * uTexelWorldSize / uTerrainSize + climateSeedOffset();
+	float moisture = climateMoisture(p);
+	gl_FragColor = vec4(normal.xz / (1.0 + normal.y), moisture, climateBeachW(p, moisture));
 }

@@ -4,13 +4,29 @@ import { AdditiveBlending, BufferAttribute, BufferGeometry, Color, ShaderMateria
 
 import { WIND_PARTICLES } from '../config/environment'
 import { NO_REFLECTION_LAYER } from '../config/renderer'
+import { useTerrainContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
 import { getLighting, weatherFrame } from '../store/environmentStore'
 import { currentWindSpeed, currentWindTime, windVector } from '../utils/environment/windField'
+import { smoothstep } from '../utils/math'
+import { createSeededRandom } from '../utils/seededRandom'
+import { sampleMoisture } from '../utils/terrain/climate'
 
-/**
- * Drifting backlit wind motes around the camera (exact port of offroadearth WindParticles.tsx).
- */
+// Fade the world-space pollen volume out at shorelines, above the canopy
+// and across the same arid and alpine transitions used by the ground cover.
+function pollenCover(terrain, { x, y, z }) {
+	if (!terrain.coreReady) return 0
+	const ground = terrain.getHeight(x, z)
+	const sea = terrain.waterHeight * terrain.terrainHeightScale
+	if (y - ground >= 19 || ground <= sea + 1) return 0
+	const state = useTerrainStore.getState()
+	const moisture = smoothstep(-0.08, 0.14, sampleMoisture(x, z, state))
+	const treeline = 1 - smoothstep(state.grassHeight - 0.04, state.grassHeight, ground / terrain.terrainHeightScale)
+	const canopy = smoothstep(0.54, 0.87, terrain.sampleChannel(x, z, 3))
+	const meadow = smoothstep(0.34, 0.78, terrain.sampleChannel(x, z, 2))
+	const height = 1 - smoothstep(3 + 5 * canopy, 8 + 11 * canopy, y - ground)
+	return smoothstep(1, 8, ground - sea) * height * moisture * treeline * Math.max(canopy, meadow)
+}
 
 const vertexShader = /* glsl */ `
 uniform float uSize;
@@ -22,6 +38,7 @@ uniform vec3 uDrift;
 uniform float uTurbulence;
 uniform float uOpacity;
 uniform float uLight;
+uniform vec3 uSun;
 
 attribute float aScale;
 attribute float aSeed;
@@ -48,8 +65,8 @@ void main() {
 	float nearFade = smoothstep(1.0, 4.0, dist);
 	vFade = farFade * nearFade;
 
-	float twinkle = 0.6 + 0.4 * sin(uTime * 1.3 + aSeed * 43.0);
-	vBright = (0.35 + 0.65 * fract(aSeed * 7.31)) * twinkle;
+	float backlight = smoothstep(0.18, 0.96, dot(uSun, wrapped / max(dist, 0.01)));
+	vBright = (0.12 + 0.88 * backlight) * aSeed;
 
 	gl_Position = projectionMatrix * mvPosition;
 	if (vFade * vBright * uOpacity * uLight < 0.004) {
@@ -58,7 +75,7 @@ void main() {
 		return;
 	}
 	float sizePx = uSize * aScale * uPixelRatio * (300.0 / -mvPosition.z);
-	gl_PointSize = clamp(sizePx, 0.0, 22.0 * uPixelRatio);
+	gl_PointSize = clamp(sizePx, 1.0, 3.0 * uPixelRatio);
 }
 `
 
@@ -85,6 +102,8 @@ void main() {
 `
 
 const WindParticles = () => {
+	const terrain = useTerrainContext()
+	const seed = useTerrainStore((s) => s.worldSeed)
 	const dpr = useThree((state) => state.viewport.dpr)
 	const performanceDegraded = useTerrainStore((s) => s.performanceDegraded)
 	const pointsRef = useRef(null)
@@ -95,6 +114,7 @@ const WindParticles = () => {
 	const count = performanceDegraded ? WIND_PARTICLES.countDegraded : WIND_PARTICLES.count
 
 	const { geometry, material } = useMemo(() => {
+		const random = createSeededRandom(seed ^ 0x9177)
 		const maxCount = WIND_PARTICLES.count
 		const r = WIND_PARTICLES.boxRadius
 		const positions = new Float32Array(maxCount * 3)
@@ -102,14 +122,14 @@ const WindParticles = () => {
 		const seeds = new Float32Array(maxCount)
 		const phases = new Float32Array(maxCount * 3)
 		for (let i = 0; i < maxCount; i++) {
-			positions[i * 3] = (Math.random() * 2 - 1) * r
-			positions[i * 3 + 1] = (Math.random() * 2 - 1) * r
-			positions[i * 3 + 2] = (Math.random() * 2 - 1) * r
-			scales[i] = 0.35 + Math.pow(Math.random(), 2.2) * 1.1
-			seeds[i] = Math.random()
-			phases[i * 3] = Math.random() * Math.PI * 2
-			phases[i * 3 + 1] = Math.random() * Math.PI * 2
-			phases[i * 3 + 2] = Math.random() * Math.PI * 2
+			positions[i * 3] = (random() * 2 - 1) * r
+			positions[i * 3 + 1] = (random() * 2 - 1) * r
+			positions[i * 3 + 2] = (random() * 2 - 1) * r
+			scales[i] = 0.35 + Math.pow(random(), 2.2) * 1.1
+			seeds[i] = random()
+			phases[i * 3] = random() * Math.PI * 2
+			phases[i * 3 + 1] = random() * Math.PI * 2
+			phases[i * 3 + 2] = random() * Math.PI * 2
 		}
 		const geo = new BufferGeometry()
 		geo.setAttribute('position', new BufferAttribute(positions, 3))
@@ -119,13 +139,14 @@ const WindParticles = () => {
 
 		const mat = new ShaderMaterial({
 			uniforms: {
-				uSize: { value: WIND_PARTICLES.size * 20 },
+				uSize: { value: WIND_PARTICLES.size * 4 },
 				uPixelRatio: { value: Math.min(typeof window !== 'undefined' ? window.devicePixelRatio : 1, 2) },
 				uBoxRadius: { value: r },
 				uFadeStart: { value: WIND_PARTICLES.fadeStart },
-				uColor: { value: new Color(WIND_PARTICLES.color) },
+				uColor: { value: new Color(WIND_PARTICLES.color).multiply(new Color(1, 0.86, 0.56)) },
 				uOpacity: { value: WIND_PARTICLES.opacity },
-				uLight: { value: 1 },
+				uLight: { value: 0 },
+				uSun: { value: new Vector3() },
 				uTime: { value: 0 },
 				uDrift: { value: drift },
 				uTurbulence: { value: WIND_PARTICLES.turbulence },
@@ -138,7 +159,7 @@ const WindParticles = () => {
 			fog: false,
 		})
 		return { geometry: geo, material: mat }
-	}, [drift])
+	}, [drift, seed])
 
 	useEffect(() => {
 		material.uniforms.uPixelRatio.value = dpr
@@ -152,23 +173,23 @@ const WindParticles = () => {
 		}
 	}, [geometry, material])
 
-	useFrame((_, dt) => {
-		geometry.setDrawRange(0, count)
-		if (!WIND_PARTICLES.enabled) return
+	useFrame(({ camera }, dt) => {
+		if (!pointsRef.current) return
 		const clampedDt = Math.min(dt, 0.05)
 		particleClock.elapsed += clampedDt
 		material.uniforms.uTime.value = particleClock.elapsed
 
 		const lighting = getLighting()
-		const rain = weatherFrame.atmosphere.rain
-		const windSpeed = currentWindSpeed()
-		const dryGale = (1 - rain) * Math.min(1, Math.max(0, (windSpeed - 3.5) / 8.5))
-		const rainWash = Math.max(0.18, 1 - rain * 0.82)
-		const baseLight = Math.min(1, lighting.lightIntensity + lighting.ambientScale)
-		material.uniforms.uLight.value = baseLight * rainWash
-		material.uniforms.uSize.value = WIND_PARTICLES.size * 20 * (1 + dryGale * 0.28)
-		material.uniforms.uOpacity.value = WIND_PARTICLES.opacity * (1 + dryGale * 0.32)
-		material.uniforms.uTurbulence.value = WIND_PARTICLES.turbulence * (1 + Math.min(1.4, windSpeed * 0.11))
+		const sun = lighting.sunDirection
+		const dry = 1 - smoothstep(0, 0.2, weatherFrame.wetness)
+		const light = smoothstep(0.01, 0.14, sun.y) * weatherFrame.atmosphere.sunScale * dry
+		const strength = light > 0 ? light * pollenCover(terrain, camera.position) : 0
+		pointsRef.current.visible = strength > 0.01
+		if (!pointsRef.current.visible) return
+		geometry.setDrawRange(0, count)
+		material.uniforms.uSun.value.copy(sun)
+		material.uniforms.uLight.value = strength
+		material.uniforms.uTurbulence.value = WIND_PARTICLES.turbulence * (1 + Math.min(1.4, currentWindSpeed() * 0.11))
 
 		windVector(currentWindTime(), wind)
 		drift.addScaledVector(wind, clampedDt)

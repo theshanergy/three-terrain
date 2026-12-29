@@ -2,9 +2,21 @@
 // Spatial subdivision, 3D AABB SSE refinement, bitpacked neighbor edge stitching,
 // and zero-allocation sub-grid bounds queries.
 
-const ROOT_HASH_BIAS = 32768
-const ROOT_HASH_STRIDE = 65536
-const ROOT_TIER_STRIDE = ROOT_HASH_STRIDE * ROOT_HASH_STRIDE // 2^32
+// 22 bits per axis plus the LOD fit exactly in a JS number. At the finest
+// 32 m spacing this covers ±67,108 km without per-edge string allocation.
+const GRID_STRIDE = 4194304
+const GRID_BIAS = GRID_STRIDE / 2
+const TIER_STRIDE = GRID_STRIDE * GRID_STRIDE
+
+export const getRootIdFromGrid = (gridX, gridZ, tier = 0) =>
+	tier * TIER_STRIDE + (gridX + GRID_BIAS) * GRID_STRIDE + (gridZ + GRID_BIAS)
+
+// Extra samples where the near detail atlas can still resolve an outcrop.
+// The split distance is a function of tile width, shared by every point on
+// the same LOD boundary. Terrain uses the very same distance for geomorphing.
+export function reliefRange(width, scale) {
+	return width * scale * (width <= 128 ? 2.05 : width === 256 ? 1.70 : width === 512 ? 1.29 : 1)
+}
 
 const _nodeBounds = { minY: 0, maxY: 0, minAllowedSize: 32 }
 
@@ -15,7 +27,7 @@ export class QuadtreeNode {
 		this.size = size
 		this.lod = lod
 		this.children = null
-		this.key = `qt_${lod}_${Math.floor(centerX)}_${Math.floor(centerZ)}`
+		this.key = getRootIdFromGrid(Math.floor(centerX / size), Math.floor(centerZ / size), lod)
 	}
 
 	getDistanceSq(viewerPos, minY = 0, maxY = 0) {
@@ -44,7 +56,7 @@ export class QuadtreeNode {
 		}
 
 		if (this.children) {
-			const mergeDist = this.size * splitFactor * hysteresis
+			const mergeDist = reliefRange(this.size, splitFactor) * hysteresis
 			if (this.size <= effectiveMinSize || this.getDistanceSq(viewerPos, minY, maxY) > mergeDist * mergeDist) {
 				this.children = null
 			} else {
@@ -53,7 +65,7 @@ export class QuadtreeNode {
 				}
 			}
 		} else if (this.size > effectiveMinSize) {
-			const splitDist = this.size * splitFactor
+			const splitDist = reliefRange(this.size, splitFactor)
 			if (this.getDistanceSq(viewerPos, minY, maxY) < splitDist * splitDist) {
 				const halfSize = this.size * 0.5
 				const q = halfSize * 0.5
@@ -91,15 +103,14 @@ export function getEdgeStitchMask(node, allNodes, maxNodeSize) {
 	const halfSize = node.size * 0.5
 
 	const checkEdge = (x, z) => {
-		let checkSize = node.size * 2
-		let checkLod = node.lod + 1
+		let checkSize = node.size
+		let checkLod = node.lod
 		while (checkSize <= maxNodeSize) {
-			const nodeX = Math.floor(x / checkSize) * checkSize + checkSize * 0.5
-			const nodeZ = Math.floor(z / checkSize) * checkSize + checkSize * 0.5
-			const neighbor = allNodes.get(`qt_${checkLod}_${Math.floor(nodeX)}_${Math.floor(nodeZ)}`)
-			if (neighbor && !neighbor.children) {
-				return Math.round(checkSize / node.size)
-			}
+			const key = getRootIdFromGrid(Math.floor(x / checkSize), Math.floor(z / checkSize), checkLod)
+			// collectLeaves includes internal nodes. If one covers this position,
+			// all of its ancestors must also be split.
+			const neighbor = allNodes.get(key)
+			if (neighbor) return neighbor.children ? 1 : checkSize / node.size
 			checkSize *= 2
 			checkLod++
 		}
@@ -162,9 +173,6 @@ export function querySubGridBounds(entry, minX, minZ, tileSize, subGridSize, out
 	return true
 }
 
-export const getRootIdFromGrid = (gridX, gridZ, tier = 0) =>
-	tier * ROOT_TIER_STRIDE + (gridX + ROOT_HASH_BIAS) * ROOT_HASH_STRIDE + (gridZ + ROOT_HASH_BIAS)
-
 export const getWorldRootGridCoords = (worldX, worldZ, rootSize) => ({
 	x: Math.floor(worldX / rootSize),
 	z: Math.floor(worldZ / rootSize),
@@ -185,4 +193,4 @@ export const getRootDescriptorForGrid = (gridX, gridZ, size, tier = 0) => {
 }
 
 export const getNestedHorizonRadius = (baseRootSize, tierCount) =>
-	baseRootSize * Math.pow(2, Math.max(1, Math.floor(tierCount)))
+	baseRootSize * 1.875 * Math.pow(2, Math.max(0, Math.floor(tierCount) - 1))

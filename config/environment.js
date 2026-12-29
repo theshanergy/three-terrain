@@ -1,7 +1,4 @@
-// ---------------------------------------------------------------------------
-// Direct port of offroadearth's lighting, atmosphere, cloud, wind, and weather
-// configuration (src/config/environment.ts + SKY/FOG/CLOUDS/WIND from terrain.ts).
-// ---------------------------------------------------------------------------
+// World lighting, atmospheric scattering, cloud, wind and weather settings.
 
 export const WORLD_ORIGIN = {
 	// Whistler, BC — matches offroadearth's hero lighting calibration latitude/longitude
@@ -33,6 +30,10 @@ export const LIGHT_SCENE_DAY = {
 
 export const EXPOSURE = {
 	adaptation: 0.35,
+	// Partial adaptation to the loss of the direct beam under a cloud deck.
+	// Keep a storm visibly darker than an open sky after the eye adjusts.
+	weatherAdaptation: 0.56,
+	nightGain: 1.28,
 	min: 0.9,
 	max: 1.55,
 	glare: 0.14,
@@ -45,7 +46,7 @@ export const WEATHER_PRESETS = {
 	cloudy: { label: 'Cloudy', rain: 0, coverage: 0.62, sunScale: 0.82, hemisphereScale: 1.15, envScale: 1.1, fogScale: 1.35, cloudAmbientScale: 1.35 },
 	overcast: { label: 'Overcast', rain: 0, coverage: 0.8, sunScale: 0.22, hemisphereScale: 1.45, envScale: 1.25, fogScale: 1.9, cloudAmbientScale: 2.2 },
 	showers: { label: 'Showers', rain: 0.47, coverage: 0.88, sunScale: 0.14, hemisphereScale: 1.22, envScale: 1.02, fogScale: 4.8, cloudAmbientScale: 1.25 },
-	storm: { label: 'Storm', rain: 1, coverage: 1, sunScale: 0.015, hemisphereScale: 0.72, envScale: 0.72, fogScale: 11.5, cloudAmbientScale: 0.56 },
+	storm: { label: 'Storm', rain: 1, coverage: 1, sunScale: 0.025, hemisphereScale: 1.06, envScale: 0.88, fogScale: 11.5, cloudAmbientScale: 0.57 },
 }
 
 export const RAIN_CLOUD_BASE_DROP = 680
@@ -89,6 +90,7 @@ export const FOG = {
 export const CLOUDS = {
 	baseAltitude: 2400,
 	topAltitude: 3700,
+	rainTopDrop: 120,
 	scale: 9000,
 	sigma: 0.012,
 	driftSpeed: 12,
@@ -101,10 +103,9 @@ export const CLOUDS = {
 
 export const CLOUD_SHADOWS = {
 	enabled: true,
-	scale: 520,
-	driftSpeed: 9,
-	strength: 0.32,
-	coverage: [0.6, 0.85],
+	// Project the lower, wider part of the bank toward the surface.
+	heightFraction: 0.2,
+	strength: 0.26,
 }
 
 export const WIND = {

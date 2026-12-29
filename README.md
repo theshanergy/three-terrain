@@ -1,25 +1,32 @@
 # Three Terrain
 
-A GPU-driven infinite procedural terrain engine built with Three.js, React Three Fiber, and WebGL2. Features hydraulic erosion heightfields, multi-biome climate zones, single-draw instanced quadtree LOD terrain and water, chunked dual-LOD grass, instanced LOD forests, and real-time Cascaded Shadow Maps.
+Explore a seeded backcountry world in Three.js, React Three Fiber and WebGL2. Terrain, water, weather and vegetation share the same elevation and climate fields. The reference world starts near forest, coastal stacks, alpine meadows and glacial lakes. Changing the seed creates new landforms and habitats.
 
-## Architecture Highlights
+## Exploring
 
-- **Unified GPU Root Terrain Atlas**: Active quadtree roots (`2048m` chunks) share a single pooled `2048×2048` RGBA32F heightmap atlas and companion `2048×2048` RGBA16F normal+slope atlas (`16×16 = 256` slots). Each `128×128` slot carries a 1-texel apron so bilinear height sampling and central-difference normals are seamless across root boundaries with zero per-root FBO/material churn.
-- **Single-Draw GPU-Instanced Quadtree Terrain**: All visible terrain tiles render in **1 instanced draw call** using a shared unit grid displaced directly from the Root Atlas in the vertex shader, with exact GPU edge stitching along coarser-LOD seams and tight per-tile 3D AABB frustum culling (for both the main camera and water reflection pass).
-- **Single-Draw GPU-Instanced Water & Smart Reflections**: All visible water tiles render in **1 instanced draw call** with Gerstner waves, per-pixel atlas depth for crisp coastlines, animated shoreline foam, Fresnel sky + planar reflections, sun specular glints, and automatic inland reflection skipping when no water is in view.
-- **Chunked Dual-LOD Frustum- & Biome-Culled Grass**: `32m × 32m` world-snapped grass cells split across two instanced LOD rings (4-segment near / 2-segment far, single-sided `DoubleSide` geometry), frustum- and biome-culled on CPU from each root's `8×8` occupancy grid, sampling the unified Root Atlas for exact surface anchoring and driven live by the `grass` layer's blend thresholds.
-- **Zero-Recompile Live Material Editing**: Terrain layers, blend thresholds, tints, UV scales, opacities, and water parameters update live uniforms without recompiling shaders or re-downloading textures. Includes branch early-out for inactive layers, dual-scale rotated anti-tiling, slope-aware cliff projection, erosion crevice AO, and sun-inscattered aerial perspective fog.
-- **Optimized Instanced Forest Streaming**: Pre-baked GLTF child transforms, alpha-cutout foliage/billboards for accurate leaf-shaped CSM shadows, O(1) root and sub-block empty skipping, inline TRS matrix generation, and shadow-range bucket splitting so distant billboard forests outside CSM range don't pay shadow-pass overhead.
+Open **World → Find Scenic Vista** to move through the current region. The tour looks for ridgelines, forest openings, wildflowers and views across water. Changing regions, the seed or terrain settings starts a new search. Scroll down to walking speed for a 1.72 m eye height. The minimum speed is 1.4 m/s.
+
+See the [backcountry field notes](BACKCOUNTRY.md) for locations, sources, performance measurements and test commands.
+
+## Rendering
+
+- Nested 2 km terrain roots and 512 m detail windows share a pool of 256 GPU atlas slots. The terrain grid stitches adjacent levels, blends between fine and coarse surfaces, and draws near slopes first. The same bed supplies the main view and reflection.
+- The terrain material selects the three strongest local deposits from 18 scanned surfaces. It projects grain across cliffs, varies strata with geology, and uses moisture, erosion, snow and canopy cover to distribute the surface layers.
+- A flood search finds enclosed basins. All water surfaces share one instanced draw. A single planar mirror follows the closest visible water with hysteresis. Wave response depends on wind, depth and shelter.
+- Seeded tree stands retain their species and dimensions across detail levels. Near meshes transition to view-dependent crowns. Grass, reeds, wildflowers, fallen wood and stones use smaller patches anchored to terrain triangles.
+- Filtered cascaded shadows, atmospheric scattering, cloud cover and precipitation respond to environmental controls. A temporal resolve combines jittered linear HDR frames and contact shading before tone mapping.
 
 ## Controls
 
-- **Click Canvas**: Lock pointer for FPS free-fly mode (`Esc` to release)
-- **Right-Click Drag**: Look around freely without locking pointer (keeps cursor available for Controls)
-- **WASD / Arrow Keys**: Move
-- **Q / E / Space**: Descend / Ascend
-- **Shift**: Speed boost
-- **Scroll Wheel**: Adjust flight speed
-- **H**: Toggle telemetry HUD
+| Input | Action |
+| --- | --- |
+| Click canvas / Esc | Lock / release pointer |
+| Right-drag | Look without pointer lock |
+| WASD or arrows | Move |
+| Q / E or Space | Descend / ascend |
+| Shift | Speed boost |
+| Scroll wheel | Adjust travel speed |
+| H | Toggle telemetry |
 
 ## Getting Started
 

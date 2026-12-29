@@ -1,7 +1,7 @@
 import { Suspense, useEffect, lazy } from 'react'
 import { Canvas } from '@react-three/fiber'
 import { PerformanceMonitor } from '@react-three/drei'
-import { ACESFilmicToneMapping, PCFSoftShadowMap } from 'three'
+import { ACESFilmicToneMapping, PCFShadowMap } from 'three'
 
 import { SKY } from '../config/environment'
 import { installAerialPerspective } from '../utils/environment/aerialPerspective'
@@ -11,6 +11,7 @@ import { TerrainProvider, useTerrainContext } from '../context/TerrainContext'
 import Sun from './Sun'
 import Sky from './Sky'
 import Terrain from './Terrain'
+import SceneResolve from './SceneResolve'
 import WeatherEffects from './WeatherEffects'
 import WindParticles from './WindParticles'
 import Camera from './Camera'
@@ -60,11 +61,11 @@ const ThreeCanvas = () => {
 				onCreated={exposeState}
 				gl={{
 					alpha: false,
-					antialias: true,
+					antialias: false,
 					toneMapping: ACESFilmicToneMapping,
 					toneMappingExposure: SKY.exposure,
 				}}
-				shadows={{ enabled: !performanceDegraded, type: PCFSoftShadowMap }}
+				shadows={{ enabled: !performanceDegraded, type: PCFShadowMap }}
 				dpr={performanceDegraded ? 1 : [1, 1.5]}
 				className='pointer-events-auto'
 			>
@@ -89,6 +90,7 @@ const ThreeCanvas = () => {
 						<Terrain />
 						<WeatherEffects />
 						<WindParticles />
+						<SceneResolve />
 						<SceneReady />
 					</Suspense>
 				</TerrainProvider>

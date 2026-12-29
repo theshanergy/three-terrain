@@ -1,15 +1,9 @@
 {
   "generatorVersion": 2,
-  "source": "public/models/environment/pine_trees.glb",
-  "sourceSha256": "45edff2607fef346d18eb5a99bbec339198200fd6f5192e2def29cdd557c8f43",
   "width": 1024,
   "height": 2048,
   "tileSize": 128,
   "padding": 4,
-  "uBounds": [
-    0.1875,
-    0.8125
-  ],
   "azimuths": [
     0,
     45,
@@ -42,7 +36,8 @@
         0.029952942684020822,
         0.04406860780124157,
         0.011452470822266754
-      ]
+      ],
+      "halfWidth": 0.3125
     },
     {
       "name": "pine_large_02",
@@ -57,7 +52,8 @@
         0.03164549283620514,
         0.04566628278190016,
         0.012273502318525597
-      ]
+      ],
+      "halfWidth": 0.3125
     },
     {
       "name": "pine_medium",
@@ -72,7 +68,8 @@
         0.03339993459006288,
         0.049285807090353274,
         0.012648652578229547
-      ]
+      ],
+      "halfWidth": 0.3125
     },
     {
       "name": "pine_dead",
@@ -87,7 +84,14 @@
         0.028293406328597018,
         0.04032105288840014,
         0.011080689547792474
-      ]
+      ],
+      "halfWidth": 0.3125
+    }
+  ],
+  "sources": [
+    {
+      "model": "/assets/models/environment/pine_trees.glb",
+      "sha256": "45edff2607fef346d18eb5a99bbec339198200fd6f5192e2def29cdd557c8f43"
     }
   ]
 }

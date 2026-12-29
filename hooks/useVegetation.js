@@ -1,229 +1,152 @@
-import { useMemo } from 'react'
-import { Box3, Matrix4, MeshDepthMaterial, RGBADepthPacking, Vector3 } from 'three'
+import { useEffect, useMemo } from 'react'
+import { Box3, MeshDepthMaterial, Vector3 } from 'three'
 import { useGLTF } from '@react-three/drei'
 
 import useTerrainStore from '../store/terrainStore'
 import { getModelVegetation } from '../utils/terrain/layerUtils'
-import { getMeadowNoiseTexture } from '../utils/grass/meadowNoiseTexture'
 import { AP_UNIFORMS } from '../utils/environment/aerialPerspective'
 import { CLOUD_SHADOW_GLSL } from '../utils/environment/cloudShadowGlsl'
-import { applyTreeWind } from '../utils/environment/windField'
+import { applyTreeWind, windFrameUniform, windUniforms } from '../utils/environment/windField'
+import { CROWN_WIND } from '../utils/forest/crown'
 import impostorAtlas from '../config/treeImpostorAtlas.json'
+import illumination from '../shaders/vegetation/illumination.glsl?raw'
 
-const selectTerrainLayers = (state) => state.terrainLayers
+function applyCrownWind(material, root, bounds) {
+	material.onBeforeCompile = shader => {
+		Object.assign(shader.uniforms, windUniforms, {
+			uWindFrame: windFrameUniform,
+			uRoot: { value: root },
+			uSpan: { value: [bounds[0], bounds[1] - bounds[0]] },
+		})
+		shader.vertexShader = shader.vertexShader
+			.replace('#include <common>', `#include <common>
+${CROWN_WIND}
+uniform vec3 uRoot;
+uniform vec2 uSpan;`)
+			.replace('#include <begin_vertex>', `#include <begin_vertex>
+mat3 basis = mat3(instanceMatrix);
+vec3 origin = (instanceMatrix * vec4(uRoot, 1.0)).xyz;
+float h = clamp((position.y - uSpan.x) / uSpan.y, 0.0, 1.0);
+vec2 sway = crownSway(origin.xz, length(basis[1]) * uSpan.y, h);
+transformed += transpose(basis) * vec3(sway.x, 0.0, sway.y) / max(dot(basis[0], basis[0]), 1e-6);`)
+	}
+	material.customProgramCacheKey = () => 'crownWind'
+}
 
-// Direct port of offroadearth foliage tuning (treeMaterial.ts & treeMeshAssets.ts):
-// - Grazing-angle Fresnel F90 taming prevents dense pine crowns from glowing pale at rims.
-// - Near LOD0 uses ORE's 2-pass soft foliage (solid cutout core 0.50 + depth-reading alpha fringe 0.05)
-//   so needles look soft and feathery up close.
-// - Distant mesh LODs (LOD1/LOD2) use a single 0.24 cutout pass matching the impostor atlas threshold
-//   so canopy mass stays continuous across every LOD transition.
-const FOLIAGE_SPECULAR_F90 = 0.1
-const FOLIAGE_SOLID_ALPHA = 0.5
-const FOLIAGE_DISTANT_SOLID_ALPHA = 0.24
-const FOLIAGE_FRINGE_ALPHA = 0.05
-
-/**
- * Patch a 3D tree MeshPhysicalMaterial/MeshStandardMaterial with:
- * - ORE grazing Fresnel F90 taming on foliage
- * - ORE altitude-aware drifting cloud shadows (synced with terrain & impostors)
- * Note: Aerial perspective is handled automatically by installAerialPerspective()
- * patching Three.js's built-in #include <fog_fragment> — never override fog_fragment here!
- */
-function enhanceTreeMaterial(material, isFoliage) {
-	const prevCompile = material.onBeforeCompile
+function enhanceTreeMaterial(material, foliage, lighting) {
+	const windCompile = material.onBeforeCompile
+	const windKey = material.customProgramCacheKey()
+	material.defines = { ...material.defines, USE_MACRO_SHADOW: !!lighting.uMacroShadow }
 	material.onBeforeCompile = function (shader, renderer) {
-		prevCompile?.call(this, shader, renderer)
-		Object.assign(shader.uniforms, AP_UNIFORMS)
-		shader.uniforms.uMeadowNoise = { value: getMeadowNoiseTexture() }
-
-		if (shader.fragmentShader.includes('// tree-ore-shading')) return
-
-		if (isFoliage) {
-			shader.fragmentShader = shader.fragmentShader.replace(
-				'#include <lights_physical_fragment>',
+		windCompile.call(this, shader, renderer)
+		Object.assign(shader.uniforms, AP_UNIFORMS, lighting)
+		if (foliage) {
+			shader.fragmentShader = shader.fragmentShader.replace('#include <lights_physical_fragment>',
 				`#include <lights_physical_fragment>
-// tree-foliage-specular
-material.specularF90 = ${FOLIAGE_SPECULAR_F90.toFixed(2)};`,
-			)
+material.specularF90 = 0.10;`)
 		}
 
-		// Inject ORE cloud shadows right after fog_pars_fragment (where installAerialPerspective
-		// defines uApSunDir & vFogWorldPos, and UniformsLib.fog binds uApCloudShadow/uWindFrame/uApWaterLevel).
-		// Attenuate direct sun/moon lighting right before lights_fragment_end so it composes cleanly with CSM.
 		shader.fragmentShader = shader.fragmentShader
-			.replace(
-				'#include <fog_pars_fragment>',
-				`#include <fog_pars_fragment>
-// tree-ore-shading
-uniform sampler2D uMeadowNoise;
-${CLOUD_SHADOW_GLSL}`,
-			)
-			.replace(
-				'#include <lights_fragment_end>',
-				`#ifdef FOG_EXP2
-{
-	float treeCloudVis = cloudShadow( vFogWorldPos, uApSunDir, uMeadowNoise );
-	reflectedLight.directDiffuse *= treeCloudVis;
-	reflectedLight.directSpecular *= treeCloudVis;
-}
+			.replace('#include <lights_physical_pars_fragment>', `#include <lights_physical_pars_fragment>
+${CLOUD_SHADOW_GLSL}
+${illumination}`)
+			.replace('#include <lights_fragment_end>', `
+#ifdef FOG_EXP2
+	float visibility = treeVisibility(vFogWorldPos, uApSunDir);
+	reflectedLight.directDiffuse *= visibility;
+	reflectedLight.directSpecular *= visibility;
 #endif
-#include <lights_fragment_end>`,
-			)
+#include <lights_fragment_end>`)
 	}
-	const prevKey = material.customProgramCacheKey?.bind(material)
-	material.customProgramCacheKey = () => `${prevKey ? prevKey() : ''}|treeore:${isFoliage ? 1 : 0}`
-	material.needsUpdate = true
+	material.customProgramCacheKey = () => `${windKey}|canopy:${foliage}`
 }
 
-/**
- * useVegetation Hook
- *
- * Loads and caches cleaned 3-LOD tree models from pine_trees.glb and binds each
- * species to its multi-angle baked impostor row in treeImpostorAtlas.json.
- * Matches offroadearth's exact tree shader stack:
- * - Automatic ORE analytic aerial perspective via installAerialPerspective()
- * - Live ORE drifting cloud shadows
- * - Unified ORE trunk/bough squall wind sway (core, soft fringe, and shadow depth pass)
- * - 2-pass soft foliage fringe on near LOD0 + 0.24 mass-preserving cutout on LOD1/LOD2
- */
-const useVegetation = () => {
-	const terrainLayers = useTerrainStore(selectTerrainLayers)
+function buildLod(node, lod, lighting) {
+	const nodeInv = node.matrixWorld.clone().invert()
+	const parts = []
+	const bounds = new Box3()
+	node.traverse(child => {
+		if (!child.isMesh || child.name.startsWith('UCX_')) return
+		if (!child.geometry.boundingBox) child.geometry.computeBoundingBox()
+		const transform = child === node ? node.matrix.clone() : nodeInv.clone().multiply(child.matrixWorld)
+		bounds.union(child.geometry.boundingBox.clone().applyMatrix4(transform))
+		parts.push({ geometry: child.geometry, source: child.material, transform })
+	})
 
-	const vegConfigKey = useMemo(() => {
-		const types = getModelVegetation(terrainLayers)
-		return JSON.stringify(types)
-	}, [terrainLayers])
+	return parts.flatMap(({ geometry, source, transform }) => {
+		const inverse = transform.clone().invert()
+		const root = new Vector3().applyMatrix4(inverse)
+		const span = [bounds.min.y, bounds.max.y].map(y => new Vector3(0, y, 0).applyMatrix4(inverse).y)
+		const foliage = Boolean(source.transparent || source.alphaTest > 0)
+		const material = source.clone()
+		const applyWind = lod === 0 ? applyTreeWind : applyCrownWind
+		if (foliage) {
+			material.transparent = false
+			material.depthWrite = true
+			material.alphaTest = lod === 0 ? 0.5 : 0.24
+		}
+		applyWind(material, root, span)
+		enhanceTreeMaterial(material, foliage, lighting)
 
-	const vegetationTypes = useMemo(() => JSON.parse(vegConfigKey), [vegConfigKey])
+		const depthMaterial = lod === 0 ? new MeshDepthMaterial({
+			map: foliage ? source.map : null,
+			alphaTest: material.alphaTest,
+			side: source.side,
+		}) : null
+		if (depthMaterial) applyWind(depthMaterial, root, span)
+		const core = { geometry, material, depthMaterial, transform }
+		if (!foliage || lod !== 0) return [core]
 
-	const uniqueModels = useMemo(() => {
-		const models = new Set()
-		vegetationTypes.forEach((type) => {
-			if (type.model && typeof type.model === 'string') {
-				models.add(type.model)
+		// A translucent edge pass softens close needles without casting another shadow.
+		const fringe = source.clone()
+		fringe.transparent = true
+		fringe.depthWrite = false
+		fringe.alphaTest = 0.05
+		fringe.forceSinglePass = true
+		applyWind(fringe, root, span)
+		enhanceTreeMaterial(fringe, true, lighting)
+		return [core, { geometry, material: fringe, transform, fringe: true }]
+	})
+}
+
+export default function useVegetation(lighting) {
+	const terrainLayers = useTerrainStore(state => state.terrainLayers)
+	const config = useMemo(() => JSON.stringify(getModelVegetation(terrainLayers)), [terrainLayers])
+	const definitions = useMemo(() => JSON.parse(config), [config])
+	const paths = useMemo(() => [...new Set(definitions.map(type => type.model))], [definitions])
+	const gltfs = useGLTF(paths, '/assets/draco/')
+	const models = useMemo(() => {
+		const result = []
+		let unbaked = impostorAtlas.types.length
+		for (const definition of definitions) {
+			const scene = gltfs[paths.indexOf(definition.model)].scene
+			scene.updateMatrixWorld(true)
+			const index = definition.impostor ? impostorAtlas.types.findIndex(t => t.name === definition.name) : -1
+			const row = index >= 0 ? index : unbaked++
+			const lods = []
+			let last
+			for (let lod = 0; lod <= Math.min(2, definition.maxLod ?? 2); ++lod) {
+				const name = definition.meshes?.['lod' + lod] ?? last
+				const node = name && scene.getObjectByName(name)
+				if (!node) break
+				lods.push(buildLod(node, lod, lighting))
+				last = name
 			}
-		})
-		return Array.from(models)
-	}, [vegetationTypes])
+			if (lods.length) result.push({ row, definition, lods })
+		}
+		return result
+	}, [gltfs, definitions, paths, lighting])
 
-	const gltfs = useGLTF(uniqueModels)
-
-	return useMemo(() => {
-		if (uniqueModels.length > 0 && gltfs.some((gltf) => !gltf || !gltf.scene)) return null
-
-		const modelMap = new Map()
-		uniqueModels.forEach((modelPath, index) => {
-			modelMap.set(modelPath, gltfs[index])
-		})
-
-		return vegetationTypes
-			.map((type) => {
-				const lods = {}
-				const gltf = modelMap.get(type.model)
-				if (!gltf) {
-					console.warn(`[useVegetation] Could not load model for ${type.name}`)
-					return null
+	useEffect(() => () => {
+		for (const model of models) {
+			if (!model) continue
+			for (const parts of model.lods) {
+				for (const { material, depthMaterial } of parts) {
+					material.dispose()
+					depthMaterial?.dispose()
 				}
-
-				gltf.scene.updateMatrixWorld(true)
-
-				const lodLevels = ['lod0', 'lod1', 'lod2']
-				let lastValidMeshName = null
-
-				lodLevels.forEach((lodKey, lodIndex) => {
-					const meshName = type.meshes?.[lodKey]
-					const actualMeshName = meshName || lastValidMeshName
-					if (!actualMeshName) return
-
-					const vegetation = gltf.scene.getObjectByName(actualMeshName)
-					if (!vegetation) {
-						console.warn(`[useVegetation] Could not find ${actualMeshName} in model for ${type.name}`)
-						return
-					}
-
-					const near = lodIndex === 0
-					const nodeInv = vegetation.matrixWorld.clone().invert()
-					const parts = []
-					const treeBounds = new Box3()
-					const partBounds = new Box3()
-
-					vegetation.traverse((child) => {
-						if (!child.isMesh || child.name.startsWith('UCX_')) return
-						if (!child.geometry.boundingBox) child.geometry.computeBoundingBox()
-						const transform =
-							child === vegetation ? vegetation.matrix.clone() : nodeInv.clone().multiply(child.matrixWorld)
-						treeBounds.union(partBounds.copy(child.geometry.boundingBox).applyMatrix4(transform))
-						parts.push({ geometry: child.geometry, material: child.material, transform })
-					})
-
-					const meshes = parts.map(({ geometry, material: srcMat, transform }) => {
-						const inverse = transform.clone().invert()
-						const windRoot = new Vector3().applyMatrix4(inverse)
-						const min = new Vector3(0, treeBounds.min.y, 0).applyMatrix4(inverse)
-						const max = new Vector3(0, treeBounds.max.y, 0).applyMatrix4(inverse)
-						const windBounds = [min.y, max.y]
-
-						const isFoliage = Boolean(srcMat.transparent)
-						const mat = srcMat.clone()
-						let fringeMaterial = null
-						let alphaCutoff = 0
-
-						if (isFoliage) {
-							alphaCutoff = near ? FOLIAGE_SOLID_ALPHA : FOLIAGE_DISTANT_SOLID_ALPHA
-							mat.transparent = false
-							mat.depthWrite = true
-							mat.alphaTest = alphaCutoff
-							if (near) {
-								fringeMaterial = srcMat.clone()
-								fringeMaterial.depthWrite = false
-								fringeMaterial.alphaTest = FOLIAGE_FRINGE_ALPHA
-								fringeMaterial.forceSinglePass = true
-							}
-						}
-
-						for (const m of fringeMaterial ? [mat, fringeMaterial] : [mat]) {
-							enhanceTreeMaterial(m, isFoliage)
-							applyTreeWind(m, windRoot, windBounds)
-						}
-
-						const depthMaterial = new MeshDepthMaterial({
-							depthPacking: RGBADepthPacking,
-							map: isFoliage ? srcMat.map : null,
-							alphaTest: isFoliage ? alphaCutoff : 0,
-							side: srcMat.side,
-						})
-						applyTreeWind(depthMaterial, windRoot, windBounds)
-
-						return {
-							geometry,
-							material: mat,
-							fringeMaterial,
-							depthMaterial,
-							transform: transform.elements,
-						}
-					})
-
-					if (meshes.length > 0) {
-						lods[lodIndex] = meshes
-						if (meshName) lastValidMeshName = meshName
-					}
-				})
-
-				const lodKeys = Object.keys(lods).map(Number)
-				const maxAvailableLod = lodKeys.length > 0 ? Math.max(...lodKeys) : -1
-				const impostorTypeIndex = type.impostor ? impostorAtlas.types.findIndex((t) => t.name === type.name) : -1
-
-				return {
-					name: type.name,
-					definition: type,
-					lods,
-					maxAvailableLod,
-					impostorTypeIndex,
-				}
-			})
-			.filter(Boolean)
-	}, [gltfs, vegetationTypes, uniqueModels])
+			}
+		}
+	}, [models])
+	return models
 }
-
-export default useVegetation

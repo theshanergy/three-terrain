@@ -3,7 +3,6 @@ import { useFrame, useThree } from '@react-three/fiber'
 import {
 	DoubleSide,
 	Frustum,
-	InstancedBufferGeometry,
 	Matrix4,
 	Mesh,
 	ShaderMaterial,
@@ -16,6 +15,7 @@ import {
 import { useShallow } from 'zustand/react/shallow'
 
 import { useTerrainContext } from '../context/TerrainContext'
+import { releaseOnLoss } from '../utils/contextRecovery'
 import useTerrainStore from '../store/terrainStore'
 import { getLighting, weatherFrame } from '../store/environmentStore'
 import useCSMMaterial from '../hooks/useCSMMaterial'
@@ -29,9 +29,7 @@ import { GrassField, GRASS_FIELD_REBUILD_DIST } from '../utils/grass/grassField'
 import {
 	buildGrassRingPlans,
 	buildRingInstancedGeometry,
-	MAX_GRASS_TILES,
 	selectRingTiles,
-	selectSplitRingTiles,
 } from '../utils/grass/grassGeometry'
 import { AERIAL_PERSPECTIVE_GLSL, AP_UNIFORMS, hazeDensityUniform } from '../utils/environment/aerialPerspective'
 import { CLOUD_SHADOW_GLSL } from '../utils/environment/cloudShadowGlsl'
@@ -42,7 +40,7 @@ import grassVertTemplate from '../shaders/grass/grass.vert.glsl?raw'
 import grassFragTemplate from '../shaders/grass/grass.frag.glsl?raw'
 
 /**
- * Multi-layer instanced alpine meadow vegetation around the camera (exact offroadearth approach).
+ * Stream herbaceous cover around the viewer with the terrain height and sunlight fields.
  * Connected directly to the unified ORE wind field, weather wetness, cloud shadows, bounce color,
  * and analytic aerial perspective.
  */
@@ -54,7 +52,6 @@ const DEFAULT_GRASS_RGB = hexToFloat3(DEFAULT_GRASS_HEX)
 
 const _frustum = new Frustum()
 const _projScreen = new Matrix4()
-const _splitCounts = { opaque: 0, fade: 0 }
 
 function computeGrassTint(hex, outVec3) {
 	const rgb = hexToFloat3(hex)
@@ -68,12 +65,9 @@ function computeGrassTint(hex, outVec3) {
 	)
 }
 
-function buildVertexShader(kind, grid, cellsPerTile, salt, normalMix, textured, fadeEdge, ditherFade) {
+function buildVertexShader({ kind, salt, normalMix, textured }, grid, cellsPerTile) {
 	const defines = []
 	if (textured) defines.push('#define GRASS_TEXTURED')
-	if (fadeEdge === 'outer') defines.push('#define GRASS_FADE_OUTER')
-	else if (fadeEdge === 'inner') defines.push('#define GRASS_FADE_INNER')
-	if (ditherFade) defines.push('#define GRASS_DITHER_FADE')
 
 	return grassVertTemplate
 		.replace('%%WIND_GLSL%%', WIND_GLSL)
@@ -82,47 +76,30 @@ function buildVertexShader(kind, grid, cellsPerTile, salt, normalMix, textured, 
 		.replace('%%RING_GRID%%', String(grid))
 		.replace('%%RING_SALT%%', salt.toFixed(1))
 		.replace('%%RING_NORMAL_MIX%%', normalMix.toFixed(2))
-		.replace('%%MAX_GRASS_TILES%%', String(MAX_GRASS_TILES))
 		.replace('%%DEFINES%%', defines.join('\n'))
 		.replace('%%CLOUD_SHADOW%%', CLOUD_SHADOW_GLSL)
 }
 
-function buildFragmentShader(textured, ditherFade) {
+function buildFragmentShader(textured) {
 	const defines = []
 	if (textured) defines.push('#define GRASS_TEXTURED')
-	if (ditherFade) defines.push('#define GRASS_DITHER_FADE')
 
 	return grassFragTemplate
 		.replace('%%DEFINES%%', defines.join('\n'))
 		.replace('%%AERIAL_PERSPECTIVE%%', AERIAL_PERSPECTIVE_GLSL)
 }
 
-function shareInstancedGeometry(source) {
-	const geometry = new InstancedBufferGeometry()
-	for (const name of Object.keys(source.attributes)) {
-		geometry.setAttribute(name, source.attributes[name])
-	}
-	geometry.setIndex(source.index)
-	geometry.instanceCount = 0
-	return geometry
-}
-
 function hideAllLayers(layers) {
-	for (let i = 0; i < layers.length; i++) {
-		const layer = layers[i]
-		layer.opaque.geometry.instanceCount = 0
-		layer.opaque.mesh.visible = false
-		if (layer.fade) {
-			layer.fade.geometry.instanceCount = 0
-			layer.fade.mesh.visible = false
-		}
+	for (const { geometry, mesh } of layers) {
+		geometry.instanceCount = 0
+		mesh.visible = false
 	}
 }
 
 function GrassFieldSystem({ performanceDegraded }) {
 	const { gl } = useThree()
 	const terrain = useTerrainContext()
-	const { computeVersion, paramsVersion } = terrain
+	const { computeVersion, paramsVersion, macroShadowTexture, macroShadowRect } = terrain
 	const groupRef = useRef(null)
 
 	const {
@@ -134,6 +111,8 @@ function GrassFieldSystem({ performanceDegraded }) {
 		worldSeed,
 		continentFrequency,
 		moistureFrequency,
+		minTileSize,
+		tileResolution,
 	} = useTerrainStore(
 		useShallow((s) => ({
 			grassColor: s.grassColor,
@@ -144,6 +123,8 @@ function GrassFieldSystem({ performanceDegraded }) {
 			worldSeed: s.worldSeed,
 			continentFrequency: s.continentFrequency,
 			moistureFrequency: s.moistureFrequency,
+			minTileSize: s.minTileSize,
+			tileResolution: s.tileResolution,
 		})),
 	)
 
@@ -176,6 +157,8 @@ function GrassFieldSystem({ performanceDegraded }) {
 			uFieldOrigin: { value: field.origin },
 			uFieldExtent: { value: field.extent },
 			uFieldHeightOrigin: { value: field.heightOrigin },
+			uMacroShadow: { value: macroShadowTexture },
+			uMacroShadowRect: { value: macroShadowRect },
 			uDetailNoise: { value: meadowNoise },
 			uFoliage: { value: foliageAtlas },
 			uGrassTint: { value: tintVec },
@@ -186,18 +169,13 @@ function GrassFieldSystem({ performanceDegraded }) {
 		}
 
 		const { rings, girth, reach } = buildGrassRingPlans(ringConfig)
-		const hasAntialias = Boolean(gl.getContextAttributes?.()?.antialias)
+		const opaqueFrag = buildFragmentShader(false)
+		const texturedFrag = buildFragmentShader(true)
 
-		const opaqueFrag = buildFragmentShader(false, false)
-		const fadeFrag = buildFragmentShader(false, true)
-		const texturedFrag = buildFragmentShader(true, false)
-
-		const allMaterials = []
-
-		const buildPass = (plan, geometry, grid, cellsPerTile, spacing, ditherFade) => {
-			const tiles = Array.from({ length: MAX_GRASS_TILES }, () => new Vector2())
+		const built = rings.map(plan => {
+			const { geometry, grid, cellsPerTile, spacing } = buildRingInstancedGeometry(plan)
+			const tiles = geometry.getAttribute('aTile')
 			const ownUniforms = {
-				uTiles: { value: tiles },
 				uSpacing: { value: spacing },
 				uRing: { value: new Vector4(...plan.ring) },
 				uBaseShade: { value: plan.baseShade },
@@ -205,82 +183,57 @@ function GrassFieldSystem({ performanceDegraded }) {
 				uReach: { value: reach },
 			}
 			const material = new ShaderMaterial({
-				uniforms: UniformsUtils.merge([UniformsLib.lights, shared, ownUniforms]),
-				vertexShader: buildVertexShader(
-					plan.kind,
-					grid,
-					cellsPerTile,
-					plan.salt,
-					plan.normalMix,
-					plan.textured,
-					plan.fadeEdge,
-					ditherFade,
-				),
-				fragmentShader: plan.textured ? texturedFrag : ditherFade ? fadeFrag : opaqueFrag,
+				defines: {
+					...(macroShadowTexture ? { USE_MACRO_SHADOW: 1 } : {}),
+					...(plan.fadeEdge ? { GRASS_DITHER_FADE: 1, ['GRASS_FADE_' + plan.fadeEdge.toUpperCase()]: 1 } : {}),
+				},
+				// The grass field is a live render target. Only the lights need private
+				// copies, the remaining uniforms are already shared or per pass.
+				uniforms: { ...UniformsUtils.clone(UniformsLib.lights), ...shared, ...ownUniforms, ...windUniforms },
+				vertexShader: buildVertexShader(plan, grid, cellsPerTile),
+				fragmentShader: plan.textured ? texturedFrag : opaqueFrag,
 				transparent: false,
 				depthWrite: true,
-				alphaToCoverage: (plan.textured || ditherFade) && hasAntialias,
 				lights: true,
 				side: DoubleSide,
 			})
-			Object.assign(material.uniforms, shared, windUniforms, { uTiles: ownUniforms.uTiles })
-			allMaterials.push(material)
 
 			const mesh = new Mesh(geometry, material)
-			mesh.name = ditherFade ? `${plan.name}-fade` : plan.name
+			mesh.name = plan.name
 			mesh.layers.set(NO_REFLECTION_LAYER)
 			mesh.frustumCulled = false
 			mesh.receiveShadow = true
 			mesh.matrixAutoUpdate = false
 			mesh.matrixWorldAutoUpdate = false
 			mesh.visible = false
-			return { geometry, material, mesh, tiles }
-		}
-
-		const built = rings.map((plan) => {
-			const { geometry, grid, cellsPerTile, spacing } = buildRingInstancedGeometry(plan)
-			const opaque = buildPass(plan, geometry, grid, cellsPerTile, spacing, false)
-			const fade = plan.fadeEdge
-				? buildPass(plan, shareInstancedGeometry(geometry), grid, cellsPerTile, spacing, true)
-				: undefined
-			return { plan, cellsPerTile, opaque, fade }
+			return { plan, geometry, material, mesh, tiles, cellsPerTile }
 		})
-
-		return { layers: built, materials: allMaterials, sharedUniforms: shared, patchRadius: reach }
-	}, [field, ringConfig, gl])
+		return { layers: built, materials: built.map(layer => layer.material), sharedUniforms: shared, patchRadius: reach }
+	}, [field, ringConfig, macroShadowTexture, macroShadowRect])
 
 	useEffect(() => {
 		const group = groupRef.current
 		if (!group) return
-		const meshes = []
-		for (const layer of layers) {
-			if (layer.fade && layer.plan.fadeEdge === 'inner') {
-				meshes.push(layer.fade.mesh, layer.opaque.mesh)
-			} else {
-				meshes.push(layer.opaque.mesh)
-				if (layer.fade) meshes.push(layer.fade.mesh)
-			}
-		}
-		for (const mesh of meshes) group.add(mesh)
+		for (const layer of layers) group.add(layer.mesh)
 		return () => {
-			for (const mesh of meshes) group.remove(mesh)
+			for (const layer of layers) {
+				group.remove(layer.mesh)
+				layer.geometry.dispose()
+				layer.material.dispose()
+			}
 		}
 	}, [layers])
 
 	useEffect(() => {
+		const detach = releaseOnLoss(gl, () => {
+			field.dispose()
+			fieldDirtyRef.current = true
+		})
 		return () => {
-			for (const layer of layers) {
-				layer.opaque.geometry.dispose()
-				layer.opaque.material.dispose()
-				if (layer.fade) {
-					layer.fade.geometry.dispose()
-					layer.fade.material.dispose()
-				}
-			}
+			detach()
+			field.dispose()
 		}
-	}, [layers])
-
-	useEffect(() => () => field.dispose(), [field])
+	}, [gl, field])
 
 	useEffect(() => {
 		computeGrassTint(grassColor ?? DEFAULT_GRASS_HEX, sharedUniforms.uGrassTint.value)
@@ -298,6 +251,8 @@ function GrassFieldSystem({ performanceDegraded }) {
 		worldSeed,
 		continentFrequency,
 		moistureFrequency,
+		minTileSize,
+		tileResolution,
 		computeVersion,
 		paramsVersion,
 	])
@@ -326,7 +281,7 @@ function GrassFieldSystem({ performanceDegraded }) {
 		const dx = camX - field.center.x
 		const dz = camZ - field.center.y
 		if (fieldDirtyRef.current || !fieldReady || dx * dx + dz * dz > GRASS_FIELD_REBUILD_DIST * GRASS_FIELD_REBUILD_DIST) {
-			if (field.bake(gl, camX, camZ, terrain, store)) {
+			if (!gl.getContext().isContextLost() && field.bake(gl, camX, camZ, terrain, store)) {
 				fieldDirtyRef.current = false
 				sharedUniforms.uFieldExtent.value = field.extent
 				sharedUniforms.uFieldHeightOrigin.value = field.heightOrigin
@@ -343,17 +298,9 @@ function GrassFieldSystem({ performanceDegraded }) {
 		_frustum.setFromProjectionMatrix(_projScreen)
 
 		for (const layer of layers) {
-			if (layer.fade) {
-				selectSplitRingTiles(camX, camZ, layer.plan, _frustum, field, layer.opaque.tiles, layer.fade.tiles, _splitCounts)
-				layer.opaque.geometry.instanceCount = _splitCounts.opaque * layer.cellsPerTile
-				layer.opaque.mesh.visible = _splitCounts.opaque > 0
-				layer.fade.geometry.instanceCount = _splitCounts.fade * layer.cellsPerTile
-				layer.fade.mesh.visible = _splitCounts.fade > 0
-			} else {
-				const count = selectRingTiles(camX, camZ, layer.plan, _frustum, field, layer.opaque.tiles)
-				layer.opaque.geometry.instanceCount = count * layer.cellsPerTile
-				layer.opaque.mesh.visible = count > 0
-			}
+			const count = selectRingTiles(camX, camZ, layer.plan, _frustum, field, layer.tiles, camY)
+			layer.geometry.instanceCount = count * layer.cellsPerTile
+			layer.mesh.visible = count > 0
 		}
 	})
 

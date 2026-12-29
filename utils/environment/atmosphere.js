@@ -247,6 +247,10 @@ export function computeLighting(sunDir, night, altitude = CAMERA_ALTITUDE) {
 
 	const floorScale = nightK * (0.13 + 0.09 * moonIllum * moonUp)
 	const zenithFloor = ref.zenith.clone().multiplyScalar(floorScale)
+	// Airglow and scattered moonlight share little of the saturated blue
+	// of the midday reference. Retain its luminance in the indirect light.
+	const nightLevel = luminance(zenithFloor)
+	zenithFloor.set(0.69 * nightLevel, nightLevel, 1.92 * nightLevel)
 	const nightSky = zenithFloor.clone()
 	zenithRadiance.add(zenithFloor)
 	diffuseSky.addScaledVector(zenithFloor, Math.PI * (1.45 - (0.65 * 2) / 3))
@@ -277,7 +281,8 @@ export function computeLighting(sunDir, night, altitude = CAMERA_ALTITUDE) {
 	const diffuseRadiance = diffuseSky.clone().divideScalar(Math.PI)
 
 	const sceneKey = (0.5 * luminance(groundIrradiance)) / ref.groundLum + (0.5 * luminance(fogAcc)) / ref.horizonLum
-	const exposure = Math.min(EXPOSURE.max, Math.max(EXPOSURE.min, Math.pow(Math.max(sceneKey, 1e-4), -EXPOSURE.adaptation)))
+	const exposure = Math.min(EXPOSURE.max, Math.max(EXPOSURE.min, Math.pow(Math.max(sceneKey, 1e-4), -EXPOSURE.adaptation))) *
+		(1 + nightK * (EXPOSURE.nightGain - 1))
 	const hemisphereScale = Math.max(diffuseRadiance.x, diffuseRadiance.y, diffuseRadiance.z, 1e-7)
 
 	return {

@@ -1,15 +1,6 @@
 // Shared helpers for ShaderMaterial uniform updates.
 
 import { UniformsLib, UniformsUtils } from 'three'
-import { hexToFloat3 } from './math'
-
-// Write a hex color string into a vec3 uniform's float array in-place.
-export function setColorHex(uniform, hex) {
-	const rgb = hexToFloat3(hex)
-	uniform.value[0] = rgb[0]
-	uniform.value[1] = rgb[1]
-	uniform.value[2] = rgb[2]
-}
 
 // Merge Three.js light uniforms into a custom uniform object for CSM support.
 export function assignLightUniforms(target) {

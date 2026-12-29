@@ -1,185 +1,107 @@
-// Camera-following GPU grass field bake shader.
-// Outputs RGBA16F:
-//   R = worldY - uFieldHeightOrigin (centimetre-accurate terrain height)
-//   G = coherent visible grass mask in [0, 1] (matches terrain.frag.glsl layers;
-//       strictly 0 on snow, water/wet shoreline, beaches, sand dunes, and steep cliffs)
-//   B = surface normal X
-//   A = surface normal Z
-
+// World-locked relative ground height, grass coverage and normal XZ.
 uniform sampler2D uHeightmapAtlas;
 uniform sampler2D uNormalAtlas;
 uniform sampler2D uTerrainDetailNoise;
-
+uniform sampler2D uMeadowNoise;
 uniform vec2 uFieldOrigin;
 uniform float uFieldExtent;
 uniform float uFieldSize;
 uniform float uFieldHeightOrigin;
-
 uniform float uTerrainSize;
 uniform float uTerrainHeightScale;
 uniform float uWaterLevel;
-
-// Up to 4 overlapping root slots covering the camera-following field rect
-uniform vec4 uRootRects[4];   // (originX, originZ, rootSize, valid)
-uniform vec4 uRootAtlases[4]; // (atlasUvOriginX, atlasUvOriginY, atlasUvSpan, 0)
-
-// Live-synced layer blend uniforms (mirror config/terrain.js & terrain.frag.glsl)
-uniform vec3 uRockSlope;
-uniform float uRockOpacity;
-
-uniform vec3 uBeachHeight;
-uniform vec3 uBeachSlope;
-uniform float uBeachOpacity;
-
-uniform vec3 uSandGrass;
-uniform vec3 uSandHeight0;
-uniform vec3 uSandHeight1;
-uniform vec3 uSandSlope;
-uniform float uSandOpacity;
-
+uniform int uLakeCount;
+uniform vec4 uLakeRects[8];
+uniform float uLakeLevels[8];
+uniform float uGridStep;
+uniform vec4 uRootRects[4];
+uniform vec4 uRootAtlases[4];
 uniform vec3 uGrassHeight;
 uniform vec3 uGrassSlope;
 uniform float uGrassOpacity;
-
 uniform vec3 uSnowHeight;
 uniform vec3 uSnowSlope;
 uniform float uSnowOpacity;
 
-%%CLIMATE%%
+%%HABITAT%%
 
-const mat2 MACRO_ROT = mat2(0.7986, -0.6018, 0.6018, 0.7986);
-
-// Safe ascending or descending smoothstep across all WebGL2 drivers.
-float smoothRange(float a, float b, float x) {
-	float d = b - a;
-	if (abs(d) < 1e-6) return step(a, x);
-	float t = clamp((x - a) / d, 0.0, 1.0);
-	return t * t * (3.0 - 2.0 * t);
-}
-
-// Exact match with terrain.frag.glsl heightBlend (ORE full luminance contrast).
-float heightBlend(float hA, float hB, float blend, float contrast) {
-	if (blend <= 0.001) return 0.0;
-	if (blend >= 0.999) return 1.0;
-	float ha = hA + (1.0 - blend);
-	float hb = hB + blend;
-	float ma = max(ha, hb) - contrast;
-	float ba = max(ha - ma, 0.0);
-	float bb = max(hb - ma, 0.0);
-	return bb / max(ba + bb, 0.001);
+// Terrain triangles use the diagonal from (+x,0) to (0,+z). Evaluate the
+// actual triangle instead of a smoothed ground estimate under each stem.
+float floorHeight(vec2 xz, vec4 root, vec4 slot) {
+	vec2 grid = xz / uGridStep;
+	vec2 f = fract(grid);
+	vec2 vertex = floor(grid);
+	float signStep = 1.0;
+	if (f.x + f.y > 1.0) {
+		vertex += 1.0;
+		f = 1.0 - f;
+		signStep = -1.0;
+	}
+	float texel = slot.z / root.z;
+	vec2 uv = slot.xy + (vertex * uGridStep - root.xy) * texel;
+	vec2 offset = vec2(signStep * uGridStep * texel, 0.0);
+	float a = textureLod(uHeightmapAtlas, uv, 0.0).r;
+	float b = textureLod(uHeightmapAtlas, uv + offset, 0.0).r;
+	float c = textureLod(uHeightmapAtlas, uv + offset.yx, 0.0).r;
+	return (a + dot(f, vec2(b - a, c - a))) * uTerrainHeightScale;
 }
 
 void main() {
-	// Exact texel-center world coordinates: matches fieldUv = (root - uFieldOrigin) / uFieldExtent
-	vec2 uv = gl_FragCoord.xy / uFieldSize;
-	vec2 worldXZ = uFieldOrigin + uv * uFieldExtent;
-
-	vec2 atlasUv = vec2(-1.0);
+	vec2 xz = uFieldOrigin + (gl_FragCoord.xy / uFieldSize) * uFieldExtent;
+	int index = -1;
 	for (int i = 0; i < 4; i++) {
-		vec4 r = uRootRects[i];
-		if (r.w > 0.5
-			&& worldXZ.x >= r.x - 1e-3 && worldXZ.x <= r.x + r.z + 1e-3
-			&& worldXZ.y >= r.y - 1e-3 && worldXZ.y <= r.y + r.z + 1e-3) {
-			vec2 localUv = clamp((worldXZ - r.xy) / r.z, 0.0, 1.0);
-			atlasUv = uRootAtlases[i].xy + localUv * uRootAtlases[i].z;
+		vec4 rect = uRootRects[i];
+		vec2 rel = xz - rect.xy;
+		if (rect.w > 0.5 && min(rel.x, rel.y) >= 0.0 && max(rel.x, rel.y) <= rect.z) {
+			index = i;
 			break;
 		}
 	}
-
-	if (atlasUv.x < 0.0) {
-		gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
+	if (index < 0) {
+		gl_FragColor = vec4(0.0);
 		return;
 	}
 
-	vec4 hmData = texture2D(uHeightmapAtlas, atlasUv);
-	vec4 nmData = texture2D(uNormalAtlas, atlasUv);
+	vec4 root = uRootRects[index];
+	vec4 slot = uRootAtlases[index];
+	vec2 atlas = slot.xy + (xz - root.xy) * (slot.z / root.z);
+	vec4 data = textureLod(uHeightmapAtlas, atlas, 0.0);
+	vec4 nm = textureLod(uNormalAtlas, atlas, 0.0);
+	float r2 = dot(nm.rg, nm.rg);
+	vec3 normal = vec3(2.0 * nm.r, 1.0 - r2, 2.0 * nm.g) / (1.0 + r2);
+	float slope = 1.0 - normal.y;
+	float ground = floorHeight(xz, root, slot);
+	float elevation = ground - uWaterLevel;
+	float erosion = clamp(data.g * 2.0 - 0.5, 0.0, 1.0);
+	vec4 region = texture2D(uTerrainDetailNoise, xz / uTerrainSize + 0.5);
+	vec4 meso = texture2D(uTerrainDetailNoise, (MACRO_ROT * xz) / (uTerrainSize * 0.24) + 0.37);
+	vec4 local = texture2D(uTerrainDetailNoise, xz / (uTerrainSize * 0.043) + vec2(0.19, 0.73));
 
-	float normalizedHeight = hmData.r;
-	float grassCoverage = hmData.b;
-	float worldY = normalizedHeight * uTerrainHeightScale;
-	vec3 surfNormal = normalize(nmData.xyz * 2.0 - 1.0);
-	float slopeAmount = nmData.a;
-
-	// Exact same detail breakup & macro noise as terrain.frag.glsl
-	vec2 detailUv1 = fract(worldXZ / uTerrainSize + 0.5);
-	vec2 detailUv2 = fract((MACRO_ROT * worldXZ) / (uTerrainSize * 0.24) + 0.37);
-	float breakup = texture2D(uTerrainDetailNoise, detailUv1).x;
-	float macroNoise = texture2D(uTerrainDetailNoise, detailUv2).x;
-
-	// Exact same deterministic climate masks as terrain.frag.glsl
-	vec2 climateP = worldXZ / uTerrainSize + climateSeedOffset();
-	float climateM = climateMoisture(climateP);
-	float climateBeach = climateBeachW(climateP, climateM);
-
-	float underwaterW = 1.0 - smoothstep(uWaterLevel - 2.0, uWaterLevel + 4.5, worldY);
-	float beachBiomeMask = clamp(max(underwaterW * 0.95, smoothstep(0.14, 0.52, climateBeach + breakup * 0.12)), 0.0, 1.0);
-	float aridBiomeMask = smoothstep(0.28, -0.04, climateM + breakup * 0.22 + macroNoise * 0.12);
-	float snowBiomeMask = mix(0.25, 1.0, smoothstep(-0.30, 0.06, climateM + breakup * 0.14));
-
-	// Replay the terrain.frag.glsl layer stack heightBlend (linear-space luminances)
-	// to find where grass is actually visible on the rendered terrain surface.
-	float fh = 0.08; // forest_loam soil linear luminance
-
-	// Rock
-	float bRock = smoothRange(uRockSlope.x, uRockSlope.y, slopeAmount + breakup * uRockSlope.z) * uRockOpacity;
-	if (bRock > 0.001) {
-		float hbRock = heightBlend(fh, 0.06, bRock, 0.2);
-		fh = mix(fh, 0.06, hbRock);
+	vec4 cracks, ledge;
+	fractures(uTerrainDetailNoise, xz, elevation, region, meso, local, cracks, ledge);
+	float height = ground / uTerrainHeightScale;
+	vec2 drift = snowSite(height, normal, erosion, region, meso, local, cracks, ledge);
+	float snow = coverSnow(nm.b, slope) * rangeMask(uSnowHeight, drift.x, region.r) *
+		rangeMask(uSnowSlope, drift.y, region.r) * uSnowOpacity;
+	float grass = data.b * rangeMask(uGrassHeight, height, region.r) *
+		rangeMask(uGrassSlope, slope, region.r) * uGrassOpacity;
+	grass *= (1.0 - smoothstep(0.035, 0.24, snow)) * (1.0 - smoothstep(0.13, 0.24, slope));
+	float bank = elevation;
+	for (int i = 0; i < uLakeCount; ++i) {
+		vec4 box = uLakeRects[i];
+		if (all(greaterThanEqual(xz, box.xy)) && all(lessThanEqual(xz, box.zw))) bank = ground - uLakeLevels[i];
 	}
+	grass *= smoothstep(1.3, 4.65, bank + 1.2 * local.r);
 
-	// Beach
-	float bBeach = smoothRange(uBeachHeight.x, uBeachHeight.y, normalizedHeight + breakup * uBeachHeight.z)
-		* smoothRange(uBeachSlope.x, uBeachSlope.y, slopeAmount + breakup * uBeachSlope.z)
-		* uBeachOpacity * beachBiomeMask;
-	if (bBeach > 0.001) {
-		float hbBeach = heightBlend(fh, 0.53, bBeach, 0.2);
-		fh = mix(fh, 0.53, hbBeach);
-	}
-
-	// Desert sand
-	float bSand = smoothRange(uSandGrass.x, uSandGrass.y, grassCoverage)
-		* smoothRange(uSandHeight0.x, uSandHeight0.y, normalizedHeight + breakup * uSandHeight0.z)
-		* smoothRange(uSandHeight1.x, uSandHeight1.y, normalizedHeight + breakup * uSandHeight1.z)
-		* smoothRange(uSandSlope.x, uSandSlope.y, slopeAmount + breakup * uSandSlope.z)
-		* uSandOpacity * aridBiomeMask;
-	if (bSand > 0.001) {
-		float hbSand = heightBlend(fh, 0.53, bSand, 0.2);
-		fh = mix(fh, 0.53, hbSand);
-	}
-
-	// Grass
-	float bGrass = grassCoverage
-		* smoothRange(uGrassHeight.x, uGrassHeight.y, normalizedHeight + breakup * uGrassHeight.z)
-		* smoothRange(uGrassSlope.x, uGrassSlope.y, slopeAmount + breakup * uGrassSlope.z)
-		* uGrassOpacity;
-	float grassWeight = 0.0;
-	if (bGrass > 0.001) {
-		float hbGrass = heightBlend(fh, 0.085, bGrass, 0.2);
-		grassWeight = hbGrass;
-		fh = mix(fh, 0.085, hbGrass);
-	}
-
-	// Snow (composites ON TOP of grass — strictly suppress grass before snow turns white)
-	float bSnow = smoothRange(uSnowHeight.x, uSnowHeight.y, normalizedHeight + breakup * uSnowHeight.z)
-		* smoothRange(uSnowSlope.x, uSnowSlope.y, slopeAmount + breakup * uSnowSlope.z)
-		* uSnowOpacity * snowBiomeMask;
-	if (bSnow > 0.001) {
-		float hbSnow = heightBlend(fh, 0.82, bSnow, 0.2);
-		float snowSuppress = max(smoothstep(0.01, 0.22, hbSnow), smoothstep(0.14, 0.28, bSnow));
-		grassWeight *= (1.0 - snowSuppress);
-	}
-
-	// Keep grass strictly above water and clear of the wet wave-washed shoreline
-	float heightAboveWater = worldY - uWaterLevel;
-	grassWeight *= smoothstep(0.55, 2.4, heightAboveWater);
-
-	// Extra steep-cliff veto so blades never cling to vertical rock faces
-	grassWeight *= smoothstep(0.24, 0.14, slopeAmount);
-
-	gl_FragColor = vec4(
-		worldY - uFieldHeightOrigin,
-		clamp(grassWeight, 0.0, 1.0),
-		surfNormal.x,
-		surfNormal.z
-	);
+	float canopy = smoothstep(0.02, 0.72, data.a * 2.0 - 1.0);
+	float dry = 1.0 - smoothstep(-0.24, 0.015, nm.b + 0.065 * region.g);
+	float rubble = rockfall(elevation, slope, erosion, dry, canopy, region, meso, local, incisions(cracks, meso, ledge));
+	grass *= 1.0 - smoothstep(0.19, 0.83, rubble);
+	float swardPatch = texture2D(uMeadowNoise, xz / 57.0).r;
+	float clump = texture2D(uMeadowNoise, xz / 18.8 + vec2(0.37, 0.71)).r;
+	float drought = swardDryness(nm.b, canopy, swardPatch, local, meso);
+	float growth = clamp(0.18 + swardPatch * 0.56 + (clump - 0.40) * 0.94 + 0.13 * local.g, 0.0, 1.0);
+	// Open breaks in the duff under closed crowns and in dry tussock country.
+	grass *= 1.0 - max(canopy * 0.68, 0.76 * drought) * (1.0 - smoothstep(0.21, 0.70, growth));
+	gl_FragColor = vec4(ground - uFieldHeightOrigin, grass, normal.xz);
 }

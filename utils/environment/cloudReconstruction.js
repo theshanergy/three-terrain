@@ -17,10 +17,24 @@ import {
 	WebGLRenderTarget,
 } from 'three'
 import { ATMOSPHERE_GLSL } from './atmosphere'
-import { CLOUD_GLSL, CLOUD_UNIFORMS_GLSL } from './cloudMaterial'
+import { CLOUD_GLSL, CLOUD_INTERVAL_GLSL, CLOUD_UNIFORMS_GLSL } from './cloudMaterial'
 import { CLOUD_JITTER_SIZE } from './cloudNoise'
 
 const OVERSCAN = 1.15
+
+// The sky and final display pass share one resolved layer per main camera.
+// A mirror can read the main view without advancing its history.
+const layers = new WeakMap()
+export function getCloudLayer(view) {
+	if (!layers.has(view)) {
+		layers.set(view, {
+			uCloudLayer: { value: null },
+			uCloudBounds: { value: new Vector4() },
+			uCloudViewY: { value: new Vector3() },
+		})
+	}
+	return layers.get(view)
+}
 
 const vertexShader = /* glsl */ `
 varying vec2 vUv;
@@ -68,6 +82,7 @@ uniform float uPreviousAltitude;
 uniform vec2 uWindDelta;
 uniform float uCloudBase;
 uniform float uCloudTop;
+${CLOUD_INTERVAL_GLSL}
 
 void main() {
 	vec4 filtered = vec4(0.0), sum = vec4(0.0), squareSum = vec4(0.0);
@@ -75,7 +90,7 @@ void main() {
 	for (int y = -1; y <= 1; y++) {
 		for (int x = -1; x <= 1; x++) {
 			vec4 s = texture2D(uCurrent, vUv + vec2(float(x), float(y)) * uTexel);
-			float w = float((x == 0 ? 2 : 1) * (y == 0 ? 2 : 1));
+			float w = float((x == 0 ? 6 : 1) * (y == 0 ? 6 : 1));
 			filtered += s * w;
 			sum += s;
 			squareSum += s * s;
@@ -83,15 +98,15 @@ void main() {
 			hi = max(hi, s);
 		}
 	}
-	filtered *= 0.0625;
+	filtered *= 1.0 / 64.0;
 	if (uHistoryReady < 0.5) {
 		gl_FragColor = filtered;
 		return;
 	}
 
 	vec3 dir = cloudViewDir();
-	vec3 origin = vec3(0.0, ATM_RG + max(uAtmCamAlt, 1.0), 0.0);
-	float t = max(atmRaySphere(origin, dir, ATM_RG + mix(uCloudBase, uCloudTop, 0.35)), 1.0);
+	vec2 interval = cloudInterval(dir.y);
+	float t = max(360.0, min(interval.x + 3500.0, mix(interval.x, interval.y, dir.y > 0.0 ? 0.28 : 0.57)));
 	vec3 previousRay = dir * t + vec3(-uWindDelta.x, uAtmCamAlt - uPreviousAltitude, -uWindDelta.y);
 	vec4 previousClip = uPreviousViewProjection * vec4(previousRay, 0.0);
 	vec2 uv = previousClip.xy / previousClip.w * 0.5 + 0.5;
@@ -108,9 +123,7 @@ void main() {
 }
 `
 
-/**
- * Spatial + temporal volumetric cloud reconstruction buffer (exact port of offroadearth cloudReconstruction.ts).
- */
+/** Spatial and temporal reconstruction of the wind-advected cloud layers. */
 export function createCloudReconstruction(sky, steps, scale, maxWidth = 960) {
 	const makeTarget = () =>
 		new WebGLRenderTarget(1, 1, {
@@ -132,6 +145,7 @@ export function createCloudReconstruction(sky, steps, scale, maxWidth = 960) {
 		uViewRotation: { value: new Matrix3() },
 	}
 	const march = new ShaderMaterial({
+		name: 'Cloud march',
 		vertexShader,
 		fragmentShader: marchShader,
 		uniforms: { ...sky, ...common, uJitterOffset: { value: new Vector2() } },
@@ -142,6 +156,7 @@ export function createCloudReconstruction(sky, steps, scale, maxWidth = 960) {
 		toneMapped: false,
 	})
 	const resolve = new ShaderMaterial({
+		name: 'Cloud reconstruction',
 		vertexShader,
 		fragmentShader: resolveShader,
 		uniforms: {
@@ -188,12 +203,23 @@ export function createCloudReconstruction(sky, steps, scale, maxWidth = 960) {
 	let previousAltitude = 0
 	let previousCoverage = Number.NaN
 	let previousAloftTime = 0
+	let layer
 
 	return {
 		reset() {
 			ready = false
 		},
+		mirror(offset) {
+			sky.uCloudMirrorOffset.value = offset
+			// A teleport, seed change or jump in the time of day can happen
+			// before this frame's main pass. Never reflect the old location.
+			sky.uCloudReady.value = ready &&
+				sky.uCloudFrame.value.distanceToSquared(previousCloudFrame) < 200 * 200 &&
+				Math.abs(sky.uAtmCamAlt.value - previousAltitude) < 100 &&
+				sky.uSunDirection.value.equals(previousSun) ? 1 : 0
+		},
 		render(renderer, view) {
+			sky.uCloudMirrorOffset.value = 0
 			renderer.getCurrentViewport(viewport)
 			const rawW = viewport.z * scale
 			const rawH = viewport.w * scale
@@ -246,7 +272,9 @@ export function createCloudReconstruction(sky, steps, scale, maxWidth = 960) {
 			common.uProjectionInverse.value.copy(viewProjection).invert()
 			viewProjection.multiply(viewRotation)
 
-			if (altitude >= sky.uCloudTop.value) {
+			layer = getCloudLayer(view)
+			layer.uCloudBounds.value.x = 0
+			if (sky.uCloudCoverage.value <= 0) {
 				sky.uCloudResolved.value = empty
 				sky.uCloudReady.value = 1
 				ready = false
@@ -284,6 +312,17 @@ export function createCloudReconstruction(sky, steps, scale, maxWidth = 960) {
 
 			sky.uCloudResolved.value = resolved.texture
 			sky.uCloudReady.value = 1
+			if (altitude > sky.uCloudBase.value) {
+				layer.uCloudLayer.value = resolved.texture
+				layer.uCloudBounds.value.set(
+					sky.uCloudBase.value - altitude, sky.uCloudTop.value - altitude,
+					1 / OVERSCAN, Math.log2(1 + view.far * 0.99),
+				)
+				// World vertical component of the view ray per metre of linear depth.
+				const m = view.matrixWorld.elements
+				const p = view.projectionMatrix.elements
+				layer.uCloudViewY.value.set(m[1] / p[0], m[5] / p[5], -m[9])
+			}
 			const swap = history
 			history = resolved
 			resolved = swap
@@ -307,6 +346,10 @@ export function createCloudReconstruction(sky, steps, scale, maxWidth = 960) {
 			march.dispose()
 			resolve.dispose()
 			empty.dispose()
+			if (layer) {
+				layer.uCloudLayer.value = null
+				layer.uCloudBounds.value.x = 0
+			}
 			sky.uCloudResolved.value = null
 			sky.uCloudReady.value = 0
 		},

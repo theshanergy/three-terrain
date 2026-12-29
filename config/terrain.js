@@ -49,72 +49,101 @@ export const TERRAIN_DEFAULTS = {
 	vegetationEnabled: true,
 	vegetationDensity: 1.0,
 
-	// Config-driven terrain layers — composited bottom-to-top.
-	// Each layer has textures (full PBR), an optional tint, uvScale, and blend conditions.
-	// Blend conditions multiply together; each is a smoothstep on a shader input.
-	// Available inputs: height, slope, erosion, grassCoverage, trees, cameraDistance.
-	// Biome/climate fields intentionally are not layer inputs; when climate
-	// matters, it should be baked into terrain-property masks such as trees.
-	// range: [a, b] → smoothstep(a, b, input). If a > b, transition is inverted.
-	// noise: adds breakup * noise to the input before smoothstep.
-	// opacity: caps the final blend weight (default 1.0).
-	// Layers may include an optional vegetation array. Vegetation types:
-	//   type: 'grass' — instanced grass blades (color, windIntensity)
-	//   (default)     — GLTF model instances (model, meshes, scale, density)
-	// Model vegetation inherits placement from the parent layer's blend conditions
-	// — the layer is the single source of truth for where vegetation can appear.
+	// Bottom to top. Surface names index the local scan arrays in
+	// config/surfaces.json. UV scales are inverse metres. The same placement
+	// conditions are available to the vegetation and field generators.
 	terrainLayers: [
 		{
 			name: 'soil',
-			tint: '#b1a288',
-			textures: {
-				albedo: '/assets/images/ground/forest_loam_diff_512.webp',
-				normal: '/assets/images/ground/forest_loam_normal_512.webp',
-			},
-			uvScale: 0.25,
-			coarseUvScale: 1 / 36,
-			antiTile: true,
+			surface: 'earth',
+			tint: '#c4c2a9',
+			uvScale: 1 / 4,
+			coarseUvScale: 1 / 30,
 			blend: [],
 		},
 		{
+			name: 'talus',
+			surface: 'talus',
+			tint: '#eaeee4',
+			uvScale: 1 / 18,
+			coarseUvScale: 1 / 92,
+			opacity: 1.0,
+		},
+		{
 			name: 'rock',
-			tint: '#b8bfc7',
-			textures: {
-				albedo: '/assets/images/ground/slatecliffrock_albedo.jpg',
-				normal: '/assets/images/ground/slatecliffrock_normal.jpg',
-			},
-			uvScale: 0.016,
+			surface: 'granite',
+			tint: '#d0d9e3',
+			uvScale: 1 / 17,
+			coarseUvScale: 1 / 79,
 			blend: [
 				{ input: 'slope', range: [0.09, 0.22], noise: 0.05 },
 			],
 		},
-		// Natural sandy beaches & shallow seafloor: uses the same clean sand albedo
-		// as dunes without a normal map so wave-washed shorelines stay smooth.
+		{
+			name: 'sandstone',
+			surface: 'sandstone',
+			tint: '#fff4e8',
+			uvScale: 1 / 4.8,
+			coarseUvScale: 1 / 37,
+			opacity: 1.0,
+		},
+		{
+			name: 'jointed',
+			surface: 'jointed',
+			tint: '#919fbb',
+			uvScale: 1 / 8.1,
+			coarseUvScale: 1 / 46,
+			opacity: 1.0,
+		},
+		{
+			name: 'beds',
+			surface: 'beds',
+			tint: '#f3ece8',
+			uvScale: 1 / 3.5,
+			coarseUvScale: 1 / 29,
+			opacity: 1.0,
+		},
+		{
+			name: 'scree',
+			surface: 'scree',
+			tint: '#dadde0',
+			uvScale: 1 / 3.6,
+			coarseUvScale: 1 / 25,
+			opacity: 0.92,
+		},
+		{
+			name: 'lichen',
+			surface: 'lichen',
+			tint: '#efefda',
+			uvScale: 1 / 3.8,
+			coarseUvScale: 1 / 28,
+			opacity: 1.0,
+		},
+		{
+			name: 'shingle',
+			surface: 'shingle',
+			tint: '#c8d4d9',
+			uvScale: 1 / 2.9,
+			coarseUvScale: 1 / 17,
+			opacity: 1.0,
+		},
 		{
 			name: 'beach',
-			tint: '#ffffff',
-			textures: {
-				albedo: '/assets/images/ground/sand.jpg',
-			},
-			uvScale: 0.25,
+			surface: 'beach',
+			tint: '#fffdf6',
+			uvScale: 1 / 3,
+			coarseUvScale: 1 / 23,
 			blend: [
-				{ input: 'height', range: [0.388, 0.375], noise: 0.008 },
-				{ input: 'slope', range: [0.28, 0.12], noise: 0.04 },
+				{ input: 'height', range: [0.3658, 0.3608], noise: 0.0027 },
+				{ input: 'slope', range: [0.12, 0.025], noise: 0.026 },
 			],
 		},
-		// Open desert & wind-sculpted sand dunes: pure sand.jpg + sand_normal.jpg
-		// at 0.33x normal scale (matching 4x4builder). Stays spotless on open
-		// dunes while climbing partway up foothills before handing off to gritty
-		// weathered desert slopes and sandstone ridges.
 		{
 			name: 'sand',
-			tint: '#ffffff',
-			textures: {
-				albedo: '/assets/images/ground/sand.jpg',
-				normal: '/assets/images/ground/sand_normal.jpg',
-			},
-			uvScale: 0.25,
-			normalUvScale: 0.33,
+			surface: 'sand',
+			tint: '#fff7e8',
+			uvScale: 1 / 2.6,
+			coarseUvScale: 1 / 36,
 			opacity: 1.0,
 			blend: [
 				{ input: 'grassCoverage', range: [0.98, 0.45] },
@@ -123,18 +152,13 @@ export const TERRAIN_DEFAULTS = {
 				{ input: 'slope', range: [0.20, 0.065], noise: 0.055 },
 			],
 		},
-		// Dry meadow patches where grass thins out — shares the woven meadow texture
-		// under a warm straw tint (matching offroadearth's dryMeadow layer).
 		{
 			name: 'dryMeadow',
-			tint: '#f2e0a8',
-			textures: {
-				albedo: '/assets/images/ground/terrain_grass_desat_512.webp',
-			},
-			uvScale: 1 / 1.9,
-			coarseUvScale: 1 / 16.5,
+			surface: 'straw',
+			tint: '#e0d597',
+			uvScale: 1 / 2.5,
+			coarseUvScale: 1 / 29,
 			opacity: 0.48,
-			antiTile: true,
 			blend: [
 				{ input: 'grassCoverage', range: [0.55, 0.12] },
 				{ input: 'height', range: [0.360, 0.365], noise: 0.002 },
@@ -144,13 +168,10 @@ export const TERRAIN_DEFAULTS = {
 		},
 		{
 			name: 'grass',
+			surface: 'turf',
 			tint: '#ffffff',
-			textures: {
-				albedo: '/assets/images/ground/terrain_grass_desat_512.webp',
-			},
-			uvScale: 1 / 1.9,
-			coarseUvScale: 1 / 16.5,
-			antiTile: true,
+			uvScale: 1 / 3.1,
+			coarseUvScale: 1 / 34,
 			blend: [
 				{ input: 'grassCoverage' },
 				{ input: 'height', range: [0.359, 0.3615], noise: 0.002 },
@@ -164,18 +185,20 @@ export const TERRAIN_DEFAULTS = {
 				},
 			],
 		},
-		// Subtle near-camera forest dirt showing through close grass blades
+		{
+			name: 'heath',
+			surface: 'heath',
+			tint: '#c7d199',
+			uvScale: 1 / 7.2,
+			coarseUvScale: 1 / 56,
+			opacity: 1.0,
+		},
 		{
 			name: 'grassDirt',
-			tint: '#a59b7f',
-			textures: {
-				albedo: '/assets/images/ground/trail_dirt_diff_1k.webp',
-				normal: '/assets/images/ground/trail_dirt_normal_512.webp',
-			},
-			uvScale: 1 / 2.2,
-			coarseUvScale: 1 / 21,
-			antiTile: true,
-			roughnessValue: 1.0,
+			surface: 'earth',
+			tint: '#af9776',
+			uvScale: 1 / 3.5,
+			coarseUvScale: 1 / 24,
 			opacity: 0.20,
 			blend: [
 				{ input: 'grassCoverage' },
@@ -184,34 +207,43 @@ export const TERRAIN_DEFAULTS = {
 				{ input: 'cameraDistance', range: [36, 4] },
 			],
 		},
-		// Forest floor — compact pine-needle dirt under dense tree cover (exact ORE layer)
+		// Accumulate pine litter where tree suitability is high.
 		{
 			name: 'forestFloor',
-			tint: '#91856d',
-			textures: {
-				albedo: '/assets/images/ground/trail_dirt_diff_1k.webp',
-				normal: '/assets/images/ground/trail_dirt_normal_512.webp',
-			},
-			uvScale: 1 / 4,
-			coarseUvScale: 1 / 36,
-			antiTile: true,
-			opacity: 0.60,
+			surface: 'duff',
+			tint: '#d8d5c8',
+			uvScale: 1 / 1.65,
+			coarseUvScale: 1 / 14,
+			opacity: 0.96,
 			blend: [
-				{ input: 'trees', range: [0.32, 0.78] },
+				{ input: 'trees', range: [0.08, 0.57] },
 				{ input: 'grassCoverage', range: [0.25, 0.65] },
 				{ input: 'slope', range: [0.24, 0.06], noise: 0.04 },
 			],
 		},
-		// Slope-aware alpine snow: blankets high saddles & ridges while sheer
-		// eroded cliff walls shed snow to reveal dramatic dark slate granite.
+		{
+			name: 'woodlandMoss',
+			surface: 'woodmoss',
+			tint: '#aec99b',
+			uvScale: 1 / 2.9,
+			coarseUvScale: 1 / 17,
+			opacity: 0.91,
+		},
+		{
+			name: 'leafLitter',
+			surface: 'leaflitter',
+			tint: '#fff6dc',
+			uvScale: 1 / 2.15,
+			coarseUvScale: 1 / 19,
+			opacity: 0.83,
+		},
+		// Steep faces shed snow while saddles and lee slopes retain it.
 		{
 			name: 'snow',
-			tint: '#f6f8fc',
-			textures: {
-				albedo: '/assets/images/ground/snow.jpg',
-				normal: '/assets/images/ground/snow_normal.jpg',
-			},
-			uvScale: 0.032,
+			surface: 'snow',
+			tint: '#fcfdff',
+			uvScale: 1 / 3.2,
+			coarseUvScale: 1 / 32,
 			blend: [
 				{ input: 'height', range: [0.478, 0.548], noise: 0.032 },
 				{ input: 'slope', range: [0.38, 0.16], noise: 0.08 },
@@ -225,7 +257,7 @@ export const TERRAIN_DEFAULTS = {
 			blend: [
 				{ input: 'trees', range: [0.12, 0.82] },
 				{ input: 'grassCoverage', range: [0.38, 0.72] },
-				{ input: 'height', range: [0.365, 0.372] },
+				{ input: 'height', range: [0.3627, 0.367] },
 				{ input: 'height', range: [0.490, 0.455] },
 				{ input: 'slope', range: [0.18, 0.035] },
 			],
@@ -236,12 +268,12 @@ export const TERRAIN_DEFAULTS = {
 					meshes: { lod0: 'SM_Pine01', lod1: 'SM_Pine01_lod1', lod2: 'SM_Pine01_lod2' },
 					maxLod: 2,
 					impostor: true,
-					scale: { min: 1.05, max: 2.15 },
+					scale: { min: 1.05, max: 1.85 },
 					edgeScaleMin: 0.68,
 					edgeScalePower: 0.65,
 					radialScaleJitter: 0.11,
 					heightScaleJitter: 0.18,
-					density: 860,
+					density: 1660,
 				},
 				{
 					name: 'pine_large_02',
@@ -249,15 +281,16 @@ export const TERRAIN_DEFAULTS = {
 					meshes: { lod0: 'SM_Pine02', lod1: 'SM_Pine02_lod1', lod2: 'SM_Pine02_lod2' },
 					maxLod: 2,
 					impostor: true,
-					scale: { min: 1.05, max: 2.2 },
+					scale: { min: 1.05, max: 1.95 },
 					edgeScaleMin: 0.68,
 					edgeScalePower: 0.65,
 					radialScaleJitter: 0.11,
 					heightScaleJitter: 0.18,
-					density: 820,
+					density: 1290,
 				},
 				{
 					name: 'pine_dead',
+					habit: 'snag',
 					model: '/assets/models/environment/pine_trees.glb',
 					meshes: { lod0: 'SM_PineDead01', lod1: 'SM_PineDead01_lod1', lod2: 'SM_PineDead01_lod2' },
 					maxLod: 2,
@@ -267,20 +300,23 @@ export const TERRAIN_DEFAULTS = {
 					edgeScalePower: 0.75,
 					radialScaleJitter: 0.08,
 					heightScaleJitter: 0.14,
-					density: 32,
+					density: 90,
 				},
 				{
 					name: 'pine_medium',
+					habit: 'recruit',
 					model: '/assets/models/environment/pine_trees.glb',
 					meshes: { lod0: 'SM_PineMedium01', lod1: 'SM_PineMedium01_lod1', lod2: 'SM_PineMedium01_lod2' },
 					maxLod: 2,
 					impostor: true,
-					scale: { min: 0.9, max: 1.5 },
+					scale: { min: 0.50, max: 1.35 },
 					edgeScaleMin: 0.72,
 					edgeScalePower: 0.7,
 					radialScaleJitter: 0.12,
 					heightScaleJitter: 0.2,
-					density: 240,
+					density: 790,
+					// Keep the sheltered grove sites in the same seeded distribution.
+					groveDensity: 650,
 				},
 			],
 		},

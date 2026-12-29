@@ -1,0 +1,14 @@
+[
+	{"name":"forest","x":24128,"z":21952,"agl":3,"yaw":0.22,"pitch":-0.1,"speed":16},
+	{"name":"canopy","x":24128,"z":21952,"agl":95,"yaw":0.6,"pitch":-0.34,"speed":56},
+	{"name":"glade","x":62272,"z":-22080,"agl":3,"yaw":-1.68,"pitch":-0.12,"speed":9},
+	{"name":"meadow","x":27072,"z":7872,"agl":3,"yaw":-0.3,"pitch":-0.13,"speed":19},
+	{"name":"steppe","x":20032,"z":22208,"agl":4,"yaw":-1.5,"pitch":-0.12,"speed":20},
+	{"name":"scree","x":31680,"z":-4544,"agl":8,"yaw":1.57,"pitch":-0.14,"speed":30},
+	{"name":"summit","x":-24384,"z":-40384,"agl":47,"yaw":-1.2,"pitch":-0.32,"speed":66},
+	{"name":"snow","x":-41024,"z":-42816,"agl":3,"yaw":2.12,"pitch":-0.25,"speed":10},
+	{"name":"beach","x":3150,"z":1150,"agl":6,"yaw":0.6,"pitch":-0.12,"speed":18},
+	{"name":"sand","x":0,"z":0,"agl":4,"yaw":0,"pitch":-0.12,"speed":20},
+	{"name":"coast","x":-640,"z":4736,"agl":8,"yaw":3.141593,"pitch":-0.11,"speed":60},
+	{"name":"aerial","x":2000,"z":240,"agl":1680,"yaw":-0.72,"pitch":-0.52,"speed":160}
+]

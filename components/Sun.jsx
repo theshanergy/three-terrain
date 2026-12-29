@@ -7,6 +7,12 @@ import { SKY } from '../config/environment'
 import { getLighting, weatherFrame } from '../store/environmentStore'
 import useTerrainStore from '../store/terrainStore'
 
+// Allocate roughly 6 cm per near-cascade texel at 16:9. The default practical
+// split spends that map on a 370 m frustum and loses individual branch shadows.
+function shadowSplits(count, near, far, target) {
+	target.push(60 / far, 330 / far, 1)
+}
+
 /**
  * Cascaded Shadow Maps (CSM) directional light driven by the physically-based
  * atmosphere lighting rig. When performanceDegraded is active (shadows disabled),
@@ -24,6 +30,7 @@ const Sun = () => {
 	const fallbackLightRef = useRef(null)
 	const lightDir = useRef(new Vector3())
 	const prevCameraMatrix = useRef(new Matrix4())
+	const prevProjection = useRef(new Matrix4())
 	const prevLightDir = useRef(new Vector3())
 	const prevShadowVersion = useRef(-1)
 
@@ -41,7 +48,8 @@ const Sun = () => {
 			parent: scene,
 			cascades: 3,
 			maxFar: 2200,
-			mode: 'practical',
+			mode: 'custom',
+			customSplitsCallback: shadowSplits,
 			shadowMapSize: 2048,
 			lightDirection: lighting.lightDirection.clone().negate().normalize(),
 			lightIntensity: initialIntensity,
@@ -51,9 +59,12 @@ const Sun = () => {
 			lightMargin: 600,
 		})
 		csm.fade = true
+		csm.updateFrustums()
+		prevProjection.current.copy(camera.projectionMatrix)
 
-		for (const light of csm.lights) {
-			light.shadow.normalBias = 0.3
+		for (const [index, light] of csm.lights.entries()) {
+			light.shadow.normalBias = [0.045, 0.14, 0.34][index]
+			light.shadow.radius = [1.45, 1.05, 0.72][index]
 			light.color.copy(lighting.lightColor)
 			light.intensity = initialIntensity
 			light.visible = initialIntensity > 0.005
@@ -63,14 +74,19 @@ const Sun = () => {
 		csmRef.current = csm
 		setCSM(csm)
 
-		gl.shadowMap.autoUpdate = false
-		gl.shadowMap.needsUpdate = true
-		prevShadowVersion.current = -1
-
+		const reset = () => {
+			gl.shadowMap.autoUpdate = false
+			gl.shadowMap.needsUpdate = true
+			prevShadowVersion.current = -1
+		}
+		reset()
+		gl.domElement.addEventListener('webglcontextrestored', reset)
 		return () => {
+			gl.domElement.removeEventListener('webglcontextrestored', reset)
 			gl.shadowMap.autoUpdate = true
 			csm.remove()
 			csm.dispose()
+			for (const light of csm.lights) light.dispose()
 			csmRef.current = null
 			setCSM(null)
 		}
@@ -99,9 +115,17 @@ const Sun = () => {
 		}
 		if (!visible) return
 
+		camera.updateMatrixWorld()
 		lightDir.current.copy(lighting.lightDirection).negate().normalize()
 		const { shadowVersion } = useTerrainStore.getState()
-		const camChanged = !prevCameraMatrix.current.equals(camera.matrixWorld)
+		// This runs before the sub-pixel AA offset is applied and covers
+		// changes to aspect ratio, zoom and the altitude-dependent near plane.
+		const projectionChanged = !prevProjection.current.equals(camera.projectionMatrix)
+		if (projectionChanged) {
+			csm.updateFrustums()
+			prevProjection.current.copy(camera.projectionMatrix)
+		}
+		const camChanged = projectionChanged || !prevCameraMatrix.current.equals(camera.matrixWorld)
 		const lightDirChanged = !prevLightDir.current.equals(lightDir.current)
 		const castersChanged = prevShadowVersion.current !== shadowVersion
 

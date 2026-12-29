@@ -1,10 +1,12 @@
 import { useMemo, useRef, useEffect } from 'react'
 import { useLoader, useFrame, useThree } from '@react-three/fiber'
 import {
+	MathUtils,
 	TextureLoader,
 	RepeatWrapping,
 	ClampToEdgeWrapping,
 	LinearFilter,
+	HalfFloatType,
 	ShaderMaterial,
 	Color,
 	Vector3,
@@ -16,36 +18,47 @@ import {
 	FrontSide,
 } from 'three'
 
+import { DETAIL_BLEND_START, DETAIL_BLEND_END, MIRROR_RANGE } from '../config/renderer'
+import { disposeWithContext } from '../utils/contextRecovery'
 import useTerrainStore from '../store/terrainStore'
 import { getLighting, weatherFrame } from '../store/environmentStore'
+import { WIND_ALOFT_DIR } from '../utils/environment/windField'
 import { getMeadowNoiseTexture } from '../utils/grass/meadowNoiseTexture'
 import { AERIAL_PERSPECTIVE_GLSL, AP_UNIFORMS, hazeDensityUniform } from '../utils/environment/aerialPerspective'
 import { CLOUD_SHADOW_GLSL } from '../utils/environment/cloudShadowGlsl'
 
+import atlasVert from '../shaders/terrain/atlas.vert.glsl?raw'
+import atlasFrag from '../shaders/terrain/atlas.frag.glsl?raw'
 import waterVert from '../shaders/water/water.vert.glsl?raw'
 import waterFragTemplate from '../shaders/water/water.frag.glsl?raw'
 
 const WAVES = [
-	{ direction: 0, steepness: 0.15, wavelength: 100 },
-	{ direction: 30, steepness: 0.15, wavelength: 50 },
-	{ direction: 60, steepness: 0.15, wavelength: 25 },
+	{ direction: 9, steepness: 0.065, wavelength: 79 },
+	{ direction: 34, steepness: 0.086, wavelength: 36 },
+	{ direction: -27, steepness: 0.079, wavelength: 19 },
 ]
 const waveUniform = (w) =>
 	new Vector4(Math.sin((w.direction * Math.PI) / 180), Math.cos((w.direction * Math.PI) / 180), w.steepness, w.wavelength)
 
-const useWaterMaterial = (heightAtlasTexture, { waterVisibleRef, waterMeshRef, cullTerrainForCameraRef }) => {
+const useWaterMaterial = (heightAtlasTexture, {
+	normalAtlasTexture, macroHeightTexture, macroShadowTexture, macroShadowRect,
+	nearestWaterRef, waterMeshRef, cullTerrainForCameraRef,
+}) => {
 	const { gl, scene, camera } = useThree()
 
 	const waterNormals = useLoader(TextureLoader, '/assets/images/ground/water_normal.jpg')
 	useEffect(() => {
 		if (waterNormals) {
 			waterNormals.wrapS = waterNormals.wrapT = RepeatWrapping
+			waterNormals.anisotropy = 4
+			waterNormals.needsUpdate = true
 		}
 	}, [waterNormals])
 
 	const reflectionRefs = useRef(null)
 	if (!reflectionRefs.current) {
 		const renderTarget = new WebGLRenderTarget(512, 512, {
+			type: HalfFloatType,
 			minFilter: LinearFilter,
 			magFilter: LinearFilter,
 			wrapS: ClampToEdgeWrapping,
@@ -70,7 +83,6 @@ const useWaterMaterial = (heightAtlasTexture, { waterVisibleRef, waterMeshRef, c
 			clearColor: new Color(),
 			prevCamMatrix: new Matrix4(),
 			prevSunDir: new Vector3(),
-			hasRenderedOnce: false,
 			frameCounter: 0,
 		}
 	}
@@ -82,21 +94,29 @@ const useWaterMaterial = (heightAtlasTexture, { waterVisibleRef, waterMeshRef, c
 		const initLighting = getLighting()
 
 		const fragSrc = waterFragTemplate
+			.replace('%%ATLAS%%', atlasFrag)
 			.replace('%%AERIAL_PERSPECTIVE%%', AERIAL_PERSPECTIVE_GLSL)
 			.replace('%%CLOUD_SHADOW%%', CLOUD_SHADOW_GLSL)
 
 		const mat = new ShaderMaterial({
+			defines: { DETAIL_BLEND_START, DETAIL_BLEND_END, LOCAL_FETCH: !!macroHeightTexture },
 			uniforms: {
+				uMacroHeight: { value: macroHeightTexture },
+				uMacroShadow: { value: macroShadowTexture },
+				uMacroRect: { value: macroShadowRect },
+				uSurfaceAtlas: { value: normalAtlasTexture },
+				uWind: { value: WIND_ALOFT_DIR },
+				uWindSpeed: { value: 0 },
+				uRain: { value: 0 },
 				uHeightmapAtlas: { value: heightAtlasTexture },
 				uMeadowNoise: { value: getMeadowNoiseTexture() },
 				uTerrainHeightScale: { value: state.terrainHeightScale },
 				uWaterLevel: { value: state.waterHeight * state.terrainHeightScale },
+				uMirrorLevel: { value: 0 },
 				normalSampler: { value: waterNormals },
 				mirrorSampler: { value: refs.renderTarget.texture },
 				textureMatrix: { value: refs.textureMatrix },
 				time: { value: 0 },
-				size: { value: 10.0 },
-				distortionScale: { value: 8.0 },
 				sunColor: { value: initLighting.lightColor.clone() },
 				sunDirection: { value: initLighting.lightDirection.clone() },
 				eye: { value: new Vector3() },
@@ -114,37 +134,49 @@ const useWaterMaterial = (heightAtlasTexture, { waterVisibleRef, waterMeshRef, c
 				maxVisibleDepth: { value: state.waterMaxVisibleDepth },
 				edgeFadeDistance: { value: state.waterEdgeFadeDistance },
 				uMirrorValid: { value: 0.0 },
+				uMirrorRange: { value: MIRROR_RANGE },
 				...AP_UNIFORMS,
 			},
-			vertexShader: waterVert,
+			vertexShader: waterVert.replace('%%ATLAS%%', atlasVert),
 			fragmentShader: fragSrc,
 			side: FrontSide,
 			transparent: true,
-			depthWrite: false,
+			// Write the visible surface for temporal reprojection and rain.
+			depthWrite: true,
 			polygonOffset: true,
 			polygonOffsetFactor: -1,
 			polygonOffsetUnits: -2,
 		})
 		Object.assign(mat.uniforms, AP_UNIFORMS, { uHazeDensity: hazeDensityUniform })
 		return mat
-	}, [waterNormals, heightAtlasTexture])
+	}, [waterNormals, heightAtlasTexture, normalAtlasTexture, macroHeightTexture, macroShadowTexture, macroShadowRect])
 
-	useEffect(() => () => waterMaterial?.dispose(), [waterMaterial])
-	useEffect(() => () => reflectionRefs.current?.renderTarget?.dispose(), [])
+	useEffect(() => {
+		if (!waterMaterial) return
+		const reset = () => { waterMaterial.uniforms.uMirrorValid.value = 0 }
+		gl.domElement.addEventListener('webglcontextrestored', reset)
+		return () => {
+			gl.domElement.removeEventListener('webglcontextrestored', reset)
+			waterMaterial.dispose()
+		}
+	}, [gl, waterMaterial])
+	useEffect(() => disposeWithContext(gl, reflectionRefs.current.renderTarget), [gl])
 
 	useFrame((_, delta) => {
-		if (!waterMaterial) return
+		if (!waterMaterial || gl.getContext().isContextLost()) return
 
 		const refs = reflectionRefs.current
 		const u = waterMaterial.uniforms
 		const state = useTerrainStore.getState()
-		const waterLevel = state.waterHeight * state.terrainHeightScale
+		const { level: waterLevel, distance: nearest } = nearestWaterRef.current
 		const lighting = getLighting()
 		const weather = weatherFrame.atmosphere
 		const sunScale = lighting.lightIntensity * weather.sunScale
 
 		u.uTerrainHeightScale.value = state.terrainHeightScale
-		u.uWaterLevel.value = waterLevel
+		u.uWaterLevel.value = state.waterHeight * state.terrainHeightScale
+		if (u.uMirrorLevel.value !== waterLevel) u.uMirrorValid.value = 0
+		u.uMirrorLevel.value = waterLevel
 		u.sunDirection.value.copy(lighting.lightDirection)
 		u.sunColor.value.copy(lighting.lightColor).multiplyScalar(sunScale)
 		u.waterColor.value.set(state.waterColor)
@@ -160,6 +192,8 @@ const useWaterMaterial = (heightAtlasTexture, { waterVisibleRef, waterMeshRef, c
 		u.shallowDepthThreshold.value = state.waterShallowDepthThreshold
 		u.maxVisibleDepth.value = state.waterMaxVisibleDepth
 		u.edgeFadeDistance.value = state.waterEdgeFadeDistance
+		u.uWindSpeed.value = weatherFrame.windSpeed
+		u.uRain.value = weather.rain
 		u.time.value += Math.min(delta, 0.1)
 
 		const cameraWorldPosition = refs.cameraWorldPosition
@@ -168,18 +202,28 @@ const useWaterMaterial = (heightAtlasTexture, { waterVisibleRef, waterMeshRef, c
 
 		const degraded = state.performanceDegraded
 		const distanceToWater = cameraWorldPosition.y - waterLevel
-		if (!waterVisibleRef.current || distanceToWater <= 0.0 || distanceToWater > (degraded ? 900 : 1500)) {
+		const ceiling = degraded ? 900 : 1500
+		if (nearest >= MIRROR_RANGE || distanceToWater <= 0.0 || distanceToWater >= ceiling) {
 			u.uMirrorValid.value = 0.0
 			return
 		}
 
+		const mirrorFade = 1 - MathUtils.smoothstep(distanceToWater, 0.65 * ceiling, ceiling)
 		refs.frameCounter++
 		const cameraMoved = !refs.prevCamMatrix.equals(camera.matrixWorld)
+		const now = camera.matrixWorld.elements
+		const old = refs.prevCamMatrix.elements
+		// Reproject the last reflected scene between updates. A distant
+		// sliver of water has much less parallax than a nearby pool.
+		const far = nearest > 365
+		const distant = nearest > 950
+		const jumped = Math.abs(now[12] - old[12]) + Math.abs(now[13] - old[13]) + Math.abs(now[14] - old[14]) > Math.max(15, nearest * 0.055) ||
+			now[8] * old[8] + now[9] * old[9] + now[10] * old[10] < 0.998
 		const sunMoved = !refs.prevSunDir.equals(lighting.lightDirection)
-		const interval = degraded
-			? (cameraMoved || sunMoved ? 4 : 20)
-			: (cameraMoved || sunMoved ? 2 : 12)
-		if (refs.hasRenderedOnce && refs.frameCounter % interval !== 0) {
+		const movingInterval = distant ? 12 : far ? 6 : 2
+		const interval = (cameraMoved ? movingInterval : 12) * (degraded ? 2 : 1)
+		if (u.uMirrorValid.value > 0 && !jumped && !sunMoved && refs.frameCounter % interval !== 0) {
+			u.uMirrorValid.value = mirrorFade
 			return
 		}
 
@@ -233,7 +277,9 @@ const useWaterMaterial = (heightAtlasTexture, { waterVisibleRef, waterMeshRef, c
 
 		mirrorCamera.far = camera.far
 		mirrorCamera.near = camera.near
-		mirrorCamera.fov = camera.fov
+		// Overscan for ripples and camera movement between updates. A screen-space
+		// fade here would brighten the reflected shoreline at both frame edges.
+		mirrorCamera.fov = 360 / Math.PI * Math.atan(1.16 * Math.tan(camera.fov * Math.PI / 360))
 		mirrorCamera.aspect = camera.aspect
 		mirrorCamera.updateMatrixWorld()
 		mirrorCamera.updateProjectionMatrix()
@@ -242,6 +288,9 @@ const useWaterMaterial = (heightAtlasTexture, { waterVisibleRef, waterMeshRef, c
 		textureMatrix.multiply(mirrorCamera.projectionMatrix)
 		textureMatrix.multiply(mirrorCamera.matrixWorldInverse)
 
+		// Cover the last filtered texel at the waterline. Clipping exactly
+		// at the datum exposes the sky between the bank and its reflection.
+		mirrorWorldPosition.y -= Math.min(1.8, distanceToWater * 0.21)
 		mirrorPlane.setFromNormalAndCoplanarPoint(normal, mirrorWorldPosition)
 		mirrorPlane.applyMatrix4(mirrorCamera.matrixWorldInverse)
 		clipPlane.set(mirrorPlane.normal.x, mirrorPlane.normal.y, mirrorPlane.normal.z, mirrorPlane.constant)
@@ -256,12 +305,12 @@ const useWaterMaterial = (heightAtlasTexture, { waterVisibleRef, waterMeshRef, c
 		elements[6] = clipPlane.y
 		elements[10] = clipPlane.z + 1
 		elements[14] = clipPlane.w
+		mirrorCamera.projectionMatrixInverse.copy(mirrorCamera.projectionMatrix).invert()
 
-		// Planar reflections fade out by 7.5km; cull distant horizon terrain from the mirror pass
-		// while keeping mirrorCamera.far === camera.far so the Sky dome is never clipped.
+		// Even nearby water reflects the distant mountain skyline. Leave the
+		// camera far plane intact for the sky, but limit terrain submissions.
 		const mirrorMaxDist = degraded ? 12000 : 18000
 		const cullTerrain = cullTerrainForCameraRef.current
-		if (cullTerrain) cullTerrain(mirrorCamera, mirrorMaxDist)
 
 		const currentRenderTarget = gl.getRenderTarget()
 		const currentXrEnabled = gl.xr.enabled
@@ -271,32 +320,27 @@ const useWaterMaterial = (heightAtlasTexture, { waterVisibleRef, waterMeshRef, c
 
 		const waterMesh = waterMeshRef.current
 		const prevWaterVisible = waterMesh ? waterMesh.visible : false
-		if (waterMesh) waterMesh.visible = false
-
-		gl.xr.enabled = false
-		gl.shadowMap.autoUpdate = false
-		gl.setRenderTarget(renderTarget)
-		gl.state.buffers.depth.setMask(true)
-		gl.setClearColor(lighting.clearColor, 1.0)
-		gl.clear(true, true, false)
-
-		gl.render(scene, mirrorCamera)
-
-		if (waterMesh) waterMesh.visible = prevWaterVisible
-		gl.xr.enabled = currentXrEnabled
-		gl.shadowMap.autoUpdate = currentShadowAutoUpdate
-		gl.setClearColor(refs.clearColor, currentClearAlpha)
-		gl.setRenderTarget(currentRenderTarget)
-
-		if (cullTerrain) cullTerrain(camera)
-
-		const viewport = camera.viewport
-		if (viewport !== undefined) {
-			gl.state.viewport(viewport)
+		try {
+			cullTerrain?.(mirrorCamera, mirrorMaxDist)
+			if (waterMesh) waterMesh.visible = false
+			gl.xr.enabled = false
+			gl.shadowMap.autoUpdate = false
+			gl.setRenderTarget(renderTarget)
+			gl.state.buffers.depth.setMask(true)
+			gl.setClearColor(lighting.clearColor, 1.0)
+			gl.clear(true, true, false)
+			gl.render(scene, mirrorCamera)
+		} finally {
+			if (waterMesh) waterMesh.visible = prevWaterVisible
+			gl.xr.enabled = currentXrEnabled
+			gl.shadowMap.autoUpdate = currentShadowAutoUpdate
+			gl.setClearColor(refs.clearColor, currentClearAlpha)
+			gl.setRenderTarget(currentRenderTarget)
+			cullTerrain?.(camera)
+			if (camera.viewport !== undefined) gl.state.viewport(camera.viewport)
 		}
 
-		u.uMirrorValid.value = 1.0
-		refs.hasRenderedOnce = true
+		u.uMirrorValid.value = mirrorFade
 		refs.prevCamMatrix.copy(camera.matrixWorld)
 		refs.prevSunDir.copy(lighting.lightDirection)
 	})

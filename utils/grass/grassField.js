@@ -18,35 +18,25 @@ import { ROOT_SLOT_SIZE, DETAIL_TIER_ID, DETAIL_ROOT_SIZE } from '../../config/r
 import { getRootIdFromGrid } from '../terrain/quadtree'
 import { quadVert, samplePixelBilinear } from '../terrain/erosionShared'
 import { MIN_VISIBLE_GRASS_MASK } from './grassGeometry'
-import climateGlsl from '../../shaders/erosion/climate.glsl?raw'
+import { getMeadowNoiseTexture } from './meadowNoiseTexture'
+import habitat from '../../shaders/terrain/habitat.glsl?raw'
 import grassFieldFrag from '../../shaders/grass/grassField.frag.glsl?raw'
 
 /**
- * Camera-following grass field texture (GPU-baked RGBA16F + CPU coarse culling grid):
+ * Grass field on a fixed world lattice, with a CPU grid for coarse culling.
  *   R = terrain height relative to `heightOrigin` (m)
  *   G = coherent visible grass mask in [0, 1]
  *   B/A = surface normal xz
  */
 
-export const GRASS_FIELD_SIZE = 128
-export const GRASS_FIELD_EXTENT = 140
+export const GRASS_FIELD_SIZE = 144
+export const GRASS_FIELD_EXTENT = 144
 export const GRASS_FIELD_REBUILD_DIST = 12
 
 const COARSE = 16
 const CPU_GRID = COARSE * 2 + 1
 
 const LAYER_SPECS = [
-	['rock', 'uRockOpacity', [['uRockSlope', 'slope', 0, [0.09, 0.22, 0.05]]]],
-	['beach', 'uBeachOpacity', [
-		['uBeachHeight', 'height', 0, [0.388, 0.375, 0.008]],
-		['uBeachSlope', 'slope', 0, [0.28, 0.12, 0.04]],
-	]],
-	['sand', 'uSandOpacity', [
-		['uSandGrass', 'grassCoverage', 0, [0.98, 0.45, 0]],
-		['uSandHeight0', 'height', 0, [0.365, 0.374, 0.003]],
-		['uSandHeight1', 'height', 1, [0.445, 0.402, 0.025]],
-		['uSandSlope', 'slope', 0, [0.20, 0.065, 0.055]],
-	]],
 	['grass', 'uGrassOpacity', [
 		['uGrassHeight', 'height', 0, [0.359, 0.3615, 0.002]],
 		['uGrassSlope', 'slope', 0, [0.28, 0.06, 0.08]],
@@ -99,6 +89,8 @@ export class GrassField {
 			uHeightmapAtlas: { value: null },
 			uNormalAtlas: { value: null },
 			uTerrainDetailNoise: { value: null },
+			uMeadowNoise: { value: getMeadowNoiseTexture() },
+			uGridStep: { value: 2 },
 			uFieldOrigin: { value: new Vector2() },
 			uFieldExtent: { value: this.extent },
 			uFieldSize: { value: this.n },
@@ -106,9 +98,9 @@ export class GrassField {
 			uTerrainSize: { value: 4096 },
 			uTerrainHeightScale: { value: 4096 },
 			uWaterLevel: { value: 0.36 * 4096 },
-			u_seed: { value: 0 },
-			u_continentFrequency: { value: 0.34 },
-			u_moistureFrequency: { value: 0.30 },
+			uLakeCount: { value: 0 },
+			uLakeRects: { value: Array.from({ length: 8 }, () => new Vector4()) },
+			uLakeLevels: { value: new Float32Array(8) },
 			uRootRects: { value: [new Vector4(), new Vector4(), new Vector4(), new Vector4()] },
 			uRootAtlases: { value: [new Vector4(), new Vector4(), new Vector4(), new Vector4()] },
 		}
@@ -119,7 +111,7 @@ export class GrassField {
 
 		this.material = new ShaderMaterial({
 			vertexShader: quadVert,
-			fragmentShader: grassFieldFrag.replace('%%CLIMATE%%', climateGlsl),
+			fragmentShader: grassFieldFrag.replace('%%HABITAT%%', habitat),
 			uniforms,
 			depthTest: false,
 			depthWrite: false,
@@ -149,6 +141,11 @@ export class GrassField {
 		if (!heightAtlasTexture || !normalAtlasTexture || !detailTexture || byId.size === 0) return false
 
 		const extent = this.extent
+		// Sample the same ground on both sides of a field rebuild. With
+		// integer-metre texel centers the map also hits terrain vertices.
+		const spacing = extent / this.n
+		centerX = (Math.floor(centerX / spacing) + 0.5) * spacing
+		centerZ = (Math.floor(centerZ / spacing) + 0.5) * spacing
 		const half = extent * 0.5
 		const minX = centerX - half
 		const minZ = centerZ - half
@@ -200,6 +197,21 @@ export class GrassField {
 
 		const hScale = state.terrainHeightScale
 		const waterLevel = state.waterHeight * hScale
+		// Up to four tier-zero windows and two basins per window. Use
+		// the same shoreline even if these stems are on finer ground.
+		let lakes = 0
+		for (let z = Math.floor(minZ / state.rootSize); z <= Math.floor(maxZ / state.rootSize); z++) {
+			for (let x = Math.floor(minX / state.rootSize); x <= Math.floor(maxX / state.rootSize); x++) {
+				const basins = byId.get(getRootIdFromGrid(x, z, 0))?.basins
+				if (!basins?.length) continue
+				for (const lake of basins) {
+					if (lake.maxX < minX || lake.minX > maxX || lake.maxZ < minZ || lake.minZ > maxZ) continue
+					u.uLakeRects.value[lakes].set(lake.minX, lake.minZ, lake.maxX, lake.maxZ)
+					u.uLakeLevels.value[lakes++] = lake.level * hScale
+				}
+			}
+		}
+		u.uLakeCount.value = lakes
 		const { coarseMinY, coarseMaxY, coarseMaxMask } = this
 		coarseMinY.fill(Number.POSITIVE_INFINITY)
 		coarseMaxY.fill(Number.NEGATIVE_INFINITY)
@@ -260,20 +272,18 @@ export class GrassField {
 		this.hasGrass = maxFieldMask > MIN_VISIBLE_GRASS_MASK
 		if (!this.hasGrass) return true // Skip GPU render pass over open ocean & desert dunes
 
-		const heightOrigin = Math.fround((fieldMinY + fieldMaxY) * 0.5)
+		const heightOrigin = Math.round((fieldMinY + fieldMaxY) / 8) * 4
 		u.uHeightmapAtlas.value = heightAtlasTexture
 		u.uNormalAtlas.value = normalAtlasTexture
 		u.uTerrainDetailNoise.value = detailTexture
 		u.uFieldOrigin.value.set(minX, minZ)
 		u.uFieldExtent.value = extent
 		u.uFieldSize.value = this.n
+		u.uGridStep.value = state.minTileSize / state.tileResolution
 		u.uFieldHeightOrigin.value = heightOrigin
 		u.uTerrainSize.value = state.terrainSize
 		u.uTerrainHeightScale.value = hScale
 		u.uWaterLevel.value = waterLevel
-		u.u_seed.value = state.worldSeed
-		u.u_continentFrequency.value = state.continentFrequency
-		u.u_moistureFrequency.value = state.moistureFrequency
 
 		const prevTarget = gl.getRenderTarget()
 		const prevAutoClear = gl.autoClear
@@ -289,7 +299,7 @@ export class GrassField {
 
 	tileBounds(minX, minZ, maxX, maxZ, out) {
 		if (!Number.isFinite(this.center.x)) return false
-		const texel = this.extent / (this.n - 1)
+		const texel = this.extent / this.n
 		const ox = this.origin.x
 		const oz = this.origin.y
 		const invCell = COARSE / this.extent

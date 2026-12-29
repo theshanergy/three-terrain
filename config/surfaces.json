@@ -1,0 +1,20 @@
+{
+	"duff": "forest_leaves_04",
+	"granite": "marble_cliff_05",
+	"beach": "coast_sand_03",
+	"sand": "dense_sand",
+	"straw": "withered_grass",
+	"turf": "grass_ground",
+	"earth": "dry_ground_rocks",
+	"heath": "aerial_grass_rock",
+	"snow": "snow_02",
+	"scree": "gray_rocks",
+	"shingle": "river_small_rocks",
+	"lichen": "mossy_rock",
+	"sandstone": "rock_face_03",
+	"talus": "aerial_rocks_04",
+	"jointed": "marble_cliff_06",
+	"beds": "cliff_side",
+	"woodmoss": "forest_leaves_02",
+	"leaflitter": "forest_leaves_03"
+}

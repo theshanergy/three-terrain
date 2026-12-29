@@ -5,6 +5,8 @@ import { createContext, useContext, useMemo, useRef, useState } from 'react'
 
 import useTerrainStore from '../store/terrainStore'
 import useRootTerrainCache from '../hooks/useRootTerrainCache'
+import { basinAt } from '../utils/terrain/basins'
+import { DETAIL_ROOT_SIZE } from '../config/renderer'
 
 const TerrainContext = createContext(null)
 
@@ -22,6 +24,11 @@ export function TerrainProvider({ children }) {
 		() => ({
 			...rootTerrain,
 			getHeight: (x, z) => rootTerrain.sampleHeight(x, z) * terrainHeightScale,
+			getWaterHeight: (x, z) => {
+				const root = rootTerrain.getEntryForWorld(x, z, DETAIL_ROOT_SIZE + 1)
+				const basin = basinAt(root?.basins, x, z)
+				return (basin?.level ?? waterHeight) * terrainHeightScale
+			},
 			terrainSize,
 			terrainHeightScale,
 			waterHeight,
@@ -36,6 +43,7 @@ export function TerrainProvider({ children }) {
 			rootTerrain.normalAtlasTexture,
 			rootTerrain.detailTexture,
 			rootTerrain.macroShadowTexture,
+			rootTerrain.macroHeightTexture,
 			rootTerrain.macroShadowRect,
 			rootTerrain.sampleHeight,
 			rootTerrain.sampleChannel,

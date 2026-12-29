@@ -1,7 +1,9 @@
 import { ShaderChunk, ShaderLib, UniformsLib } from 'three'
-import { CLOUDS, FOG, RAIN_CLOUD_BASE_DROP, SKY } from '../../config/environment'
+import { CLOUDS, CLOUD_SHADOWS, FOG, RAIN_CLOUD_BASE_DROP, SKY } from '../../config/environment'
+import { smoothstep } from '../math'
 import { BETA_ME, BETA_MS, BETA_R, HM, HR, MIE_G } from './atmosphere'
-import { windFrameUniform, windUniforms } from './windField'
+import { getCloudNoiseTexture } from './cloudNoise'
+import { windFrameUniform } from './windField'
 
 /**
  * Physically-based analytic single-scattering aerial perspective (exact port of
@@ -14,6 +16,8 @@ import { windFrameUniform, windUniforms } from './windField'
 export const AP_UNIFORMS = {
 	uWindFrame: windFrameUniform,
 	uApCloudShadow: { value: new Float32Array([0.42, CLOUDS.baseAltitude, 0]) },
+	uApCloudOffset: { value: new Float32Array(2) },
+	uApCloudNoise: { value: getCloudNoiseTexture() },
 	uApSunDir: { value: new Float32Array([0, 1, 0]) },
 	uApSunE: { value: new Float32Array([0, 0, 0]) },
 	uApSkyE: { value: new Float32Array([0, 0, 0]) },
@@ -47,9 +51,12 @@ export function syncAerialPerspective(lighting, weather, waterLevel, flash = 0, 
 	AP_UNIFORMS.uApWaterLevel.value = waterLevel
 
 	const cloud = AP_UNIFORMS.uApCloudShadow.value
+	const base = CLOUDS.baseAltitude - weather.rain * RAIN_CLOUD_BASE_DROP
 	cloud[0] = weather.coverage
-	cloud[1] = CLOUDS.baseAltitude - weather.rain * RAIN_CLOUD_BASE_DROP
-	cloud[2] = windUniforms.uWindAloftTime.value
+	cloud[1] = base + (CLOUDS.topAltitude - weather.rain * CLOUDS.rainTopDrop - base) * CLOUD_SHADOWS.heightFraction
+	// At full cover the directional light is already attenuated globally.
+	cloud[2] = CLOUD_SHADOWS.strength * smoothstep(0.02, 0.15, d.y) *
+		smoothstep(0.05, 0.34, weather.coverage) * (1 - smoothstep(0.48, 0.78, weather.coverage))
 
 	const direction = AP_UNIFORMS.uApSunDir.value
 	direction[0] = d.x

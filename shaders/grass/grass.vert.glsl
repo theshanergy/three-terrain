@@ -1,4 +1,4 @@
-// Multi-layer instanced alpine meadow vegetation vertex shader (exact offroadearth approach).
+// World-anchored herbaceous cover.
 // Connected to the unified ORE wind field, weather wetness, cloud shadows, and bounce lighting.
 
 #include <common>
@@ -10,7 +10,6 @@
 #define RING_GRID %%RING_GRID%%
 #define RING_SALT %%RING_SALT%%
 #define RING_NORMAL_MIX %%RING_NORMAL_MIX%%
-#define MAX_GRASS_TILES %%MAX_GRASS_TILES%%
 %%DEFINES%%
 
 uniform vec2 drawPos;
@@ -20,7 +19,11 @@ uniform float uFieldExtent;
 uniform float uFieldHeightOrigin;
 uniform sampler2D uDetailNoise;
 uniform vec3 uApSunDir;
-uniform vec2 uTiles[MAX_GRASS_TILES];
+#ifdef USE_MACRO_SHADOW
+uniform sampler2D uMacroShadow;
+uniform vec3 uMacroShadowRect;
+#endif
+attribute vec2 aTile;
 uniform float uSpacing;
 uniform vec4 uRing;
 uniform float uBaseShade;
@@ -40,6 +43,7 @@ varying vec3 vLeaf;    // x = root AO, y = translucency, z = cloud shadow
 varying vec2 vFoliageUv;
 varying float vSpriteKind;
 varying vec3 vWorldPos;
+
 #ifdef GRASS_DITHER_FADE
 varying float vFade;
 #endif
@@ -51,11 +55,10 @@ vec4 hash42(vec2 p) {
 }
 
 void main() {
-	int tileIdx = gl_InstanceID / RING_CELLS;
-	int localIdx = gl_InstanceID - tileIdx * RING_CELLS;
+	int localIdx = gl_InstanceID % RING_CELLS;
 	int cellY = localIdx / RING_GRID;
 	vec2 cell = vec2(float(localIdx - cellY * RING_GRID), float(cellY));
-	vec2 tileOrigin = uTiles[tileIdx];
+	vec2 tileOrigin = aTile;
 	vec2 lattice = floor(tileOrigin / uSpacing + 0.5) + cell;
 	vec4 rnd = hash42(lattice + float(GRASS_KIND) * 17.0 + RING_SALT * 13.7);
 
@@ -65,7 +68,7 @@ void main() {
 	               * step(0.002, fieldUv.y) * step(fieldUv.y, 0.998);
 	vec4 field = texture2D(uField, fieldUv);
 
-	float viewDist = distance(root, drawPos);
+	float viewDist = length(vec3(root - drawPos, field.r + uFieldHeightOrigin - cameraPosition.y));
 	#if defined(GRASS_FADE_OUTER)
 		float fade = 1.0 - smoothstep(uRing.z, uRing.w, viewDist);
 		float ring = 1.0;
@@ -157,9 +160,9 @@ void main() {
 	// Tangent-plane slope offset keeps wide tufts rooted flush on hillsides.
 	vec3 surfNormal = vec3(field.b, sqrt(max(0.01, 1.0 - field.b * field.b - field.a * field.a)), field.a);
 	float slopeY = clamp(-(surfNormal.x * local.x + surfNormal.z * local.z) / max(surfNormal.y, 0.25), -0.45, 0.45);
-	if (position.y < 0.002 && aPlant.w < 0.0) local.y -= 0.032;
+	if (position.y < 0.002 && aPlant.w < 0.0) local.y -= 0.015;
 
-	// 3-tone alpine meadow palette matched to terrain_grass_desat_512.webp
+	// 3-tone alpine meadow palette
 	vec3 colLush = vec3(0.048, 0.086, 0.018) * uGrassTint;
 	vec3 colGreen = vec3(0.074, 0.112, 0.024) * uGrassTint;
 	vec3 colDry = vec3(0.255, 0.195, 0.068) * mix(vec3(1.0), uGrassTint, 0.45);
@@ -233,13 +236,17 @@ void main() {
 
 	vec4 worldPosition = vec4(
 		root.x + local.x,
-		field.r + uFieldHeightOrigin - 0.018 + slopeY + local.y,
+		field.r + uFieldHeightOrigin - 0.01 + slopeY + local.y,
 		root.y + local.z,
 		1.0
 	);
 	vWorldPos = worldPosition.xyz;
-	vLeaf = vec3(occlusion, translucency, cloudShadow(worldPosition.xyz, uApSunDir, uDetailNoise));
-	vec4 mvPosition = viewMatrix * worldPosition;
+	float sunlight = cloudShadow(worldPosition.xyz, uApSunDir, uDetailNoise);
+	#ifdef USE_MACRO_SHADOW
+	sunlight *= textureLod(uMacroShadow, (root - uMacroShadowRect.xy) / uMacroShadowRect.z, 0.0).r;
+	#endif
+	vLeaf = vec3(occlusion, translucency, sunlight);
+	vec4 mvPosition = vec4(mat3(viewMatrix) * (worldPosition.xyz - cameraPosition), 1.0);
 	vViewPosition = -mvPosition.xyz;
 	gl_Position = projectionMatrix * mvPosition;
 

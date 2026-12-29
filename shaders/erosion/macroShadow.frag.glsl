@@ -5,6 +5,7 @@
 uniform sampler2D uMacroHeight;
 uniform vec3 uSunDirection;
 uniform float uHeightScale;
+uniform float uWaterHeight;
 uniform float uExtent;
 uniform float uMapSize;
 
@@ -28,7 +29,8 @@ void main() {
 	float tanElev = uSunDirection.y / horizLen;
 	vec2 uvPerMeter = dirXZ / uExtent;
 
-	float h0 = texture2D(uMacroHeight, uv).r * uHeightScale;
+	// Cast from the water surface in flooded basins, even if the bed is deep.
+	float h0 = max(uWaterHeight, texture2D(uMacroHeight, uv).r) * uHeightScale;
 
 	// Exponentially growing march from 72m out to ~4.9 km (26 taps, L1-cached)
 	float visibility = 1.0;

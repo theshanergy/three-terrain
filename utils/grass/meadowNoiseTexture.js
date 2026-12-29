@@ -1,5 +1,5 @@
 import { DataTexture, LinearFilter, LinearMipmapLinearFilter, RedFormat, RepeatWrapping } from 'three'
-import { createSeededRandom } from '../seededRandom'
+import { createSeededRandom } from '../seededRandom.js'
 
 /**
  * Tileable [0, 1] 4-octave value-noise FBM texture with mipmaps.

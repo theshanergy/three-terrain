@@ -1,4 +1,4 @@
-import { useState, useRef, startTransition } from 'react'
+import { useRef } from 'react'
 import { useFrame } from '@react-three/fiber'
 
 import useTerrainStore from '../store/terrainStore'
@@ -6,19 +6,18 @@ import {
 	MAX_HORIZON_TIERS,
 	DETAIL_TIER_ID,
 	DETAIL_ROOT_SIZE,
-	DETAIL_GRID_SIZE,
 } from '../config/renderer'
-import { SUB_GRID_SIZE } from './useRootTerrainCache'
+import { clipmapRoots, transitionRoots, resident } from '../utils/terrain/clipmap'
+import { SUB_GRID_SIZE } from '../utils/terrain/rootBounds'
 import {
 	QuadtreeNode,
 	getEdgeStitchMask,
 	querySubGridBounds,
 	getRootIdFromGrid,
-	getRootDescriptorForGrid,
 	getNestedHorizonRadius,
 } from '../utils/terrain/quadtree'
 
-// Adaptive low-end tuning: keeps full infinite horizon (>= 131-262 km) while
+// Adaptive low-end tuning: keeps a horizon of at least 122 km while
 // cutting triangle count ~45% when PerformanceMonitor signals degraded FPS.
 const DEGRADED_MAX_TIERS = 6
 const DEGRADED_SPLIT_CAP = 1.9
@@ -31,7 +30,6 @@ const _subBounds = { minH: 0, maxH: 1, hasTrees: false }
  * and a near-field 512m Detail Tier (4.1m/texel).
  */
 const useQuadtreeLOD = (setActiveRoots, rootEntriesByIdRef, computeVersion = 0) => {
-	const [leafTiles, setLeafTiles] = useState([])
 	const leafTilesRef = useRef([])
 	const horizonRadiusRef = useRef(getNestedHorizonRadius(2048, MAX_HORIZON_TIERS))
 	const effectiveSplitScaleRef = useRef(2.5)
@@ -40,7 +38,8 @@ const useQuadtreeLOD = (setActiveRoots, rootEntriesByIdRef, computeVersion = 0) 
 	const lastUpdateTime = useRef(0)
 	const lastConfigKey = useRef(null)
 	const lastLodKey = useRef(null)
-	const lastRootKeys = useRef(null)
+	const windowRef = useRef(null)
+	const pending = useRef(null)
 	const lastComputeVersion = useRef(-1)
 
 	useFrame(({ camera, clock }) => {
@@ -72,6 +71,7 @@ const useQuadtreeLOD = (setActiveRoots, rootEntriesByIdRef, computeVersion = 0) 
 		const configKey = `${rootSize},${minTileSize}`
 		if (lastConfigKey.current !== configKey) {
 			quadtreeRoots.current.clear()
+			windowRef.current = pending.current = null
 			lastUpdatePos.current = { x: null, y: null, z: null }
 			lastConfigKey.current = configKey
 		}
@@ -81,10 +81,10 @@ const useQuadtreeLOD = (setActiveRoots, rootEntriesByIdRef, computeVersion = 0) 
 		if (lodConfigChanged) lastLodKey.current = lodKey
 
 		const boundsUpdated = lastComputeVersion.current !== computeVersion
-		if (!lodConfigChanged && currentTime - lastUpdateTime.current < 0.1) return
+		if (!pending.current && !lodConfigChanged && currentTime - lastUpdateTime.current < 0.1) return
 
 		const { x, y, z } = camera.position
-		if (lastUpdatePos.current.x !== null && !lodConfigChanged && !boundsUpdated) {
+		if (!pending.current && lastUpdatePos.current.x !== null && !lodConfigChanged && !boundsUpdated) {
 			const dx = x - lastUpdatePos.current.x
 			const dy = y - lastUpdatePos.current.y
 			const dz = z - lastUpdatePos.current.z
@@ -94,70 +94,42 @@ const useQuadtreeLOD = (setActiveRoots, rootEntriesByIdRef, computeVersion = 0) 
 		lastUpdateTime.current = currentTime
 		lastComputeVersion.current = computeVersion
 
-		// Build nested 6×6 root rings across all active tiers (strict 3×3 parent alignment)
-		const rootsNeeded = new Map()
-		const baseDepth = Math.round(Math.log2(rootSize / minTileSize))
-		let prevMinX = 0, prevMaxX = 0, prevMinZ = 0, prevMaxZ = 0
-
-		for (let tier = 0; tier < effectiveTiers; tier++) {
-			const tierSize = rootSize * Math.pow(2, tier)
-			const parentSize = tierSize * 2
-			const parentMinX = Math.floor(x / parentSize) - 1
-			const parentMinZ = Math.floor(z / parentSize) - 1
-			const minGX = parentMinX * 2
-			const minGZ = parentMinZ * 2
-			const tierLod = baseDepth + tier
-
-			for (let gx = minGX; gx <= minGX + 5; gx++) {
-				for (let gz = minGZ; gz <= minGZ + 5; gz++) {
-					if (tier > 0 && gx >= prevMinX && gx <= prevMaxX && gz >= prevMinZ && gz <= prevMaxZ) continue
-					const desc = getRootDescriptorForGrid(gx, gz, tierSize, tier)
-					rootsNeeded.set(desc.key, desc)
-					if (!quadtreeRoots.current.has(desc.key)) {
-						quadtreeRoots.current.set(desc.key, {
-							desc,
-							node: new QuadtreeNode(desc.origin[0] + tierSize * 0.5, desc.origin[1] + tierSize * 0.5, tierSize, tierLod),
-						})
-					}
+		const byId = rootEntriesByIdRef.current
+		const stride = Math.min(DETAIL_ROOT_SIZE, rootSize / 8)
+		const key = `${Math.floor(x / stride)},${Math.floor(z / stride)},${effectiveTiers}`
+		if (pending.current || windowRef.current?.key !== key) {
+			const waiting = pending.current?.key === key
+			const roots = waiting ? pending.current.roots : clipmapRoots(x, z, rootSize, effectiveTiers)
+			const current = windowRef.current?.roots
+			if (current && !resident(roots, byId)) {
+				if (waiting) return
+				const together = transitionRoots(current, roots)
+				if (together) {
+					pending.current = { key, roots }
+					setActiveRoots(Array.from(together.values()))
+					return
 				}
 			}
-
-			prevMinX = parentMinX
-			prevMaxX = parentMinX + 2
-			prevMinZ = parentMinZ
-			prevMaxZ = parentMinZ + 2
-		}
-
-		// Near-field 4×4 Detail Tier (512m roots, 4.1m/texel) centered on camera
-		const detailHalf = DETAIL_GRID_SIZE >> 1
-		const dMinGX = Math.floor(x / DETAIL_ROOT_SIZE) - detailHalf
-		const dMinGZ = Math.floor(z / DETAIL_ROOT_SIZE) - detailHalf
-		for (let gx = dMinGX; gx < dMinGX + DETAIL_GRID_SIZE; gx++) {
-			for (let gz = dMinGZ; gz < dMinGZ + DETAIL_GRID_SIZE; gz++) {
-				const desc = getRootDescriptorForGrid(gx, gz, DETAIL_ROOT_SIZE, DETAIL_TIER_ID)
-				rootsNeeded.set(desc.key, desc)
-			}
-		}
-
-		let rootKeysChanged = !lastRootKeys.current || lastRootKeys.current.size !== rootsNeeded.size
-		if (!rootKeysChanged) {
-			for (const key of rootsNeeded.keys()) {
-				if (!lastRootKeys.current.has(key)) {
-					rootKeysChanged = true
-					break
+			const changed = Boolean(pending.current) || !current || current.size !== roots.size ||
+				Array.from(roots.keys()).some(k => !current.has(k))
+			if (changed) {
+				setActiveRoots(Array.from(roots.values()))
+				const baseDepth = Math.round(Math.log2(rootSize / minTileSize))
+				const trees = quadtreeRoots.current
+				for (const old of trees.keys()) if (!roots.has(old)) trees.delete(old)
+				for (const desc of roots.values()) {
+					if (desc.tier === DETAIL_TIER_ID || trees.has(desc.key)) continue
+					const half = desc.size * 0.5
+					trees.set(desc.key, {
+						desc,
+						node: new QuadtreeNode(desc.origin[0] + half, desc.origin[1] + half, desc.size, baseDepth + desc.tier),
+					})
 				}
 			}
-		}
-		if (rootKeysChanged) {
-			lastRootKeys.current = new Set(rootsNeeded.keys())
-			setActiveRoots(Array.from(rootsNeeded.values()))
+			windowRef.current = { key, roots }
+			pending.current = null
 		}
 
-		for (const key of quadtreeRoots.current.keys()) {
-			if (!rootsNeeded.has(key)) quadtreeRoots.current.delete(key)
-		}
-
-		const byId = rootEntriesByIdRef?.current
 		const outerMinDivisor = performanceDegraded ? 4 : 8
 		const conservativeMinY = Math.max(0, waterHeight * 0.65) * terrainHeightScale
 		const conservativeMaxY = Math.max(waterHeight + 0.35, 0.72) * terrainHeightScale
@@ -185,9 +157,16 @@ const useQuadtreeLOD = (setActiveRoots, rootEntriesByIdRef, computeVersion = 0) 
 			out.minY = _subBounds.minH * terrainHeightScale
 			out.maxY = _subBounds.maxH * terrainHeightScale
 			const relief = (_subBounds.maxH - _subBounds.minH) * terrainHeightScale
-			if (_subBounds.maxH < waterHeight - 0.004) {
+			// Ground scans, stems and the viewer use the native two-metre
+			// triangles here. Retain them on flat land and quiet beaches too.
+			if (currentTier === 0 && qNode.getDistanceSq(camera.position, out.minY, out.maxY) < 94 * 94 &&
+				_subBounds.maxH >= waterHeight - 0.001) {
+				out.minAllowedSize = baseMinSize
+			} else if (_subBounds.maxH < waterHeight - 0.004) {
 				out.minAllowedSize = Math.max(baseMinSize, 128)
-			} else if (!_subBounds.hasTrees && relief < 2.5) {
+			} else if (relief < 1.1 && !_subBounds.hasTrees) {
+				out.minAllowedSize = Math.max(baseMinSize, 128)
+			} else if (relief < 7.0 || (performanceDegraded && relief < 20.0)) {
 				out.minAllowedSize = Math.max(baseMinSize, 64)
 			} else {
 				out.minAllowedSize = baseMinSize
@@ -220,36 +199,21 @@ const useQuadtreeLOD = (setActiveRoots, rootEntriesByIdRef, computeVersion = 0) 
 		}
 
 		const maxRootSize = rootSize * Math.pow(2, effectiveTiers - 1)
-		const nextTier0Tiles = []
 		for (let i = 0; i < allLeafRecords.length; i++) {
 			const rec = allLeafRecords[i]
 			rec.edgeStitchMask = getEdgeStitchMask(rec.node, allNodes, maxRootSize)
-			if (rec.tier === 0) nextTier0Tiles.push(rec)
+			const dx = rec.node.centerX - x
+			const dz = rec.node.centerZ - z
+			rec.distanceSq = dx * dx + dz * dz
 		}
 
+		// Fill depth with the nearest slopes first. Both cameras have
+		// the same horizontal origin, even when reflecting in the sea.
+		allLeafRecords.sort((a, b) => a.distanceSq - b.distanceSq)
 		leafTilesRef.current = allLeafRecords
-
-		// Only update React state when Tier-0 leaf keys actually change (Vegetation ignores edgeStitchMask)
-		startTransition(() => {
-			setLeafTiles((prevTiles) => {
-				if (prevTiles.length === nextTier0Tiles.length) {
-					const prevKeys = new Set()
-					for (let i = 0; i < prevTiles.length; i++) prevKeys.add(prevTiles[i].node.key)
-					let same = true
-					for (let i = 0; i < nextTier0Tiles.length; i++) {
-						if (!prevKeys.has(nextTier0Tiles[i].node.key)) {
-							same = false
-							break
-						}
-					}
-					if (same) return prevTiles
-				}
-				return nextTier0Tiles
-			})
-		})
 	})
 
-	return { leafTiles, leafTilesRef, horizonRadiusRef, effectiveSplitScaleRef }
+	return { leafTilesRef, horizonRadiusRef, effectiveSplitScaleRef }
 }
 
 export default useQuadtreeLOD

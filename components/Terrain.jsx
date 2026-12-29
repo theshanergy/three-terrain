@@ -1,5 +1,5 @@
 import { useMemo, useRef, useEffect, useCallback } from 'react'
-import { useFrame } from '@react-three/fiber'
+import { useFrame, useThree } from '@react-three/fiber'
 import {
 	InstancedBufferGeometry,
 	InstancedBufferAttribute,
@@ -15,10 +15,13 @@ import useTerrainStore from '../store/terrainStore'
 import useQuadtreeLOD from '../hooks/useQuadtreeLOD'
 import useTerrainMaterial from '../hooks/useTerrainMaterial'
 import useWaterMaterial from '../hooks/useWaterMaterial'
-import { SUB_GRID_SIZE } from '../hooks/useRootTerrainCache'
-import { MAX_HORIZON_TIERS, DETAIL_TIER_ID, DETAIL_ROOT_SIZE } from '../config/renderer'
-import { getRootIdFromGrid, querySubGridBounds } from '../utils/terrain/quadtree'
+import { disposeWithContext } from '../utils/contextRecovery'
+import { prepareTiles } from '../utils/terrain/tileWindows'
+import { DETAIL_BLEND_START, DETAIL_BLEND_END } from '../config/renderer'
+import { reliefRange } from '../utils/terrain/quadtree'
 import { setHorizonRadius } from '../utils/environment/aerialPerspective'
+import GroundDetail from './GroundDetail'
+import Understory from './Understory'
 import Vegetation from './Vegetation'
 import Grass from './Grass'
 import Wildlife from './Wildlife'
@@ -29,7 +32,6 @@ const WATER_SEGMENTS = 16
 const _projScreenMatrix = new Matrix4()
 const _frustum = new Frustum()
 const _tileBox = new Box3()
-const _bounds = { minH: 0, maxH: 1, hasTrees: false }
 
 function createUnitGridBuffers(segments, withSkirts = false) {
 	const sampleCount = segments + 1
@@ -100,7 +102,11 @@ function allocInstanceAttrs(geo, capacity, hasEdgeStitch) {
 	const atlasRect = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4).setUsage(DynamicDrawUsage)
 	geo.setAttribute('aTileRect', tileRect)
 	geo.setAttribute('aAtlasRect', atlasRect)
+	geo.setAttribute('aParentRect', new InstancedBufferAttribute(new Float32Array(capacity * 4), 4).setUsage(DynamicDrawUsage))
+	geo.setAttribute('aBasin', new InstancedBufferAttribute(new Float32Array(capacity * 4), 4).setUsage(DynamicDrawUsage))
 	if (hasEdgeStitch) {
+		geo.setAttribute('aSecondBasin', new InstancedBufferAttribute(new Float32Array(capacity * 4), 4).setUsage(DynamicDrawUsage))
+		geo.setAttribute('aLevels', new InstancedBufferAttribute(new Float32Array(capacity * 2), 2).setUsage(DynamicDrawUsage))
 		geo.setAttribute('aEdgeStitch', new InstancedBufferAttribute(new Float32Array(capacity * 4), 4).setUsage(DynamicDrawUsage))
 	}
 }
@@ -118,43 +124,30 @@ function createInstancedGridGeometry(segments, capacity, withSkirts) {
 function ensureCapacity(geo, needed, hasEdgeStitch) {
 	const curr = geo.attributes.aTileRect.count
 	if (needed <= curr) return
+	// Release old attribute buffers and the cached instance count on resize.
+	geo.dispose()
 	allocInstanceAttrs(geo, Math.max(needed, Math.ceil(curr * 1.5)), hasEdgeStitch)
 }
 
 function flushInstanceRange(geo, count, attrNames) {
 	geo.instanceCount = count
 	if (count <= 0) return
-	const range = count * 4
 	for (let i = 0; i < attrNames.length; i++) {
 		const attr = geo.attributes[attrNames[i]]
 		attr.clearUpdateRanges()
-		attr.addUpdateRange(0, range)
+		attr.addUpdateRange(0, count * attr.itemSize)
 		attr.needsUpdate = true
 	}
 }
 
-const TERRAIN_ATTRS = ['aTileRect', 'aAtlasRect', 'aEdgeStitch']
-const WATER_ATTRS = ['aTileRect', 'aAtlasRect']
+const TERRAIN_ATTRS = ['aTileRect', 'aAtlasRect', 'aParentRect', 'aEdgeStitch', 'aBasin', 'aSecondBasin', 'aLevels']
+const WATER_ATTRS = ['aTileRect', 'aAtlasRect', 'aParentRect', 'aBasin']
 
-function resolveRootEntry(byId, tile) {
-	const cx = tile.node.centerX
-	const cz = tile.node.centerZ
-	if (tile.tier === 0 && tile.node.size <= DETAIL_ROOT_SIZE) {
-		const detail = byId.get(getRootIdFromGrid(Math.floor(cx / DETAIL_ROOT_SIZE), Math.floor(cz / DETAIL_ROOT_SIZE), DETAIL_TIER_ID))
-		if (detail) return detail
-	}
-	const direct = byId.get(tile.rootId)
-	if (direct) return direct
-
-	let parentTier = tile.tier + 1
-	let parentSize = tile.rootSize * 2
-	while (parentTier < MAX_HORIZON_TIERS) {
-		const candidate = byId.get(getRootIdFromGrid(Math.floor(cx / parentSize), Math.floor(cz / parentSize), parentTier))
-		if (candidate) return candidate
-		parentTier++
-		parentSize *= 2
-	}
-	return null
+function basinBounds(array, offset, b) {
+	array[offset] = b.minX
+	array[offset + 1] = b.minZ
+	array[offset + 2] = b.maxX
+	array[offset + 3] = b.maxZ
 }
 
 /**
@@ -163,12 +156,13 @@ function resolveRootEntry(byId, tile) {
  */
 const Terrain = () => {
 	const {
-		rootEntriesRef,
 		rootEntriesByIdRef,
+		atlasRevisionRef,
 		heightAtlasTexture,
 		normalAtlasTexture,
 		detailTexture,
 		macroShadowTexture,
+		macroHeightTexture,
 		macroShadowRect,
 		computeVersion,
 		setActiveRoots,
@@ -177,13 +171,19 @@ const Terrain = () => {
 	const tileResolution = useTerrainStore((s) => s.tileResolution)
 
 	const terrainGeometry = useMemo(() => createInstancedGridGeometry(tileResolution, INITIAL_MAX_TILES, true), [tileResolution])
+	const mirrorGeometry = useMemo(() => createInstancedGridGeometry(tileResolution, INITIAL_MAX_TILES, true), [tileResolution])
 	const waterGeometry = useMemo(() => createInstancedGridGeometry(WATER_SEGMENTS, INITIAL_MAX_TILES, false), [])
 
 	useEffect(() => () => terrainGeometry.dispose(), [terrainGeometry])
+	// Between reflection draws the mirror grid is detached from the main scene.
+	const gl = useThree(state => state.gl)
+	useEffect(() => disposeWithContext(gl, mirrorGeometry), [gl, mirrorGeometry])
 	useEffect(() => () => waterGeometry.dispose(), [waterGeometry])
 
+	const terrainMeshRef = useRef(null)
+	const prepared = useRef({ tiles: null, revision: -1, viewerY: 0 })
 	const waterMeshRef = useRef(null)
-	const waterVisibleRef = useRef(false)
+	const nearestWaterRef = useRef({ distance: Infinity, level: 0 })
 	const cullTerrainForCameraRef = useRef(null)
 	const waterMaterialRef = useRef(null)
 
@@ -194,7 +194,7 @@ const Terrain = () => {
 		macroShadowTexture,
 		macroShadowRect,
 	)
-	const { leafTiles, leafTilesRef, horizonRadiusRef, effectiveSplitScaleRef } = useQuadtreeLOD(
+	const { leafTilesRef, horizonRadiusRef, effectiveSplitScaleRef } = useQuadtreeLOD(
 		setActiveRoots,
 		rootEntriesByIdRef,
 		computeVersion,
@@ -203,21 +203,28 @@ const Terrain = () => {
 	// Pack frustum-culled terrain (and optionally water) instances for any camera with zero allocations.
 	const cullInstances = useCallback(
 		(activeCamera, maxDist = Infinity, includeWater = false) => {
+			const geometry = includeWater ? terrainGeometry : mirrorGeometry
 			const tiles = leafTilesRef.current
 			const byId = rootEntriesByIdRef.current
 			if (!tiles || tiles.length === 0 || byId.size === 0) {
-				terrainGeometry.instanceCount = 0
+				geometry.instanceCount = 0
 				if (includeWater) {
 					waterGeometry.instanceCount = 0
-					waterVisibleRef.current = false
+					nearestWaterRef.current.distance = Infinity
 				}
 				return
 			}
 
-			ensureCapacity(terrainGeometry, tiles.length, true)
+			ensureCapacity(geometry, tiles.length, true)
+			if (prepared.current.tiles !== tiles || prepared.current.revision !== atlasRevisionRef.current) {
+				prepareTiles(tiles, byId)
+				prepared.current.tiles = tiles
+				prepared.current.revision = atlasRevisionRef.current
+			}
 			const { waterHeight, terrainHeightScale } = useTerrainStore.getState()
 			const checkWater = includeWater && waterHeight > 0
-			if (checkWater) ensureCapacity(waterGeometry, tiles.length, false)
+			// At most two separate basins and the ocean can meet in a tile.
+			if (checkWater) ensureCapacity(waterGeometry, 3 * tiles.length, false)
 
 			_projScreenMatrix.multiplyMatrices(activeCamera.projectionMatrix, activeCamera.matrixWorldInverse)
 			_frustum.setFromProjectionMatrix(_projScreenMatrix)
@@ -232,19 +239,31 @@ const Terrain = () => {
 			if (terrainMaterial) terrainMaterial.uniforms.uCamPos.value.copy(activeCamera.position)
 			if (checkWater && waterMaterialRef.current) waterMaterialRef.current.uniforms.uCamPos.value.copy(activeCamera.position)
 
-			const tTileArr = terrainGeometry.attributes.aTileRect.array
-			const tAtlasArr = terrainGeometry.attributes.aAtlasRect.array
-			const tEdgeArr = terrainGeometry.attributes.aEdgeStitch.array
+			const tTileArr = geometry.attributes.aTileRect.array
+			const tAtlasArr = geometry.attributes.aAtlasRect.array
+			const tParentArr = geometry.attributes.aParentRect.array
+			const tEdgeArr = geometry.attributes.aEdgeStitch.array
+			const tLevels = geometry.attributes.aLevels.array
+			const tBasin = geometry.attributes.aBasin.array
+			const tSecondBasin = geometry.attributes.aSecondBasin.array
 			const wTileArr = checkWater ? waterGeometry.attributes.aTileRect.array : null
 			const wAtlasArr = checkWater ? waterGeometry.attributes.aAtlasRect.array : null
+			const wParentArr = checkWater ? waterGeometry.attributes.aParentRect.array : null
+			const wBasin = checkWater ? waterGeometry.attributes.aBasin.array : null
+			// Use the same detail blend in the reflected and primary views.
+			if (includeWater) prepared.current.viewerY = activeCamera.position.y
+			const viewerY = prepared.current.viewerY
 
 			let tCount = 0
 			let wCount = 0
+			let nearestWaterSq = Infinity
+			let bestScore = Infinity
+			let bestPlane = waterLevel
+			const lastPlane = nearestWaterRef.current.level
 
 			for (let i = 0; i < tiles.length; i++) {
 				const tile = tiles[i]
-				const rootEntry = resolveRootEntry(byId, tile)
-				if (!rootEntry) continue
+				if (!tile.ready) continue
 
 				const { node, edgeStitchMask } = tile
 				const halfSize = node.size * 0.5
@@ -258,25 +277,41 @@ const Terrain = () => {
 
 				const minX = node.centerX - halfSize
 				const minZ = node.centerZ - halfSize
-				querySubGridBounds(rootEntry, minX, minZ, node.size, SUB_GRID_SIZE, _bounds)
-
-				const slot = rootEntry.slot
-				const invRoot = 1 / rootEntry.size
-				const rx0 = (minX - rootEntry.origin[0]) * invRoot
-				const rz0 = (minZ - rootEntry.origin[1]) * invRoot
-				const rSpan = node.size * invRoot
-				const atlasU = slot.atlasUvOriginX + rx0 * slot.atlasUvSpan
-				const atlasV = slot.atlasUvOriginY + rz0 * slot.atlasUvSpan
-				const atlasSpan = rSpan * slot.atlasUvSpan
-
+				const { lake, secondLake } = tile
+				let { minH, maxH, atlasU, atlasV, atlasSpan } = tile
+				let parentSpan = 0
+				if (tile.parentSpan) {
+					const dx = Math.abs(node.centerX - camX)
+					const dz = Math.abs(node.centerZ - camZ)
+					const nearX = Math.max(0, dx - halfSize)
+					const nearZ = Math.max(0, dz - halfSize)
+					const farX = dx + halfSize
+					const farZ = dz + halfSize
+					const y0 = Math.max(waterLevel, minH * terrainHeightScale) - viewerY
+					const y1 = Math.max(waterLevel, maxH * terrainHeightScale) - viewerY
+					const nearY = Math.max(0, y0, -y1)
+					const farY = Math.max(-y0, y1)
+					// Only tiles intersecting the transition need two atlas reads.
+					if (nearX * nearX + nearZ * nearZ + nearY * nearY >= DETAIL_BLEND_END ** 2) {
+						atlasU = tile.parentU
+						atlasV = tile.parentV
+						atlasSpan = tile.parentSpan
+						minH = tile.parentMin
+						maxH = tile.parentMax
+					} else if (farX * farX + farZ * farZ + farY * farY > DETAIL_BLEND_START ** 2) {
+						parentSpan = tile.parentSpan
+						minH = Math.min(minH, tile.parentMin)
+						maxH = Math.max(maxH, tile.parentMax)
+					}
+				}
 				const skirtPad = Math.min(420, Math.max(8, node.size * 0.04))
-				_tileBox.min.set(minX, _bounds.minH * terrainHeightScale - skirtPad, minZ)
-				_tileBox.max.set(minX + node.size, _bounds.maxH * terrainHeightScale + 12, minZ + node.size)
+				_tileBox.min.set(minX, minH * terrainHeightScale - skirtPad, minZ)
+				_tileBox.max.set(minX + node.size, maxH * terrainHeightScale + 12, minZ + node.size)
 				if (_frustum.intersectsBox(_tileBox)) {
 					let morphStart = 0
 					let morphInvSpan = 0
 					if (node.size < tile.rootSize) {
-						const parentSplitDist = node.size * 2 * splitScale
+						const parentSplitDist = reliefRange(node.size * 2, splitScale)
 						morphStart = parentSplitDist * 0.62
 						const morphSpan = parentSplitDist * 0.34
 						morphInvSpan = morphSpan > 1e-3 ? 1 / morphSpan : 0
@@ -292,42 +327,91 @@ const Terrain = () => {
 					tAtlasArr[off + 1] = atlasV
 					tAtlasArr[off + 2] = atlasSpan
 					tAtlasArr[off + 3] = morphInvSpan
+					tParentArr[off] = tile.parentU
+					tParentArr[off + 1] = tile.parentV
+					tParentArr[off + 2] = parentSpan
+					tParentArr[off + 3] = viewerY
 
 					tEdgeArr[off] = edgeStitchMask & 0xff
 					tEdgeArr[off + 1] = (edgeStitchMask >> 8) & 0xff
 					tEdgeArr[off + 2] = (edgeStitchMask >> 16) & 0xff
 					tEdgeArr[off + 3] = (edgeStitchMask >> 24) & 0xff
+					tLevels[tCount * 2] = lake ? lake.level * terrainHeightScale : 0
+					tLevels[tCount * 2 + 1] = secondLake ? secondLake.level * terrainHeightScale : 0
+					if (lake) basinBounds(tBasin, off, lake)
+					if (secondLake) basinBounds(tSecondBasin, off, secondLake)
 					tCount++
 				}
 
-				if (checkWater && (!rootEntry.hasReadback || _bounds.minH < waterHeight)) {
-					_tileBox.min.set(minX, waterLevel - 6, minZ)
-					_tileBox.max.set(minX + node.size, waterLevel + 6, minZ + node.size)
+				if (!checkWater) continue
+				const bodies = secondLake ? 3 : lake ? 2 : 1
+				for (let j = 0; j < bodies; ++j) {
+					const basin = j === 0 ? null : j === 1 ? lake : secondLake
+					if (minH >= (basin ? basin.level : waterHeight)) continue
+					const level = basin ? basin.level * terrainHeightScale : waterLevel
+					const x0 = basin ? Math.max(basin.minX, minX) : minX
+					const z0 = basin ? Math.max(basin.minZ, minZ) : minZ
+					const x1 = basin ? Math.min(basin.maxX, minX + node.size) : minX + node.size
+					const z1 = basin ? Math.min(basin.maxZ, minZ + node.size) : minZ + node.size
+					_tileBox.min.set(x0, level - 6, z0)
+					_tileBox.max.set(x1, level + 6, z1)
 					if (_frustum.intersectsBox(_tileBox)) {
 						const off = wCount * 4
 						wTileArr[off] = minX - camX
 						wTileArr[off + 1] = minZ - camZ
 						wTileArr[off + 2] = node.size
-						wTileArr[off + 3] = 0
+						wTileArr[off + 3] = level
 						wAtlasArr[off] = atlasU
 						wAtlasArr[off + 1] = atlasV
 						wAtlasArr[off + 2] = atlasSpan
-						wAtlasArr[off + 3] = 0
+						// Pale glacial flour under high headwalls, clear water in
+						// smaller forest ponds. Zero denotes the open ocean.
+						wAtlasArr[off + 3] = basin
+							? Math.min(1, 0.07 + Math.max(0, basin.level - waterHeight + 0.54 * basin.relief - 0.094) * 8.2)
+							: 0
+						if (basin) basinBounds(wBasin, off, basin)
+						wParentArr[off] = tile.parentU
+						wParentArr[off + 1] = tile.parentV
+						wParentArr[off + 2] = parentSpan
+						wParentArr[off + 3] = viewerY
+						// One planar mirror for the most prominent visible water.
+						// Hysteresis prevents toggling between adjacent tarns.
+						const dx = Math.max(0, x0 - camX, camX - x1)
+						const dz = Math.max(0, z0 - camZ, camZ - z1)
+						const rangeSq = dx * dx + dz * dz + (viewerY - level) ** 2
+						const score = rangeSq * (lastPlane === level ? 0.74 : 1)
+						if (viewerY > level && score < bestScore) {
+							bestScore = score
+							nearestWaterSq = rangeSq
+							bestPlane = level
+						}
 						wCount++
 					}
 				}
 			}
 
-			flushInstanceRange(terrainGeometry, tCount, TERRAIN_ATTRS)
+			flushInstanceRange(geometry, tCount, TERRAIN_ATTRS)
 			if (includeWater) {
 				flushInstanceRange(waterGeometry, wCount, WATER_ATTRS)
-				waterVisibleRef.current = wCount > 0
+				nearestWaterRef.current.distance = Math.sqrt(nearestWaterSq)
+				nearestWaterRef.current.level = bestPlane
 			}
 		},
-		[terrainGeometry, waterGeometry, terrainMaterial, leafTilesRef, rootEntriesByIdRef, effectiveSplitScaleRef],
+		[terrainGeometry, mirrorGeometry, waterGeometry, terrainMaterial, leafTilesRef, rootEntriesByIdRef, atlasRevisionRef, effectiveSplitScaleRef],
 	)
 
-	cullTerrainForCameraRef.current = (cam, maxDist) => cullInstances(cam, maxDist, false)
+	// Keep the main camera's uploaded instances intact across the mirror draw.
+	cullTerrainForCameraRef.current = (cam, maxDist) => {
+		const mesh = terrainMeshRef.current
+		if (!mesh) return
+		if (maxDist !== undefined) {
+			mesh.geometry = mirrorGeometry
+			cullInstances(cam, maxDist, false)
+		} else {
+			mesh.geometry = terrainGeometry
+			terrainMaterial.uniforms.uCamPos.value.copy(cam.position)
+		}
+	}
 
 	useFrame(({ camera }) => {
 		setHorizonRadius(horizonRadiusRef.current)
@@ -335,26 +419,21 @@ const Terrain = () => {
 	})
 
 	const waterMaterial = useWaterMaterial(heightAtlasTexture, {
-		waterVisibleRef,
+		normalAtlasTexture,
+		macroHeightTexture,
+		macroShadowTexture,
+		macroShadowRect,
+		nearestWaterRef,
 		waterMeshRef,
 		cullTerrainForCameraRef,
 	})
 	waterMaterialRef.current = waterMaterial
 
-	const readyLeafTiles = useMemo(
-		() =>
-			leafTiles.filter(({ rootKey, tier }) => {
-				if (tier !== 0) return false
-				const entry = rootEntriesRef.current.get(rootKey)
-				return Boolean(entry && entry.hasReadback)
-			}),
-		[leafTiles, computeVersion, rootEntriesRef],
-	)
-
 	return (
 		<group name='Terrain'>
 			{terrainMaterial && (
 				<mesh
+					ref={terrainMeshRef}
 					name='TerrainSurface'
 					geometry={terrainGeometry}
 					material={terrainMaterial}
@@ -372,7 +451,9 @@ const Terrain = () => {
 					renderOrder={5}
 				/>
 			)}
-			<Vegetation leafTiles={readyLeafTiles} />
+			<Vegetation />
+			<GroundDetail />
+			<Understory />
 			<Grass />
 			<Wildlife />
 		</group>

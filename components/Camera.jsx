@@ -5,7 +5,8 @@ import { Vector3, Euler } from 'three'
 
 import { useTerrainContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
-import { MAX_HORIZON_TIERS, NO_REFLECTION_LAYER } from '../config/renderer'
+import { DEFAULT_SPEED, MAX_HORIZON_TIERS, MAX_SPEED, MIN_SPEED, NO_REFLECTION_LAYER } from '../config/renderer'
+import { smoothstep } from '../utils/math'
 import { getNestedHorizonRadius } from '../utils/terrain/quadtree'
 
 const KEY_MAP = {
@@ -24,8 +25,6 @@ const KEY_MAP = {
 	ShiftRight: 'sprint',
 }
 
-const MIN_SPEED = 3
-const MAX_SPEED = 10000
 const WHEEL_SPEED_BASE = 1.3
 const INITIAL_SPAWN_ALTITUDE = 115
 const DAMPING = 9.0
@@ -43,7 +42,7 @@ function isOverUiPanel(target) {
 	return Boolean(target.closest('#leva__root, [class*="leva-"], input, textarea, select'))
 }
 
-const Camera = ({ speed = 150, sprintMultiplier = 2.5 }) => {
+const Camera = ({ speed = DEFAULT_SPEED, sprintMultiplier = 2.5 }) => {
 	const cameraRef = useRef()
 	const controlsRef = useRef()
 	const speedRef = useRef(speed)
@@ -86,7 +85,7 @@ const Camera = ({ speed = 150, sprintMultiplier = 2.5 }) => {
 			cam.position.set(spot.x, spot.y, spot.z)
 			cam.rotation.set(spot.pitch ?? -0.11, spot.yaw ?? 0.35, 0)
 		} else {
-			const waterLevel = terrain.waterHeight * terrain.terrainHeightScale
+			const waterLevel = terrain.getWaterHeight(cam.position.x, cam.position.z)
 			const groundH = terrain.getHeight(cam.position.x, cam.position.z)
 			cam.position.y = Math.max(groundH, waterLevel) + INITIAL_SPAWN_ALTITUDE
 			cam.rotation.set(-0.18, 0.35, 0)
@@ -207,6 +206,9 @@ const Camera = ({ speed = 150, sprintMultiplier = 2.5 }) => {
 				}
 			} else if (typeof req === 'object' && req.x !== undefined) {
 				camera.position.set(req.x, req.y, req.z)
+				if (Number.isFinite(req.speed)) {
+					speedRef.current = Math.max(MIN_SPEED, Math.min(MAX_SPEED, req.speed))
+				}
 				if (req.pitch !== undefined || req.yaw !== undefined) {
 					camera.rotation.order = 'YXZ'
 					camera.rotation.set(req.pitch ?? camera.rotation.x, req.yaw ?? camera.rotation.y, 0)
@@ -245,10 +247,12 @@ const Camera = ({ speed = 150, sprintMultiplier = 2.5 }) => {
 
 		// Terrain & ceiling clearance bounds
 		let groundHeight = 0
-		const waterLevel = terrain ? terrain.waterHeight * terrain.terrainHeightScale : 0
+		const waterLevel = terrain?.getWaterHeight(camera.position.x, camera.position.z) ?? 0
 		if (terrain && terrain.rootEntriesRef.current.size > 0) {
 			groundHeight = terrain.getHeight(camera.position.x, camera.position.z)
-			const minHeight = Math.max(groundHeight, waterLevel) + 3.0
+			const clearance = 1.72 + 1.28 * smoothstep(3, 12, speedRef.current)
+			camera.userData.terrainClearance = clearance
+			const minHeight = Math.max(groundHeight, waterLevel) + clearance
 			if (camera.position.y < minHeight) {
 				camera.position.y = minHeight
 				if (velocity.current.y < 0) velocity.current.y = 0
@@ -276,9 +280,6 @@ const Camera = ({ speed = 150, sprintMultiplier = 2.5 }) => {
 			camera.near = targetNear
 			camera.far = targetFar
 			camera.updateProjectionMatrix()
-			if (nearChanged && store.csm) {
-				store.csm.updateFrustums()
-			}
 		}
 
 		// Emit lightweight telemetry to HUD at ~8Hz (zero 3D React re-renders)
@@ -290,7 +291,7 @@ const Camera = ({ speed = 150, sprintMultiplier = 2.5 }) => {
 					detail: {
 						x: Math.round(camera.position.x),
 						z: Math.round(camera.position.z),
-						alt: Math.round(camera.position.y - waterLevel),
+						alt: Math.round(camera.position.y - store.waterHeight * store.terrainHeightScale),
 						agl: Math.round(agl),
 						speed: speedRef.current,
 						locked: Boolean(controlsRef.current?.isLocked),

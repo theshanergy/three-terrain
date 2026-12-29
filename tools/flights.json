@@ -1,0 +1,9 @@
+[
+	{"name":"high","x":-1068,"z":18,"y":6700,"yaw":0.34,"pitch":-0.44,"speed":186,"turn":0.97,"look":0.14,"flightFrames":153},
+	{"name":"low","x":295,"z":310,"y":3570,"yaw":0.79,"pitch":-0.49,"speed":115,"turn":0,"flightFrames":188},
+	{"name":"crossing","x":-225,"z":-218,"y":6040,"yaw":0.79,"pitch":-0.54,"speed":185,"turn":0,"flightFrames":128},
+	{"name":"incoming","x":-499,"z":-515,"y":5100,"yaw":3.93,"pitch":-0.57,"speed":155,"turn":0.06,"flightFrames":220},
+	{"name":"range","x":-18400,"z":-234,"y":5200,"yaw":-0.45,"pitch":-0.49,"speed":186,"turn":1.26,"flightFrames":138},
+	{"name":"backward","x":12,"z":12,"y":5400,"yaw":3.93,"pitch":-0.55,"speed":-195,"turn":0.1,"flightFrames":110},
+	{"name":"rollout","x":-250,"z":-246,"y":3950,"yaw":3.93,"pitch":-0.54,"speed":-178,"turn":-0.2,"flightFrames":160}
+]

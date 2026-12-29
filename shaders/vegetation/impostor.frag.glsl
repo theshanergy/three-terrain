@@ -1,6 +1,4 @@
-// Multi-angle baked tree impostor fragment shader (exact offroadearth distantForestMaterial).
-// Lit via Three.js Lambert/CSM + ORE bounce lighting (cavity 0.90), cloud shadows,
-// MSAA alphaToCoverage edge anti-aliasing, and analytic 3-layer aerial perspective.
+// Filtered multi-view canopy impostors with cloud shadows and aerial perspective.
 
 #include <common>
 #include <packing>
@@ -17,18 +15,19 @@
 
 uniform sampler2D uTreeAlbedo;
 uniform sampler2D uTreeNormal;
-uniform sampler2D uMeadowNoise;
 uniform vec3 uBounceColor;
 uniform float uHazeDensity;
 uniform vec3 uImpostorFade; // (fadeStart, fadeEnd, singleTapDist)
 
 varying vec2 vUv;
 varying vec3 vWorldPos;
-varying vec4 vAtlasView;
+varying vec3 vAtlasView;
 varying vec2 vYaw;
+varying float vCoverage;
 
 %%AERIAL_PERSPECTIVE%%
 %%CLOUD_SHADOW%%
+%%ILLUMINATION%%
 
 vec2 captureUv(vec2 view) {
 	float column = mod(view.x, COLUMNS);
@@ -40,14 +39,19 @@ void sampleCapture(vec2 view, float mip, float weight, inout vec4 albedo, inout 
 	vec2 uv = captureUv(view);
 	vec4 sampleColor = textureLod(uTreeAlbedo, uv, mip);
 	float coverage = sampleColor.a * weight;
-	albedo += vec4(sampleColor.rgb * coverage, coverage);
-	capturedN += (textureLod(uTreeNormal, uv, mip).rgb * 2.0 - 1.0) * coverage;
+	// Transparent atlas texels decode to black. At coarse mips their RGB
+	// has already diluted the silhouette, so avoid weighting it twice.
+	float filtered = smoothstep(0.0, 2.0, mip);
+	float fill = mix(1.0, max(sampleColor.a, 0.24), filtered);
+	// The colour atlas has some edge padding, while the normals have none.
+	albedo += vec4(sampleColor.rgb * (coverage * inversesqrt(fill)), coverage);
+	vec3 encoded = textureLod(uTreeNormal, uv, mip).rgb;
+	capturedN += (encoded * (2.0 / fill) - 1.0) * coverage;
 }
 
 void main() {
-	float horizDist = length(vWorldPos.xz - cameraPosition.xz);
-	if (horizDist >= uImpostorFade.y) discard;
-	float distFade = 1.0 - smoothstep(uImpostorFade.x, uImpostorFade.y, horizDist);
+	float distanceToEye = length(vWorldPos - cameraPosition);
+	float distFade = vCoverage;
 
 	vec2 footprint = fwidth(vUv) * TILE_SIZE;
 	float mip = clamp(log2(max(max(footprint.x, footprint.y), 1.0)), 0.0, MAX_MIP);
@@ -56,7 +60,7 @@ void main() {
 	vec3 capturedN = vec3(0.0);
 
 	// Beyond singleTapDist, snap to nearest capture (2 taps instead of 4-8) for 2-4x faster distant forests
-	if (horizDist > uImpostorFade.z) {
+	if (distanceToEye > uImpostorFade.z) {
 		sampleCapture(floor(vAtlasView.xy + 0.5), mip, 1.0, albedo, capturedN);
 	} else {
 		vec2 view = floor(vAtlasView.xy);
@@ -79,7 +83,6 @@ void main() {
 	float nLen = length(capturedN);
 	vec3 n = nLen > 1e-4 ? (capturedN / nLen) : vec3(0.0, 1.0, 0.0);
 	n.xz = mat2(vYaw.y, -vYaw.x, vYaw.x, vYaw.y) * n.xz;
-	// Aggregate crown upward bias matching offroadearth distantForestMaterial
 	n = normalize(vec3(n.x, max(n.y, 0.20), n.z));
 
 	vec3 normal = normalize(mat3(viewMatrix) * n);
@@ -93,10 +96,8 @@ void main() {
 	#include <lights_fragment_begin>
 	#include <lights_fragment_end>
 
-	float cShadow = cloudShadow(vWorldPos, uApSunDir, uMeadowNoise);
-	reflectedLight.directDiffuse *= cShadow;
+	reflectedLight.directDiffuse *= treeVisibility(vWorldPos, uApSunDir);
 
-	// Exact ORE distantForestMaterial indirect bounce + cavity (0.90), matching 3D MeshPhysicalMaterial IBL
 	vec3 finalColor = reflectedLight.directDiffuse + (reflectedLight.indirectDiffuse + surfaceColor * uBounceColor) * 0.90;
 
 	vec3 apInscatter;

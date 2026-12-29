@@ -1,5 +1,5 @@
-import { Box3, BufferAttribute, BufferGeometry, InstancedBufferGeometry, Vector3 } from 'three'
-import { createSeededRandom } from '../seededRandom'
+import { Box3, BufferAttribute, BufferGeometry, DynamicDrawUsage, InstancedBufferAttribute, InstancedBufferGeometry, Vector3 } from 'three'
+import { createSeededRandom } from '../seededRandom.js'
 
 /**
  * Procedural multi-layer meadow vegetation geometry and LOD layout.
@@ -11,7 +11,6 @@ import { createSeededRandom } from '../seededRandom'
  *  - Patchy 4-species alpine wildflower tufts (textured cutout, 2x2 sheet).
  */
 
-export const MAX_GRASS_TILES = 48
 // Minimum field.g that can ever produce grow > 0 given per-tuft mask jitter.
 export const MIN_VISIBLE_GRASS_MASK = 0.11
 export const GRASS_MAX_TUFT_HEIGHT = 0.85
@@ -93,7 +92,7 @@ class TuftMeshBuilder {
 				const vTip = this.vertex(_pos, _norm, 0.5, 1, along, sway, bladeRand, -1, dryBias, brightness)
 				this.indices.push(prevL, prevR, vTip)
 			}
-			_pos.addScaledVector(_tan, segLen)
+			if (s < segments) _pos.addScaledVector(_tan, segLen)
 		}
 		return _pos.clone()
 	}
@@ -192,6 +191,7 @@ export function buildStalkTuftGeometry(seed) {
 		const h = range(rand, 0.29, 0.48)
 		const yaw = rand() * Math.PI * 2
 		const lean = range(rand, 0.04, 0.30)
+		const phase = rand()
 		const tip = b.blade(
 			Math.cos(angle) * r,
 			Math.sin(angle) * r,
@@ -203,7 +203,7 @@ export function buildStalkTuftGeometry(seed) {
 			2,
 			0.9,
 			0.85,
-			rand(),
+			phase,
 			1.0,
 			topRef,
 		)
@@ -221,7 +221,7 @@ export function buildStalkTuftGeometry(seed) {
 			const pTop = tip.clone().addScaledVector(axis, plumeLen * 0.55)
 			const alongBot = Math.min(1, Math.max(0, pBot.y / topRef))
 			const alongTop = Math.min(1, Math.max(0, pTop.y / topRef))
-			const br = rand()
+			const br = phase
 			const v0 = b.vertex(pBot.clone().sub(halfSide), _up, 0.10, 0.02, alongBot, 1, br, 1, 0.9, 1)
 			const v1 = b.vertex(pBot.clone().add(halfSide), _up, 0.90, 0.02, alongBot, 1, br, 1, 0.9, 1)
 			const v2 = b.vertex(pTop.clone().sub(halfSide), _up, 0.10, 0.47, alongTop, 1, br, 1, 0.9, 1)
@@ -265,6 +265,7 @@ export function buildFlowerTuftGeometry(seed) {
 		const angle = rand() * Math.PI * 2
 		const h = range(rand, 0.15, 0.31)
 		const yaw = rand() * Math.PI * 2
+		const phase = rand()
 		const tip = b.blade(
 			Math.cos(angle) * r,
 			Math.sin(angle) * r,
@@ -276,17 +277,13 @@ export function buildFlowerTuftGeometry(seed) {
 			2,
 			0.2,
 			0.3,
-			rand(),
+			phase,
 			1.0,
 			topRef,
 		)
 		const along = Math.min(1, Math.max(0, tip.y / topRef))
 		const headSize = range(rand, 0.034, 0.058)
-		b.head(tip, headSize, yaw, range(rand, 0.45, 1.1), baseUv, along, rand(), 1.0)
-		if (i % 2 === 0) {
-			const sub = tip.clone().add(new Vector3(range(rand, -0.04, 0.04), -range(rand, 0.025, 0.07), range(rand, -0.04, 0.04)))
-			b.head(sub, headSize * 0.74, yaw + 2.4, range(rand, 1.15, 1.5), baseUv, along * 0.85, rand(), 0.92)
-		}
+		b.head(tip, headSize, yaw, range(rand, 0.45, 1.1), baseUv, along, phase, 1.0)
 	}
 	for (let i = 0; i < 6; i++) {
 		const a = rand() * Math.PI * 2
@@ -332,7 +329,7 @@ export function buildGrassRingPlans(config) {
 			kind: 'meadow',
 			textured: false,
 			fadeEdge: 'outer',
-			tile: 8,
+			tile: 3.5,
 			spacing: 0.31 * invSqrtD,
 			ring: [0, 0, r1, r2],
 			salt: 1,
@@ -355,7 +352,7 @@ export function buildGrassRingPlans(config) {
 			kind: 'meadow',
 			textured: false,
 			fadeEdge: 'inner',
-			tile: 16,
+			tile: 7,
 			spacing: 0.64 * invSqrtD,
 			ring: [r1, rMid, r3, r4],
 			salt: 2,
@@ -377,7 +374,7 @@ export function buildGrassRingPlans(config) {
 			name: 'grass-far',
 			kind: 'meadow',
 			textured: false,
-			tile: 32,
+			tile: 10,
 			spacing: 1.28 * invSqrtD,
 			ring: [r3, r4, reach * 0.82, reach],
 			salt: 3,
@@ -399,7 +396,7 @@ export function buildGrassRingPlans(config) {
 			name: 'grass-stalks',
 			kind: 'stalks',
 			textured: true,
-			tile: 16,
+			tile: 7,
 			spacing: 1.0 * invSqrtD,
 			ring: [0, 0, reach * 0.52, reach * 0.82],
 			salt: 4,
@@ -412,7 +409,7 @@ export function buildGrassRingPlans(config) {
 			name: 'grass-flowers',
 			kind: 'flowers',
 			textured: true,
-			tile: 16,
+			tile: 7,
 			spacing: 0.88 * invSqrtD,
 			ring: [0, 0, reach * 0.46, reach * 0.72],
 			salt: 5,
@@ -443,6 +440,13 @@ export function buildRingInstancedGeometry(plan) {
 		geometry.setAttribute(name, tuft.attributes[name])
 	}
 	geometry.setIndex(tuft.index)
+	// An attribute with a divisor advances once per tile, even though
+	// the draw has one instance per tuft. Size for the bounding square of
+	// the widest view, including a partial tile on either side.
+	const span = Math.ceil(2 * plan.ring[3] / plan.tile) + 1
+	const tiles = new InstancedBufferAttribute(new Float32Array(2 * span * span), 2, false, cellsPerTile)
+	tiles.setUsage(DynamicDrawUsage)
+	geometry.setAttribute('aTile', tiles)
 	geometry.instanceCount = 0
 	return { geometry, grid, cellsPerTile, spacing }
 }
@@ -456,7 +460,7 @@ function sortFrontToBack(a, b) {
 	return a.nearSq - b.nearSq
 }
 
-function collectRingCandidates(camX, camZ, plan, frustum, field) {
+function collectRingCandidates(camX, camZ, plan, frustum, field, camY) {
 	const tileSize = plan.tile
 	const rIn = plan.ring[0]
 	const rOut = plan.ring[3]
@@ -488,12 +492,19 @@ function collectRingCandidates(camX, camZ, plan, frustum, field) {
 			const nearSq = nearX * nearX + nearZSq
 			if (nearSq > rOutSq) continue
 
-			const farX = Math.max(Math.abs(worldX0 - camX), Math.abs(worldX1 - camX))
-			const farSq = farX * farX + farZSq
-			if (rIn > 0 && farSq < rInSq) continue
-
 			if (!field.tileBounds(worldX0, worldZ0, worldX1, worldZ1, _tileBounds)) continue
 			if (_tileBounds.maxMask <= MIN_VISIBLE_GRASS_MASK) continue
+
+			// Cull in the same three-dimensional rings as the vertex shader.
+			// Keep a metre of slack around the coarse CPU height bounds.
+			const low = _tileBounds.minY - 1
+			const high = _tileBounds.maxY + 1
+			const nearY = Math.max(0, low - camY, camY - high)
+			if (nearSq + nearY * nearY > rOutSq) continue
+			const farX = Math.max(Math.abs(worldX0 - camX), Math.abs(worldX1 - camX))
+			const farY = Math.max(Math.abs(low - camY), Math.abs(high - camY))
+			const farSq = farX * farX + farZSq + farY * farY
+			if (rIn > 0 && farSq < rInSq) continue
 
 			_tileBox.min.set(worldX0 - padXZ, _tileBounds.minY - 0.15, worldZ0 - padXZ)
 			_tileBox.max.set(worldX1 + padXZ, _tileBounds.maxY + padY, worldZ1 + padXZ)
@@ -502,13 +513,12 @@ function collectRingCandidates(camX, camZ, plan, frustum, field) {
 			const idx = _candidates.length
 			let entry = _candidatePool[idx]
 			if (!entry) {
-				entry = { x: 0, z: 0, nearSq: 0, farSq: 0 }
+				entry = { x: 0, z: 0, nearSq: 0 }
 				_candidatePool[idx] = entry
 			}
 			entry.x = worldX0
 			entry.z = worldZ0
-			entry.nearSq = nearSq
-			entry.farSq = farSq
+			entry.nearSq = nearSq + nearY * nearY
 			_candidates.push(entry)
 		}
 	}
@@ -521,46 +531,16 @@ function collectRingCandidates(camX, camZ, plan, frustum, field) {
  * Select frustum-visible, non-empty world-locked tiles for a single LOD ring,
  * sorted front-to-back for early-Z rejection.
  */
-export function selectRingTiles(camX, camZ, plan, frustum, field, outTiles) {
-	const candidates = collectRingCandidates(camX, camZ, plan, frustum, field)
-	const count = Math.min(candidates.length, outTiles.length)
+export function selectRingTiles(camX, camZ, plan, frustum, field, outTiles, camY) {
+	const candidates = collectRingCandidates(camX, camZ, plan, frustum, field, camY)
+	const count = candidates.length
+	let changed = false
 	for (let i = 0; i < count; i++) {
-		outTiles[i].set(candidates[i].x, candidates[i].z)
+		const { x, z } = candidates[i]
+		if (outTiles.getX(i) === x && outTiles.getY(i) === z) continue
+		outTiles.setXY(i, x, z)
+		changed = true
 	}
+	if (changed) outTiles.needsUpdate = true
 	return count
-}
-
-/**
- * Partition selected tiles into a strictly-opaque core bucket (preserving
- * hardware early-Z) and a transition-band bucket that uses opacity fade.
- */
-export function selectSplitRingTiles(camX, camZ, plan, frustum, field, outOpaque, outFade, outCounts) {
-	const candidates = collectRingCandidates(camX, camZ, plan, frustum, field)
-	const fadeEdge = plan.fadeEdge
-	const boundSq =
-		fadeEdge === 'outer'
-			? plan.ring[2] * plan.ring[2]
-			: fadeEdge === 'inner'
-				? plan.ring[1] * plan.ring[1]
-				: 0
-
-	let opaque = 0
-	let fade = 0
-	for (let i = 0; i < candidates.length; i++) {
-		const c = candidates[i]
-		const isOpaque =
-			fadeEdge === 'outer'
-				? c.farSq <= boundSq
-				: fadeEdge === 'inner'
-					? c.nearSq >= boundSq
-					: true
-		if (isOpaque) {
-			if (opaque < outOpaque.length) outOpaque[opaque++].set(c.x, c.z)
-		} else if (fade < outFade.length) {
-			outFade[fade++].set(c.x, c.z)
-		}
-	}
-	outCounts.opaque = opaque
-	outCounts.fade = fade
-	return outCounts
 }

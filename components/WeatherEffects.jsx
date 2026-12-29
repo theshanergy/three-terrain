@@ -7,6 +7,7 @@ import {
 	DoubleSide,
 	DynamicDrawUsage,
 	InstancedBufferGeometry,
+	InstancedBufferAttribute,
 	InstancedInterleavedBuffer,
 	InterleavedBufferAttribute,
 	LineBasicMaterial,
@@ -17,7 +18,7 @@ import {
 	Vector3,
 } from 'three'
 
-import { WEATHER_PARTICLES } from '../config/environment'
+import { WEATHER_PARTICLES, CLOUDS, RAIN_CLOUD_BASE_DROP } from '../config/environment'
 import { NO_REFLECTION_LAYER } from '../config/renderer'
 import { useTerrainContext } from '../context/TerrainContext'
 import useTerrainStore from '../store/terrainStore'
@@ -32,10 +33,15 @@ import {
 	windUniforms,
 } from '../utils/environment/windField'
 import { puddleCoverageAt, weatherUniforms } from '../utils/environment/weatherUniforms'
+import { createRainMotion, rainColumn, rainShelter } from '../utils/environment/precipitation'
+import streak from '../shaders/weather/streak.glsl?raw'
+import curtain from '../shaders/weather/curtain.vert.glsl?raw'
+import ground from '../shaders/weather/ground.vert.glsl?raw'
+import drop from '../shaders/weather/drop.frag.glsl?raw'
 
 /**
- * Rain curtain streaks, ballistic ground/water raindrop splash rings, and
- * forked 3D lightning bolts (direct port of offroadearth WeatherEffects.tsx + groundRain.ts).
+ * Wind-driven rain, throughfall, surface impacts and forked lightning.
+ * All precipitation shares one exposure model and two instanced draws.
  */
 
 const FALL_TIME = 0.6
@@ -43,7 +49,7 @@ const PATCH_RADIUS = 14.5
 const MAX_SPAWN_PER_FRAME = 56
 const DROP_STRIDE = 10
 
-function createGroundRain(capacity, daylight) {
+function makeQuad() {
 	const geometry = new InstancedBufferGeometry()
 	geometry.setAttribute(
 		'position',
@@ -51,6 +57,11 @@ function createGroundRain(capacity, daylight) {
 	)
 	geometry.setIndex([0, 1, 2, 1, 3, 2])
 
+	return geometry
+}
+
+function createGroundRain(capacity, uniforms, random) {
+	const geometry = makeQuad()
 	const drops = new InstancedInterleavedBuffer(new Float32Array(capacity * DROP_STRIDE), DROP_STRIDE).setUsage(
 		DynamicDrawUsage,
 	)
@@ -64,89 +75,14 @@ function createGroundRain(capacity, daylight) {
 	geometry.instanceCount = 0
 
 	const origin = new Vector2()
+	const relative = new Vector2()
+	const radius = { value: PATCH_RADIUS }
+	const clock = { value: 0 }
 	const material = new ShaderMaterial({
-		uniforms: {
-			...weatherUniforms,
-			uGroundRainOrigin: { value: origin },
-			uDaylight: daylight,
-		},
-		vertexShader: /* glsl */ `
-			attribute vec4 aLanding;
-			attribute vec4 aDropStyle;
-			attribute vec2 aGroundSlope;
-			uniform vec2 uGroundRainOrigin;
-			uniform float uWeatherTime;
-			uniform float uRain;
-			uniform float uWetRoad;
-			varying vec2 vShape;
-			varying float vOpacity;
-			varying float vAge;
-			varying float vPool;
-
-			void main() {
-				float age = uWeatherTime - aLanding.w;
-				float seed = aDropStyle.z;
-				float pool = aDropStyle.w * smoothstep(0.05, 0.5, uWetRoad);
-				float ringLife = mix(0.135, 0.48, pool);
-				vec3 hit = aLanding.xyz + vec3(uGroundRainOrigin.x, 0.0, uGroundRainOrigin.y);
-				float rangeFade = 1.0 - smoothstep(10.0, 15.0, length(hit.xz - cameraPosition.xz));
-				vAge = age;
-				vShape = position.xy;
-				vPool = pool;
-				vOpacity = 0.0;
-				if (age < -${FALL_TIME.toFixed(2)} || age > ringLife || rangeFade <= 0.0) {
-					gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-					return;
-				}
-
-				if (age < 0.0) {
-					vec3 velocity = vec3(aDropStyle.x, -mix(13.0, 22.0, seed), aDropStyle.y);
-					float tail = vShape.y * 0.5 + 0.5;
-					vec3 p = hit + velocity * (age - tail * mix(0.015, 0.032, seed));
-					vec3 viewVelocity = (viewMatrix * vec4(velocity, 0.0)).xyz;
-					vec2 across = normalize(vec2(-viewVelocity.y, viewVelocity.x) + vec2(1e-5));
-					vec4 view = viewMatrix * vec4(p, 1.0);
-					view.xy += across * vShape.x * mix(0.005, 0.012, seed) * max(0.75, -view.z * 0.055);
-					float life = smoothstep(-${FALL_TIME.toFixed(2)}, -${(FALL_TIME - 0.13).toFixed(2)}, age);
-					float lensFade = smoothstep(1.3, 3.0, -view.z);
-					vOpacity = life * lensFade * rangeFade * (0.18 + 0.24 * uRain);
-					gl_Position = projectionMatrix * view;
-				} else {
-					float phase = age / ringLife;
-					float radius = mix(0.024, mix(0.085, 0.23, pool), phase);
-					vec2 offset = vShape * radius;
-					vec3 p = hit + vec3(offset.x, 0.017 + dot(offset, aGroundSlope), offset.y);
-					vOpacity = (1.0 - phase) * rangeFade * mix(0.18, 0.53, pool);
-					gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
-				}
-			}
-		`,
-		fragmentShader: /* glsl */ `
-			uniform float uDaylight;
-			uniform float uWeatherFlash;
-			varying vec2 vShape;
-			varying float vOpacity;
-			varying float vAge;
-			varying float vPool;
-			void main() {
-				float shape;
-				if (vAge < 0.0) {
-					float tail = vShape.y * 0.5 + 0.5;
-					shape = exp(-vShape.x * vShape.x * 4.8) * (1.0 - smoothstep(0.08, 1.0, tail));
-				} else {
-					float d = length(vShape);
-					float aa = clamp(fwidth(d) * 0.66, 0.025, 0.21);
-					float rim = 1.0 - smoothstep(0.045, 0.045 + aa, abs(d - 0.74));
-					float inner = 1.0 - smoothstep(0.03, 0.03 + aa, abs(d - 0.47));
-					shape = rim + inner * vPool * 0.42;
-				}
-				float light = 0.10 + uDaylight * 0.69;
-				vec3 flashColor = vec3(0.76, 0.86, 1.0) * (uWeatherFlash * 1.2);
-				gl_FragColor = vec4(vec3(0.54, 0.63, 0.71) * light + flashColor, vOpacity * shape);
-				#include <tonemapping_fragment>
-				#include <colorspace_fragment>
-			}
-		`,
+		defines: { GROUND_RAIN: true, FALL_TIME: FALL_TIME.toFixed(2) },
+		uniforms: { ...uniforms, uOrigin: { value: relative }, uRadius: radius, uDropTime: clock },
+		vertexShader: ground.replace('%%STREAK%%', streak),
+		fragmentShader: drop,
 		transparent: true,
 		depthWrite: false,
 		side: DoubleSide,
@@ -163,50 +99,72 @@ function createGroundRain(capacity, daylight) {
 	let cursor = 0
 	let owed = 0
 	let lastTime = 0
-	let resetX = Infinity
-	let resetZ = 0
+	let limit = 0
+	let revision = -1
 	let lastBirth = -Infinity
+	let epoch = 0
 
 	return {
 		mesh,
-		update(camera, time, intensity, terrain, waterLevel, activeCapacity) {
-			const limit = Math.min(capacity, activeCapacity)
+		update(camera, time, intensity, terrain, waterLevel, activeCapacity, windSpeed) {
 			const dt = Math.min(0.1, Math.max(0, time - lastTime))
 			lastTime = time
-			const aboveWater = camera.y > waterLevel
-			const camGround = Math.max(terrain.getHeight(camera.x, camera.z), waterLevel)
-			const nearTerrain = aboveWater && intensity > 0.02 && Math.abs(camera.y - camGround) < 18
-			mesh.visible = intensity > 0.02 && aboveWater && (nearTerrain || time < lastBirth + FALL_TIME + 0.48)
-			if (!mesh.visible && geometry.instanceCount === 0) return false
-			if (!mesh.visible || Math.hypot(camera.x - resetX, camera.z - resetZ) > 80) {
+			const wet = intensity > 0.02 && terrain.coreReady && camera.y > waterLevel
+			const clearance = wet ? camera.y - Math.max(terrain.getHeight(camera.x, camera.z), waterLevel) : Infinity
+			const nearTerrain = clearance < 13
+			mesh.visible = wet && (nearTerrain || time < lastBirth + FALL_TIME + 0.48)
+			if (!mesh.visible && geometry.instanceCount === 0) return
+			if (!mesh.visible || revision !== terrain.paramsVersion || activeCapacity !== limit) {
 				owed = cursor = geometry.instanceCount = 0
 				drops.clearUpdateRanges()
 				lastBirth = -Infinity
 				origin.set(camera.x, camera.z)
-				resetX = camera.x
-				resetZ = camera.z
+				epoch = time
+				revision = terrain.paramsVersion
+				limit = Math.min(capacity, activeCapacity)
 			}
-			if (!nearTerrain || dt <= 0) return nearTerrain
+			relative.set(camera.x - origin.x, camera.z - origin.y)
+			// Rebase live impacts instead of clearing the pool every few
+			// seconds on a drive. Local metres and seconds retain precision.
+			if (relative.lengthSq() > 512 ** 2 || time - epoch > 64) {
+				for (let i = 0; i < geometry.instanceCount; i++) {
+					landing.setX(i, landing.getX(i) - relative.x)
+					landing.setZ(i, landing.getZ(i) - relative.y)
+					landing.setW(i, landing.getW(i) - (time - epoch))
+				}
+				drops.clearUpdateRanges()
+				drops.addUpdateRange(0, geometry.instanceCount * DROP_STRIDE)
+				drops.needsUpdate = true
+				origin.set(camera.x, camera.z)
+				relative.set(0, 0)
+				epoch = time
+			}
+			clock.value = time - epoch
+			// Concentrate impacts near boots at walking height. On the move,
+			// aim for where the observer will be when the drops arrive.
+			radius.value = Math.min(PATCH_RADIUS, 6.2 + 1.2 * Math.max(0, clearance))
+			if (!nearTerrain || dt <= 0) return
 
 			owed += dt * limit * (0.22 + intensity * 0.55)
 			const births = Math.min(MAX_SPAWN_PER_FRAME, Math.floor(owed))
 			owed -= births
-			if (!births) return nearTerrain
-
-			const windSpeed = windSpeedAt(currentWindTime())
+			if (!births) return
 			if (cursor >= limit) cursor = 0
 			const first = cursor
 			let added = 0
 			const eps = 1.5
+			const observer = uniforms.uObserver.value
 
 			for (let i = 0; i < births; i++) {
-				const theta = Math.random() * Math.PI * 2
-				const r = PATCH_RADIUS * Math.pow(Math.random(), 0.64)
-				const x = camera.x + Math.cos(theta) * r
-				const z = camera.z + Math.sin(theta) * r
+				const delay = FALL_TIME - dt * (i / births)
+				const theta = random() * Math.PI * 2
+				const r = radius.value * Math.pow(random(), 0.70)
+				const x = camera.x + observer.x * delay + Math.cos(theta) * r
+				const z = camera.z + observer.z * delay + Math.sin(theta) * r
 				const groundH = terrain.getHeight(x, z)
-				const onWater = waterLevel > groundH + 0.08
-				const hitY = onWater ? waterLevel : groundH
+				const surface = terrain.getWaterHeight(x, z)
+				const onWater = surface > groundH + 0.08
+				const hitY = onWater ? surface : groundH
 				if (Math.abs(camera.y - hitY) > 18) continue
 
 				let dx = 0
@@ -218,10 +176,10 @@ function createGroundRain(capacity, daylight) {
 					up = 1 / Math.hypot(dx, 1, dz)
 				}
 
-				const seed = Math.random()
-				const wind = windSpeed * (0.78 + seed * 0.36)
-				const pool = onWater ? 0.96 : puddleCoverageAt(up, x, z) * 0.78
-				landing.setXYZW(cursor, x - origin.x, hitY, z - origin.y, time + FALL_TIME - dt * (i / births))
+				const seed = random()
+				const wind = windSpeed * (0.82 - seed * 0.22) * (1 - uniforms.uShelter.value * 0.64)
+				const pool = onWater ? 0.96 : puddleCoverageAt(up, x, z) * (0.78 - 0.63 * uniforms.uShelter.value)
+				landing.setXYZW(cursor, x - origin.x, hitY, z - origin.y, clock.value + delay)
 				style.setXYZW(cursor, windDirection.x * wind, windDirection.y * wind, seed, pool)
 				slope.setXY(cursor, dx, dz)
 				cursor = (cursor + 1) % limit
@@ -236,7 +194,6 @@ function createGroundRain(capacity, daylight) {
 				if (added > contiguous) drops.addUpdateRange(0, (added - contiguous) * DROP_STRIDE)
 				drops.needsUpdate = true
 			}
-			return nearTerrain
 		},
 		dispose() {
 			geometry.dispose()
@@ -245,90 +202,38 @@ function createGroundRain(capacity, daylight) {
 	}
 }
 
-function createPrecipitation(count, groundCount) {
-	const daylight = { value: 1 }
-	const groundRain = groundCount > 0 ? createGroundRain(groundCount, daylight) : null
-
-	const positions = new Float32Array(count * 6)
-	for (let i = 0; i < positions.length; i += 6) {
-		for (let axis = 0; axis < 3; axis++) {
-			positions[i + axis] = positions[i + axis + 3] = Math.random()
-		}
+function createPrecipitation(count, groundCount, seed) {
+	const random = createSeededRandom(seed ^ 0x57a2d84d)
+	const motion = createRainMotion()
+	const shared = {
+		...weatherUniforms,
+		uDaylight: { value: 1 },
+		uPixelAngle: { value: 0.001 },
+		uObserver: { value: motion.observer },
+		uShelter: { value: 0 },
+		uCanopySlope: { value: new Vector2() },
+		uExposure: { value: 1 },
 	}
-	const rainGeometry = new BufferGeometry().setAttribute('position', new BufferAttribute(positions, 3))
+	const groundRain = groundCount > 0 ? createGroundRain(groundCount, shared, random) : null
+	const rainGeometry = makeQuad()
+	const phases = new Float32Array(count * 4)
+	for (let i = 0; i < phases.length; ++i) phases[i] = random()
+	rainGeometry.setAttribute('aPhase', new InstancedBufferAttribute(phases, 4))
 	const rainMaterial = new ShaderMaterial({
 		uniforms: {
-			...weatherUniforms,
+			...shared,
+			uOffsets: { value: motion.phases },
+			uVelocities: { value: motion.velocities },
 			uWindFrame: windFrameUniform,
 			uWindTime: windUniforms.uWindTime,
 			uWindTravel: windUniforms.uWindTravel,
 			uWindStrength: windUniforms.uWindStrength,
-			uWindGust: windUniforms.uWindGust,
-			uWindDir: windUniforms.uWindDir,
-			uDaylight: daylight,
-			uGroundRain: { value: 0 },
 		},
-		vertexShader: /* glsl */ `
-			uniform vec3 uWindFrame;
-			uniform float uWeatherTime;
-			uniform float uRain;
-			uniform float uGroundRain;
-			uniform float uWindTime;
-			uniform vec2 uWindTravel;
-			uniform float uWindStrength;
-			uniform float uWindGust;
-			uniform vec2 uWindDir;
-			varying float vOpacity;
-			${TREE_SQUALL_GLSL}
-
-			vec3 dropHash(float id) {
-				vec3 p = fract(vec3(id) * vec3(0.1031, 0.1030, 0.0973));
-				p += dot(p, p.yzx + 33.33);
-				return fract((p.xxy + p.yzz) * p.zyx);
-			}
-
-			void main() {
-				vec3 extent = vec3(44.0, 30.0, 44.0);
-				vec3 h = dropHash(floor(float(gl_VertexID) * 0.5) + 1.0);
-				float fall = mix(15.0, 26.0, h.x);
-				float windFactor = mix(0.76, 1.06, h.y);
-				vec3 drift = vec3(uWindTravel.x * 0.90 * windFactor, -uWeatherTime * fall, uWindTravel.y * 0.90 * windFactor);
-				vec3 local = mod(position * extent + drift - cameraPosition + extent * 0.5, extent) - extent * 0.5;
-				vec3 worldBase = cameraPosition + local;
-				float squall = treeWindSquall(worldBase.xz * uWindFrame.z + uWindFrame.xy);
-				float windEnergy = smoothstep(2.5, 11.0, uWindStrength);
-				float curtain = mix(1.0, 0.45 + 0.95 * squall * squall, windEnergy * (0.45 + 0.55 * uRain));
-
-				float tail = float(gl_VertexID % 2);
-				float streakLength = mix(0.28, 0.96, h.y) * (0.72 + uRain * 0.52);
-				float localWind = uWindStrength * uWindGust * (0.82 + 0.36 * squall) * windFactor;
-				float slant = clamp(localWind * 0.90 / fall, 0.0, 1.55);
-				vec3 streak = vec3(-uWindDir.x * slant, 1.0, -uWindDir.y * slant) * streakLength;
-				vec3 dropPos = worldBase + tail * streak;
-				float d = length(local);
-				float nearFade = mix(smoothstep(0.6, 2.2, d), smoothstep(1.8, 5.2, d), uGroundRain);
-				vOpacity = nearFade * (1.0 - smoothstep(15.5, 22.0, d))
-					* (1.0 - smoothstep(11.5, 15.0, abs(local.y))) * mix(0.35, 1.0, h.z) * curtain * (1.0 - tail * 0.92);
-				gl_Position = projectionMatrix * viewMatrix * vec4(dropPos, 1.0);
-			}
-		`,
-		fragmentShader: /* glsl */ `
-			uniform float uDaylight;
-			uniform float uRain;
-			uniform float uWeatherFlash;
-			varying float vOpacity;
-			void main() {
-				vec3 baseShade = vec3(0.58, 0.65, 0.72) * (0.10 + uDaylight * 0.69);
-				vec3 flashShade = vec3(0.76, 0.86, 1.0) * (uWeatherFlash * 1.35);
-				gl_FragColor = vec4(baseShade + flashShade, min(1.0, vOpacity * (0.15 + uRain * 0.52)));
-				#include <tonemapping_fragment>
-				#include <colorspace_fragment>
-			}
-		`,
-		transparent: true,
-		depthWrite: false,
+		vertexShader: curtain.replace('%%SQUALL%%', TREE_SQUALL_GLSL).replace('%%STREAK%%', streak),
+		fragmentShader: drop,
+		transparent: true, depthWrite: false, side: DoubleSide, forceSinglePass: true,
 	})
-	const rain = new LineSegments(rainGeometry, rainMaterial)
+	const rain = new Mesh(rainGeometry, rainMaterial)
 	rain.name = 'WeatherPrecipitation'
 	rain.layers.set(NO_REFLECTION_LAYER)
 	rain.visible = false
@@ -360,21 +265,33 @@ function createPrecipitation(count, groundCount) {
 		rain,
 		bolt,
 		groundRain: groundRain?.mesh ?? null,
-		update(cameraPos, terrain, waterLevel, degraded) {
-			const { atmosphere, flash, strike, strikeX, strikeZ, strikeSheet } = weatherFrame
-			const exposed = cameraPos.y > waterLevel
-			rain.visible = atmosphere.rain > 0.01 && exposed
-			const activeRain = degraded ? WEATHER_PARTICLES.rainCountDegraded : count
-			const activeGround = degraded ? WEATHER_PARTICLES.groundRainCountDegraded : groundCount
-			const nearGround = groundRain
-				? groundRain.update(cameraPos, weatherFrame.time, atmosphere.rain, terrain, waterLevel, activeGround)
-				: false
-
+		update(camera, pixelHeight, terrain, settings) {
+			const { waterHeight, terrainHeightScale, performanceDegraded, vegetationEnabled, vegetationDensity } = settings
+			const waterLevel = waterHeight * terrainHeightScale
+			const cameraPos = camera.position
+			const { atmosphere, flash, strike, strikeX, strikeZ, strikeSheet, time } = weatherFrame
+			const activeRain = performanceDegraded ? WEATHER_PARTICLES.rainCountDegraded : count
+			const activeGround = performanceDegraded ? WEATHER_PARTICLES.groundRainCountDegraded : groundCount
+			const column = rainColumn(
+				cameraPos.y - waterLevel,
+				CLOUDS.baseAltitude - atmosphere.rain * RAIN_CLOUD_BASE_DROP,
+				CLOUDS.topAltitude - atmosphere.rain * CLOUDS.rainTopDrop,
+			)
+			const intensity = atmosphere.rain * column
+			rain.visible = intensity > 0.01 && cameraPos.y > waterLevel
+			let wind = 0
 			if (rain.visible) {
-				daylight.value = daylightLevel()
-				rainMaterial.uniforms.uGroundRain.value = Number(nearGround)
-				rainGeometry.setDrawRange(0, Math.floor(activeRain * Math.sqrt(atmosphere.rain)) * 2)
+				const shelter = rainShelter(terrain, cameraPos, vegetationEnabled ? vegetationDensity : 0, shared.uCanopySlope.value)
+				wind = windSpeedAt(currentWindTime()) * (1 - shelter * 0.44)
+				motion.update(cameraPos, time, windDirection, wind)
+				shared.uPixelAngle.value = 2 / Math.max(1, pixelHeight * camera.projectionMatrix.elements[5])
+				shared.uDaylight.value = daylightLevel()
+				shared.uShelter.value = shelter
+				shared.uExposure.value = column
+				rainGeometry.instanceCount = Math.floor(activeRain * Math.sqrt(intensity))
 			}
+			const surface = intensity > 0.02 ? terrain.getWaterHeight(cameraPos.x, cameraPos.z) : waterLevel
+			groundRain?.update(cameraPos, time, intensity, terrain, surface, activeGround, wind)
 
 			bolt.visible = !strikeSheet && flash > 0.05 && strike !== 0
 			if (bolt.visible && (strike !== lastStrike || strikeX !== lastStrikeX || strikeZ !== lastStrikeZ)) {
@@ -382,7 +299,7 @@ function createPrecipitation(count, groundCount) {
 				lastStrikeX = strikeX
 				lastStrikeZ = strikeZ
 				const random = createSeededRandom(strike)
-				const groundY = Math.max(terrain.getHeight(strikeX, strikeZ), waterLevel)
+				const groundY = Math.max(terrain.getHeight(strikeX, strikeZ), terrain.getWaterHeight(strikeX, strikeZ))
 				base.set(strikeX, groundY - 4, strikeZ)
 				bolt.position.copy(base)
 				const altASL = Math.max(0, groundY - waterLevel)
@@ -438,16 +355,16 @@ function createPrecipitation(count, groundCount) {
 
 const WeatherEffects = () => {
 	const terrain = useTerrainContext()
+	const seed = useTerrainStore(state => state.worldSeed)
 	const particles = useMemo(
-		() => createPrecipitation(WEATHER_PARTICLES.rainCount, WEATHER_PARTICLES.groundRainCount),
-		[],
+		() => createPrecipitation(WEATHER_PARTICLES.rainCount, WEATHER_PARTICLES.groundRainCount, seed),
+		[seed],
 	)
 
 	useEffect(() => () => particles.dispose(), [particles])
 
-	useFrame(({ camera }) => {
-		const { waterHeight, terrainHeightScale, performanceDegraded } = useTerrainStore.getState()
-		particles.update(camera.position, terrain, waterHeight * terrainHeightScale, performanceDegraded)
+	useFrame(({ camera, gl }) => {
+		particles.update(camera, gl.domElement.height, terrain, useTerrainStore.getState())
 	})
 
 	return (

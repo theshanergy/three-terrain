@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef } from 'react'
 import useTerrainStore from '../store/terrainStore'
+import { DEFAULT_SPEED, MAX_SPEED, MIN_SPEED } from '../config/renderer'
 
-const MIN_SPEED_LOG = Math.log(3)
-const MAX_SPEED_LOG = Math.log(10000)
+const MIN_SPEED_LOG = Math.log(MIN_SPEED)
+const MAX_SPEED_LOG = Math.log(MAX_SPEED)
 
 function formatSpeed(speed) {
 	if (speed < 10) return `${speed.toFixed(1)} m/s`
@@ -12,7 +13,7 @@ function formatSpeed(speed) {
 }
 
 function speedProgress(speed) {
-	const clamped = Math.max(3, Math.min(10000, speed))
+	const clamped = Math.max(MIN_SPEED, Math.min(MAX_SPEED, speed))
 	return (Math.log(clamped) - MIN_SPEED_LOG) / (MAX_SPEED_LOG - MIN_SPEED_LOG)
 }
 
@@ -23,7 +24,7 @@ function speedProgress(speed) {
 export default function HUD() {
 	const sceneLoaded = useTerrainStore((s) => s.sceneLoaded)
 	const [visible, setVisible] = useState(true)
-	const [hud, setHud] = useState({ x: 0, z: 0, alt: 0, agl: 0, speed: 150, locked: false })
+	const [hud, setHud] = useState({ x: 0, z: 0, alt: 0, agl: 0, speed: DEFAULT_SPEED, locked: false })
 	const [speedActive, setSpeedActive] = useState(false)
 	const speedTimerRef = useRef(null)
 

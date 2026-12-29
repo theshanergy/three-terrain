@@ -25,7 +25,8 @@
 	"scripts": {
 		"dev": "vite",
 		"build": "vite build",
-		"preview": "vite preview"
+		"preview": "vite preview",
+		"survey": "node tools/survey.mjs"
 	},
 	"dependencies": {
 		"@react-three/drei": "^10.7.7",
@@ -42,6 +43,7 @@
 		"@types/react": "^19.2.7",
 		"@types/react-dom": "^19.2.3",
 		"@vitejs/plugin-react": "^5.1.2",
+		"playwright-core": "^1.66.1",
 		"r3f-perf": "^7.2.3",
 		"vite": "^7.2.7",
 		"vite-plugin-glsl": "^1.5.5"

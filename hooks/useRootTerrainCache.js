@@ -8,14 +8,17 @@ import {
 	HalfFloatType,
 	UnsignedByteType,
 	LinearFilter,
+	LinearMipmapLinearFilter,
 	RepeatWrapping,
 	ClampToEdgeWrapping,
 	RGBAFormat,
+	Vector2,
 	Vector3,
 	Vector4,
 } from 'three'
 
 import useTerrainStore from '../store/terrainStore'
+import { findBasins } from '../utils/terrain/basins'
 import { getLighting } from '../store/environmentStore'
 import {
 	DETAIL_TEXTURE_SIZE,
@@ -30,7 +33,9 @@ import {
 	MACRO_SHADOW_EXTENT,
 	MACRO_SHADOW_REBUILD_DIST,
 } from '../config/renderer'
-import { getRootIdFromGrid, getWorldRootGridCoords } from '../utils/terrain/quadtree'
+import { analyzeRootPixels, SUB_GRID_SIZE } from '../utils/terrain/rootBounds'
+import { getRootIdFromGrid } from '../utils/terrain/quadtree'
+import { vistaWindow, scoutVistas } from '../utils/terrain/vistas'
 import {
 	selectErosionParams,
 	syncErosionUniforms,
@@ -54,11 +59,22 @@ const INNER_SPANS = ROOT_SLOT_SIZE - 1 - 2 * ROOT_APRON_TEXELS // 125
 const APRON_CENTER_OFFSET = ROOT_APRON_TEXELS + 0.5 // 1.5
 const ATLAS_INNER_UV_SPAN = INNER_SPANS / ATLAS_SIZE // 125 / 2048
 
-export const SUB_GRID_SIZE = 8
-
 const CONSERVATIVE_MIN_GRID = new Float32Array(SUB_GRID_SIZE * SUB_GRID_SIZE).fill(0.0)
 const CONSERVATIVE_MAX_GRID = new Float32Array(SUB_GRID_SIZE * SUB_GRID_SIZE).fill(1.0)
 const EMPTY_OCCUPANCY_GRID = new Uint8Array(SUB_GRID_SIZE * SUB_GRID_SIZE)
+
+function releaseAtlasResources(infra) {
+	infra.heightAtlas.dispose()
+	infra.normalAtlas.dispose()
+	infra.detailRt.dispose()
+	infra.macroHeightRt?.dispose()
+	infra.macroShadowRt?.dispose()
+	infra.geometry.dispose()
+	infra.material.dispose()
+	infra.normalMaterial.dispose()
+	infra.detailMaterial.dispose()
+	infra.macroShadowMaterial?.dispose()
+}
 
 function createDataTarget(width, height, type, wrap = ClampToEdgeWrapping) {
 	const rt = new WebGLRenderTarget(width, height, {
@@ -108,62 +124,6 @@ function getSlotAtlasMapping(slotIndex) {
 	}
 }
 
-function analyzeRootPixels(pixels) {
-	const minHeightGrid = new Float32Array(SUB_GRID_SIZE * SUB_GRID_SIZE).fill(Infinity)
-	const maxHeightGrid = new Float32Array(SUB_GRID_SIZE * SUB_GRID_SIZE).fill(-Infinity)
-	const treeGrid = new Uint8Array(SUB_GRID_SIZE * SUB_GRID_SIZE)
-	const grassGrid = new Uint8Array(SUB_GRID_SIZE * SUB_GRID_SIZE)
-
-	let minHeight = Infinity
-	let maxHeight = -Infinity
-	let maxGrass = 0
-	let maxTrees = 0
-
-	const start = ROOT_APRON_TEXELS
-	const end = ROOT_SLOT_SIZE - ROOT_APRON_TEXELS
-	const invInner = SUB_GRID_SIZE / (end - start)
-
-	for (let y = start; y < end; y++) {
-		const by = Math.min(SUB_GRID_SIZE - 1, Math.floor((y - start) * invInner))
-		const rowOffset = y * ROOT_SLOT_SIZE
-		const blockRow = by * SUB_GRID_SIZE
-
-		for (let x = start; x < end; x++) {
-			const bx = Math.min(SUB_GRID_SIZE - 1, Math.floor((x - start) * invInner))
-			const bIdx = blockRow + bx
-			const pIdx = (rowOffset + x) * 4
-
-			const h = pixels[pIdx]
-			const grass = pixels[pIdx + 2]
-			const trees = pixels[pIdx + 3]
-
-			if (h < minHeight) minHeight = h
-			if (h > maxHeight) maxHeight = h
-			if (h < minHeightGrid[bIdx]) minHeightGrid[bIdx] = h
-			if (h > maxHeightGrid[bIdx]) maxHeightGrid[bIdx] = h
-
-			if (grass > maxGrass) maxGrass = grass
-			if (grass > 0.01) grassGrid[bIdx] = 1
-
-			if (trees > maxTrees) maxTrees = trees
-			if (trees > 0.48) treeGrid[bIdx] = 1
-		}
-	}
-
-	return {
-		minHeight,
-		maxHeight,
-		maxGrass,
-		maxTrees,
-		hasGrass: maxGrass > 0.01,
-		hasTrees: maxTrees > 0.48,
-		minHeightGrid,
-		maxHeightGrid,
-		treeGrid,
-		grassGrid,
-	}
-}
-
 function sampleRootPixels(entry, worldX, worldZ, channelIndex) {
 	return samplePixelBilinear(entry.pixels, ROOT_SLOT_SIZE, entry.sampleOrigin, entry.sampleSize, worldX, worldZ, channelIndex)
 }
@@ -174,14 +134,20 @@ const useRootTerrainCache = (activeRoots) => {
 	const terrainSize = useTerrainStore((state) => state.terrainSize)
 	const terrainHeightScale = useTerrainStore((state) => state.terrainHeightScale)
 	const rootSize = useTerrainStore((state) => state.rootSize)
-	const supportsMacroShadow = (gl?.capabilities?.maxTextures ?? 16) >= 20
+	const supportsMacroShadow = (gl?.capabilities?.maxTextures ?? 16) >= 16
 
 	const cacheRef = useRef(new Map())
 	const cacheByIdRef = useRef(new Map())
+	// Synchronous revision of the GPU slots and their bounds. Unlike the React
+	// compute version, this also covers distant roots with no CPU readback.
+	const atlasRevisionRef = useRef(0)
 	const lastSampledRef = useRef({ id: NaN, entry: null })
 	const pixelPoolRef = useRef([])
 
 	const [cacheVersion, setCacheVersion] = useState(0)
+	const [recovery, setRecovery] = useState(0)
+	const replayRef = useRef(false)
+	const lostRef = useRef(false)
 	const [coreReady, setCoreReady] = useState(false)
 	const coreReadyRef = useRef(false)
 	const paramsVersionRef = useRef(0)
@@ -202,12 +168,14 @@ const useRootTerrainCache = (activeRoots) => {
 
 	const macroShadowRectRef = useRef(new Vector3(0, 0, MACRO_SHADOW_EXTENT))
 	const macroHeightStateRef = useRef({ centerX: NaN, centerZ: NaN, paramsVersion: -1, version: 0 })
-	const macroShadowStateRef = useRef({ sunDir: new Vector3(NaN, NaN, NaN), heightScale: NaN, heightVersion: -1 })
+	const macroShadowStateRef = useRef({ sunDir: new Vector3(NaN, NaN, NaN), heightScale: NaN, waterHeight: NaN, heightVersion: -1 })
 
 	const infra = useMemo(() => {
 		const heightAtlas = createDataTarget(ATLAS_SIZE, ATLAS_SIZE, FloatType)
 		const normalAtlas = createDataTarget(ATLAS_SIZE, ATLAS_SIZE, HalfFloatType)
 		const detailRt = createDataTarget(DETAIL_TEXTURE_SIZE, DETAIL_TEXTURE_SIZE, HalfFloatType, RepeatWrapping)
+		detailRt.texture.generateMipmaps = true
+		detailRt.texture.minFilter = LinearMipmapLinearFilter
 		const macroHeightRt = supportsMacroShadow ? createDataTarget(MACRO_SHADOW_SIZE, MACRO_SHADOW_SIZE, HalfFloatType) : null
 		const macroShadowRt = supportsMacroShadow ? createDataTarget(MACRO_SHADOW_SIZE, MACRO_SHADOW_SIZE, UnsignedByteType) : null
 
@@ -215,9 +183,14 @@ const useRootTerrainCache = (activeRoots) => {
 
 		const normalMaterial = new ShaderMaterial({
 			vertexShader: quadVert,
-			fragmentShader: normalFrag,
+			fragmentShader: buildShader(normalFrag),
 			uniforms: {
 				uHeightmap: { value: heightAtlas.texture },
+				uGridOrigin: { value: new Vector2() },
+				uTerrainSize: { value: 1 },
+				u_seed: { value: 0 },
+				u_moistureFrequency: { value: 0 },
+				u_continentFrequency: { value: 0 },
 				uHeightScale: { value: 1.0 },
 				uTexelWorldSize: { value: 16.0 },
 				uAtlasSize: { value: ATLAS_SIZE },
@@ -245,6 +218,7 @@ const useRootTerrainCache = (activeRoots) => {
 						uMacroHeight: { value: macroHeightRt.texture },
 						uSunDirection: { value: new Vector3(0.78, 0.27, 0.56) },
 						uHeightScale: { value: 4096.0 },
+						uWaterHeight: { value: 0 },
 						uExtent: { value: MACRO_SHADOW_EXTENT },
 						uMapSize: { value: MACRO_SHADOW_SIZE },
 					},
@@ -266,18 +240,37 @@ const useRootTerrainCache = (activeRoots) => {
 		}
 	}, [supportsMacroShadow])
 
-	// Render static tiling detail noise once
-	const detailRenderedRef = useRef(false)
+	// Render-target contents do not survive context loss. Keep the CPU
+	// height data and slot ownership (including the current camera support).
 	useEffect(() => {
-		if (detailRenderedRef.current) return
+		const lose = () => {
+			lostRef.current = true
+			releaseAtlasResources(infra)
+		}
+		const restore = () => {
+			lostRef.current = false
+			pendingTokensRef.current.clear()
+			macroHeightStateRef.current.centerX = NaN
+			replayRef.current = true
+			setRecovery(value => value + 1)
+			setCacheVersion(value => value + 1)
+		}
+		gl.domElement.addEventListener('webglcontextlost', lose)
+		gl.domElement.addEventListener('webglcontextrestored', restore)
+		return () => {
+			gl.domElement.removeEventListener('webglcontextlost', lose)
+			gl.domElement.removeEventListener('webglcontextrestored', restore)
+		}
+	}, [gl, infra])
+
+	useEffect(() => {
 		const { detailRt, detailMaterial, scene, camera: quadCam, mesh } = infra
 		const prevTarget = gl.getRenderTarget()
 		mesh.material = detailMaterial
 		gl.setRenderTarget(detailRt)
 		gl.render(scene, quadCam)
 		gl.setRenderTarget(prevTarget)
-		detailRenderedRef.current = true
-	}, [gl, infra])
+	}, [gl, infra, recovery])
 
 	// Cleanup GPU resources on unmount
 	useEffect(() => {
@@ -288,17 +281,8 @@ const useRootTerrainCache = (activeRoots) => {
 			cacheByIdRef.current.clear()
 			keyToSlotRef.current.clear()
 			pixelPoolRef.current.length = 0
-			infra.heightAtlas.dispose()
-			infra.normalAtlas.dispose()
-			infra.detailRt.dispose()
-			infra.macroHeightRt?.dispose()
-			infra.macroShadowRt?.dispose()
 			infra.mesh.removeFromParent()
-			infra.geometry.dispose()
-			infra.material.dispose()
-			infra.normalMaterial.dispose()
-			infra.detailMaterial.dispose()
-			infra.macroShadowMaterial?.dispose()
+			releaseAtlasResources(infra)
 		}
 	}, [infra])
 
@@ -307,6 +291,7 @@ const useRootTerrainCache = (activeRoots) => {
 	}, [params, terrainSize])
 
 	const recycleEntry = useCallback((entry) => {
+		atlasRevisionRef.current++
 		cacheByIdRef.current.delete(entry.id)
 		if (lastSampledRef.current.id === entry.id) {
 			lastSampledRef.current.id = NaN
@@ -318,9 +303,18 @@ const useRootTerrainCache = (activeRoots) => {
 		}
 	}, [])
 
-	const bakeSlotNormal = useCallback((slot, texelWorldSize, heightScale) => {
+	const bakeSlotNormal = useCallback((slot, texelWorldSize, heightScale, origin) => {
 		const { normalAtlas, normalMaterial, scene, camera: quadCam, mesh } = infra
 		const u = normalMaterial.uniforms
+		const state = useTerrainStore.getState()
+		u.uTerrainSize.value = state.terrainSize
+		u.u_seed.value = state.worldSeed
+		u.u_continentFrequency.value = state.continentFrequency
+		u.u_moistureFrequency.value = state.moistureFrequency
+		u.uGridOrigin.value.set(
+			Math.round(origin[0] / texelWorldSize) - ROOT_APRON_TEXELS,
+			Math.round(origin[1] / texelWorldSize) - ROOT_APRON_TEXELS,
+		)
 		u.uHeightScale.value = heightScale
 		u.uTexelWorldSize.value = texelWorldSize
 		u.uSlotUvBounds.value.set(slot.uvBounds[0], slot.uvBounds[1], slot.uvBounds[2], slot.uvBounds[3])
@@ -345,7 +339,7 @@ const useRootTerrainCache = (activeRoots) => {
 		const prevTarget = gl.getRenderTarget()
 		gl.autoClear = false
 		for (const entry of cacheRef.current.values()) {
-			bakeSlotNormal(entry.slot, entry.texelWorldSize, terrainHeightScale)
+			bakeSlotNormal(entry.slot, entry.texelWorldSize, terrainHeightScale, entry.origin)
 		}
 		gl.setRenderTarget(prevTarget)
 		gl.autoClear = prevAutoClear
@@ -353,13 +347,7 @@ const useRootTerrainCache = (activeRoots) => {
 
 	const checkCoreReady = useCallback(() => {
 		if (coreReadyRef.current) return
-		const { x: cx, z: cz } = getWorldRootGridCoords(camera.position.x, camera.position.z, rootSize)
-		for (let dx = -1; dx <= 1; dx++) {
-			for (let dz = -1; dz <= 1; dz++) {
-				const entry = cacheByIdRef.current.get(getRootIdFromGrid(cx + dx, cz + dz, 0))
-				if (!entry || !entry.hasReadback) return
-			}
-		}
+		if (!vistaWindow(cacheByIdRef.current, rootSize, camera.position.x, camera.position.z)) return
 		coreReadyRef.current = true
 		setCoreReady(true)
 	}, [camera, rootSize])
@@ -425,7 +413,7 @@ const useRootTerrainCache = (activeRoots) => {
 		checkCoreReady()
 
 		if (changed) setCacheVersion((version) => version + 1)
-	}, [activeRoots, params, terrainSize, terrainHeightScale, camera, checkCoreReady, recycleEntry])
+	}, [activeRoots, params, terrainSize, terrainHeightScale, camera, checkCoreReady, recycleEntry, recovery])
 
 	const allocateAtlasSlot = useCallback((rootKey, currentParamsVersion) => {
 		const existingSlot = keyToSlotRef.current.get(rootKey)
@@ -468,6 +456,7 @@ const useRootTerrainCache = (activeRoots) => {
 	}, [recycleEntry])
 
 	useFrame(() => {
+		if (lostRef.current) return
 		const queue = renderQueueRef.current
 		const storeState = useTerrainStore.getState()
 		const { terrainHeightScale: heightScale, performanceDegraded } = storeState
@@ -503,16 +492,33 @@ const useRootTerrainCache = (activeRoots) => {
 			(needsMacroHeight ||
 				ms.heightVersion !== mh.version ||
 				ms.heightScale !== heightScale ||
+				ms.waterHeight !== storeState.waterHeight ||
 				!Number.isFinite(ms.sunDir.x) ||
 				ms.sunDir.dot(sunDir) < 0.99997)
 
-		if (queue.length === 0 && !needsMacroHeight && !needsMacroShadow) return
+		if (queue.length === 0 && !needsMacroHeight && !needsMacroShadow && !replayRef.current) return
 
 		const prevAutoClear = gl.autoClear
 		const prevTarget = gl.getRenderTarget()
 		gl.autoClear = false
 
-		if (queue.length > 0) {
+		if ((queue.length > 0 || replayRef.current) && queueParamsRef.current) {
+			const renderSlot = (slot, sampleOrigin, sampleSize, texelWorldSize, origin) => {
+				uniforms.u_coverageOrigin.value.set(sampleOrigin[0], sampleOrigin[1])
+				uniforms.u_coverageSize.value = sampleSize
+				uniforms.u_slotPixelOrigin.value.set(slot.pixelX, slot.pixelY)
+				uniforms.u_texelWorldSize.value = texelWorldSize
+
+				heightAtlas.viewport.set(slot.pixelX, slot.pixelY, ROOT_SLOT_SIZE, ROOT_SLOT_SIZE)
+				heightAtlas.scissor.set(slot.pixelX, slot.pixelY, ROOT_SLOT_SIZE, ROOT_SLOT_SIZE)
+				heightAtlas.scissorTest = true
+
+				mesh.material = material
+				gl.setRenderTarget(heightAtlas)
+				gl.render(scene, quadCam)
+
+				bakeSlotNormal(slot, texelWorldSize, heightScale, origin)
+			}
 			const maxPerFrame = !coreReadyRef.current
 				? ROOTS_PER_FRAME_STARTUP
 				: performanceDegraded
@@ -529,6 +535,15 @@ const useRootTerrainCache = (activeRoots) => {
 			uniforms.u_terrainSize.value = qp.terrainSize
 			uniforms.iResolution.value.set(ROOT_SLOT_SIZE, ROOT_SLOT_SIZE, 1)
 
+			if (replayRef.current) {
+				// Replay the resident atlas before display without repeating CPU
+				// readbacks or popping the player to a fresh location.
+				for (const entry of cacheRef.current.values()) {
+					if (entry.paramsVersion !== paramsVersion) continue
+					renderSlot(entry.slot, entry.sampleOrigin, entry.sampleSize, entry.texelWorldSize, entry.origin)
+				}
+				replayRef.current = false
+			}
 			let processed = 0
 			let readbacksIssued = 0
 			let i = 0
@@ -553,20 +568,7 @@ const useRootTerrainCache = (activeRoots) => {
 				processed++
 
 				const slot = getSlotAtlasMapping(slotIndex)
-				uniforms.u_coverageOrigin.value.set(sampleOrigin[0], sampleOrigin[1])
-				uniforms.u_coverageSize.value = sampleSize
-				uniforms.u_slotPixelOrigin.value.set(slot.pixelX, slot.pixelY)
-				uniforms.u_texelWorldSize.value = texelWorldSize
-
-				heightAtlas.viewport.set(slot.pixelX, slot.pixelY, ROOT_SLOT_SIZE, ROOT_SLOT_SIZE)
-				heightAtlas.scissor.set(slot.pixelX, slot.pixelY, ROOT_SLOT_SIZE, ROOT_SLOT_SIZE)
-				heightAtlas.scissorTest = true
-
-				mesh.material = material
-				gl.setRenderTarget(heightAtlas)
-				gl.render(scene, quadCam)
-
-				bakeSlotNormal(slot, texelWorldSize, heightScale)
+				renderSlot(slot, sampleOrigin, sampleSize, texelWorldSize, root.origin)
 
 				const prevEntry = cacheRef.current.get(root.key)
 				if (prevEntry && prevEntry.pixels && pixelPoolRef.current.length < MAX_PIXEL_POOL) {
@@ -604,11 +606,13 @@ const useRootTerrainCache = (activeRoots) => {
 
 				cacheRef.current.set(root.key, gpuEntry)
 				cacheByIdRef.current.set(root.id, gpuEntry)
+				atlasRevisionRef.current++
+				if (lastSampledRef.current.id === root.id) lastSampledRef.current.entry = null
 
 				if (isReadbackTier) {
 					readbacksIssued++
 					const pixels = pixelPoolRef.current.pop() ?? new Float32Array(ROOT_SLOT_SIZE * ROOT_SLOT_SIZE * 4)
-					const token = (pendingTokensRef.current.get(root.key) ?? 0) + 1
+					const token = Symbol()
 					pendingTokensRef.current.set(root.key, token)
 
 					gl.readRenderTargetPixelsAsync(heightAtlas, slot.pixelX, slot.pixelY, ROOT_SLOT_SIZE, ROOT_SLOT_SIZE, pixels)
@@ -640,8 +644,12 @@ const useRootTerrainCache = (activeRoots) => {
 								lastUsedSeq: ++useSeqRef.current,
 								...analyzeRootPixels(pixels),
 							}
+							// Publish the elevation field and its spill levels together.
+							// Refining an atlas slot must never fill or drain a lake.
+							if (tier === 0) entry.basins = findBasins(entry, storeState.waterHeight, storeState)
 							cacheRef.current.set(root.key, entry)
 							cacheByIdRef.current.set(root.id, entry)
+							atlasRevisionRef.current++
 							if (lastSampledRef.current.id === root.id) lastSampledRef.current.entry = entry
 							checkCoreReady()
 							setCacheVersion((version) => version + 1)
@@ -683,6 +691,7 @@ const useRootTerrainCache = (activeRoots) => {
 			const su = macroShadowMaterial.uniforms
 			su.uSunDirection.value.copy(sunDir)
 			su.uHeightScale.value = heightScale
+			su.uWaterHeight.value = storeState.waterHeight
 
 			mesh.material = macroShadowMaterial
 			gl.setRenderTarget(macroShadowRt)
@@ -690,6 +699,7 @@ const useRootTerrainCache = (activeRoots) => {
 
 			ms.sunDir.copy(sunDir)
 			ms.heightScale = heightScale
+			ms.waterHeight = storeState.waterHeight
 			ms.heightVersion = mh.version
 		}
 
@@ -751,139 +761,40 @@ const useRootTerrainCache = (activeRoots) => {
 
 	const sampleHeight = useCallback((worldX, worldZ) => sampleChannel(worldX, worldZ, 0), [sampleChannel])
 
-	const scenicCycleIndexRef = useRef(0)
+	const vistaTour = useRef(null)
 
 	const findScenicSpot = useCallback((cycle = true) => {
-		const { waterHeight, terrainHeightScale: hScale } = useTerrainStore.getState()
-		const sunDir = getLighting().lightDirection
-		const sunLen = Math.hypot(sunDir.x, sunDir.z) || 1
-		const sx = sunDir.x / sunLen
-		const sz = sunDir.z / sunLen
-
-		const sampleLoaded = (x, z, ch = 0) => {
-			const e = getEntryForWorld(x, z)
-			return e ? sampleRootPixels(e, x, z, ch) : null
+		const { x, z } = camera.position
+		const version = paramsVersionRef.current
+		const state = useTerrainStore.getState()
+		const last = vistaTour.current
+		// Keep a local tour when cycling, even after streaming the next viewpoint.
+		// Moving away or editing the world starts a new search.
+		if (!cycle || !last || last.version !== version || last.scale !== state.terrainHeightScale ||
+			Math.hypot(last.x - x, last.z - z) > rootSize * 0.4) {
+			const core = vistaWindow(cacheByIdRef.current, rootSize, x, z)
+			if (!core) return null
+			const spots = scoutVistas(core, sampleRootPixels, state, getLighting().lightDirection, camera.fov, camera.aspect)
+			if (!spots.length) return null
+			vistaTour.current = { spots, version, scale: state.terrainHeightScale, next: 0 }
 		}
-
-		const candidates = []
-		for (const entry of cacheRef.current.values()) {
-			if (entry.tier !== 0 || !entry.hasReadback || !entry.pixels || !activeKeysRef.current.has(entry.key)) continue
-			const blockWorld = entry.size / SUB_GRID_SIZE
-			for (let by = 0; by < SUB_GRID_SIZE; by++) {
-				for (let bx = 0; bx < SUB_GRID_SIZE; bx++) {
-					const idx = by * SUB_GRID_SIZE + bx
-					const minH = entry.minHeightGrid[idx]
-					const maxH = entry.maxHeightGrid[idx]
-					if (!Number.isFinite(minH) || maxH <= waterHeight + 0.016) continue
-
-					const wx = entry.origin[0] + (bx + 0.5) * blockWorld
-					const wz = entry.origin[1] + (by + 0.5) * blockWorld
-					const centerH = sampleRootPixels(entry, wx, wz, 0)
-					const elevAboveWater = centerH - waterHeight
-					if (elevAboveWater < 0.010 || elevAboveWater > 0.095) continue
-
-					const hE = sampleLoaded(wx + 32, wz)
-					const hW = sampleLoaded(wx - 32, wz)
-					const hN = sampleLoaded(wx, wz + 32)
-					const hS = sampleLoaded(wx, wz - 32)
-					if (hE === null || hW === null || hN === null || hS === null) continue
-					if (Math.hypot(hE - hW, hN - hS) * (hScale / 64) > 0.34) continue
-
-					const localGrass = sampleRootPixels(entry, wx, wz, 2)
-					const localTree = sampleRootPixels(entry, wx, wz, 3)
-					const baseScore =
-						(entry.treeGrid[idx] === 1 ? 5.0 : 0) +
-						(entry.grassGrid[idx] === 1 ? 1.8 : 0) +
-						(minH < waterHeight && maxH > waterHeight + 0.018 ? 2.6 : 0) +
-						localGrass * 3.5 +
-						Math.max(0, localTree - 0.5) * 8.0 +
-						Math.min(maxH - minH, 0.12) * 16.0
-
-					let bestDirScore = -Infinity
-					let bestYaw = 0
-					let bestPitch = -0.105
-					const camNormH = centerH + 64 / hScale
-
-					for (let a = 0; a < 16; a++) {
-						const angle = (a * Math.PI * 2) / 16
-						const dx = -Math.sin(angle)
-						const dz = -Math.cos(angle)
-
-						const near1 = sampleLoaded(wx + dx * 100, wz + dz * 100)
-						const near2 = sampleLoaded(wx + dx * 240, wz + dz * 240)
-						const mid1 = sampleLoaded(wx + dx * 600, wz + dz * 600)
-						const mid2 = sampleLoaded(wx + dx * 1250, wz + dz * 1250)
-						if (near1 === null || near2 === null || mid1 === null || mid2 === null) continue
-						if (near1 > camNormH - 0.004 || near2 > camNormH - 0.002 || mid1 > camNormH + 0.012) continue
-
-						const fgTree1 = sampleLoaded(wx + dx * 120, wz + dz * 120, 3) ?? 0
-						const fgTree2 = sampleLoaded(wx + dx * 250, wz + dz * 250, 3) ?? 0
-						const fgGrass = sampleLoaded(wx + dx * 160, wz + dz * 160, 2) ?? 0
-						const fgForestScore =
-							Math.max(0, fgTree1 - 0.50) * 11.0 +
-							Math.max(0, fgTree2 - 0.50) * 9.0 +
-							fgGrass * 3.0
-
-						let farPeakH = waterHeight
-						const f1 = sampleLoaded(wx + dx * 2100, wz + dz * 2100)
-						const f2 = sampleLoaded(wx + dx * 3200, wz + dz * 3200)
-						const f3 = sampleLoaded(wx + dx * 4400, wz + dz * 4400)
-						if (f1 !== null && f1 > farPeakH) farPeakH = f1
-						if (f2 !== null && f2 > farPeakH) farPeakH = f2
-						if (f3 !== null && f3 > farPeakH) farPeakH = f3
-
-						const peakProminence = Math.max(0, farPeakH - waterHeight - 0.055)
-						const crossLight = 1.0 - Math.abs(dx * sx + dz * sz - 0.35) * 0.85
-						const dirScore =
-							fgForestScore +
-							Math.max(0, centerH - near2) * 18.0 +
-							((mid1 < waterHeight ? 1 : 0) + (mid2 < waterHeight ? 1 : 0)) * 5.8 +
-							peakProminence * 36.0 +
-							crossLight * 2.2
-
-						if (dirScore > bestDirScore) {
-							bestDirScore = dirScore
-							bestYaw = angle
-							bestPitch = peakProminence > 0.07 ? -0.085 : -0.11
-						}
-					}
-
-					if (bestDirScore <= -100) continue
-					candidates.push({
-						score: baseScore + bestDirScore,
-						x: wx,
-						y: Math.max(centerH, waterHeight) * hScale + 64,
-						z: wz,
-						yaw: bestYaw,
-						pitch: bestPitch,
-					})
-				}
-			}
-		}
-
-		if (candidates.length === 0) return null
-		candidates.sort((a, b) => b.score - a.score)
-
-		const distinct = []
-		for (const c of candidates) {
-			if (distinct.every((k) => (c.x - k.x) ** 2 + (c.z - k.z) ** 2 >= 700 * 700)) {
-				distinct.push(c)
-				if (distinct.length >= 8) break
-			}
-		}
-
-		const pickIdx = cycle ? scenicCycleIndexRef.current % distinct.length : 0
-		scenicCycleIndexRef.current = (pickIdx + 1) % distinct.length
-		return distinct[pickIdx]
-	}, [getEntryForWorld])
+		const tour = vistaTour.current
+		const spot = tour.spots[tour.next]
+		tour.next = (tour.next + 1) % tour.spots.length
+		tour.x = spot.x
+		tour.z = spot.z
+		return spot
+	}, [camera, rootSize])
 
 	return {
 		rootEntriesRef: cacheRef,
 		rootEntriesByIdRef: cacheByIdRef,
+		atlasRevisionRef,
 		heightAtlasTexture: infra.heightAtlas.texture,
 		normalAtlasTexture: infra.normalAtlas.texture,
 		detailTexture: infra.detailRt.texture,
 		macroShadowTexture: infra.macroShadowRt?.texture ?? null,
+		macroHeightTexture: infra.macroHeightRt?.texture ?? null,
 		macroShadowRect: macroShadowRectRef.current,
 		sampleHeight,
 		sampleChannel,

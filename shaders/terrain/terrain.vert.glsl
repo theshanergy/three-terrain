@@ -1,30 +1,52 @@
 // GPU-driven instanced quadtree terrain vertex shader.
 // Displaces a shared unit-grid geometry from the unified Root Heightmap Atlas with
-// CDLOD geomorphing, GPU edge stitching, downward skirts, RTE precision, and vertex-evaluated climate.
+// CDLOD geomorphing, GPU edge stitching, downward skirts and camera-relative coordinates.
 
 #include <shadowmap_pars_vertex>
 
 attribute vec4 aTileRect;   // (minX - camX, minZ - camZ, tileSize, morphStart)
 attribute vec4 aAtlasRect;  // (atlasUvOriginX, atlasUvOriginY, atlasUvSpan, morphInvSpan)
 attribute vec4 aEdgeStitch; // (northRatio, southRatio, eastRatio, westRatio)
+attribute vec4 aBasin, aSecondBasin;
+attribute vec2 aLevels;
+flat varying vec4 vBasin, vSecondBasin;
+flat varying vec2 vLevels;
 
 uniform sampler2D uHeightmapAtlas;
-uniform float uTerrainSize;
 uniform float uTerrainHeightScale;
+uniform float uWaterLevel;
 uniform float uSegments;
 uniform vec3 uCamPos;
+uniform int uStandSeed;
 
 varying vec3 vWorldPos;
 varying vec3 vRelPos;
 varying vec3 vViewPosition;
 varying vec2 vAtlasUv;
 varying float vNormalizedHeight;
-varying vec3 vClimate; // (moisture, beachW, mountainW)
+varying float vGrove;
 
-%%CLIMATE%%
+// Same four-corner field that groups pines in populatePatch. Interpolate
+// across the ground triangles, keeping the hash out of the pixel shader.
+float grove(vec2 xz) {
+	vec2 p = vec2(xz.x - 0.6 * xz.y, xz.y + 0.6 * xz.x) / vec2(103.0, 155.0);
+	uvec2 cell = uvec2(ivec2(floor(p)));
+	const uint x = 374761393u, z = 668265263u;
+	uvec4 k = cell.x * x + cell.y * z + uint(uStandSeed) + uvec4(0u, x, z, x + z);
+	k = (k ^ (k >> 16u)) * 0x7feb352du;
+	k = (k ^ (k >> 15u)) * 0x846ca68bu;
+	vec4 corners = vec4(k ^ (k >> 16u)) * (1.0 / 4294967296.0);
+	vec2 t = smoothstep(vec2(0.0), vec2(1.0), fract(p));
+	vec2 row = mix(corners.xz, corners.yw, t.x);
+	return mix(row.x, row.y, t.y);
+}
+
+
+%%ATLAS%%
 
 float sampleAtlasHeight(vec2 localUv) {
-	return texture2D(uHeightmapAtlas, aAtlasRect.xy + localUv * aAtlasRect.z).r;
+	vec3 unused;
+	return atlasHeight(localUv, unused);
 }
 
 float stitchEdgeHeight(float alongIdx, float r, float fixedUv, bool alongX, float fallbackH) {
@@ -41,7 +63,7 @@ void main() {
 	vec2 uv = position.xz;
 	vec2 gridIdx = floor(uv * uSegments + 0.5);
 
-	float h = sampleAtlasHeight(uv);
+	float h = atlasHeight(uv, vParentAtlas);
 	bool stitched = false;
 
 	if (gridIdx.y > uSegments - 0.5 && aEdgeStitch.x > 1.5) {
@@ -91,13 +113,10 @@ void main() {
 	vWorldPos = relPos + uCamPos;
 	vAtlasUv = aAtlasRect.xy + uv * aAtlasRect.z;
 	vNormalizedHeight = h;
-
-	// Low-frequency climate fields (2-30 km wavelengths) evaluated per vertex instead of per fragment
-	vec2 climateP = vWorldPos.xz / uTerrainSize + climateSeedOffset();
-	float climateM = climateMoisture(climateP);
-	float climateBeach = climateBeachW(climateP, climateM);
-	float climateMountain = climateInlandW(climateContinentVal(climateP)) * climateOrogenyW(climateOrogenyVal(climateP));
-	vClimate = vec3(climateM, climateBeach, climateMountain);
+	vBasin = aBasin;
+	vSecondBasin = aSecondBasin;
+	vLevels = aLevels;
+	vGrove = aTileRect.z <= 2048.0 ? grove(vWorldPos.xz) : 0.5;
 
 	// Zero-cancellation RTE view transform (TerrainSurface has identity modelMatrix)
 	vec3 viewPos = mat3(viewMatrix) * relPos;

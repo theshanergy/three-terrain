@@ -1,20 +1,27 @@
 import { useMemo, useEffect, useLayoutEffect } from 'react'
-import { useFrame, useThree } from '@react-three/fiber'
-import { ShaderMaterial, TextureLoader, RepeatWrapping, SRGBColorSpace, Vector3 } from 'three'
+import { useFrame } from '@react-three/fiber'
+import { ShaderMaterial, Vector3 } from 'three'
 import { useShallow } from 'zustand/react/shallow'
 
+import { DETAIL_BLEND_START, DETAIL_BLEND_END } from '../config/renderer'
 import useTerrainStore from '../store/terrainStore'
 import { getLighting, weatherFrame } from '../store/environmentStore'
+import useSurfaceArrays from './useSurfaceArrays'
+import surfaceIds from '../config/surfaces.json'
 import useCSMMaterial from './useCSMMaterial'
-import { setColorHex, assignLightUniforms } from '../utils/uniforms'
+import { assignLightUniforms } from '../utils/uniforms'
 import { hexToFloat3 } from '../utils/math'
+import { getGroveSeed } from '../utils/terrain/vegetationGeneration'
 import { getMeadowNoiseTexture } from '../utils/grass/meadowNoiseTexture'
 import { AERIAL_PERSPECTIVE_GLSL, AP_UNIFORMS, hazeDensityUniform } from '../utils/environment/aerialPerspective'
 import { CLOUD_SHADOW_GLSL } from '../utils/environment/cloudShadowGlsl'
 import { WET_SURFACE_GLSL, weatherUniforms } from '../utils/environment/weatherUniforms'
 
-import climateGlsl from '../shaders/erosion/climate.glsl?raw'
+import atlasVert from '../shaders/terrain/atlas.vert.glsl?raw'
+import atlasFrag from '../shaders/terrain/atlas.frag.glsl?raw'
 import terrainVert from '../shaders/terrain/terrain.vert.glsl?raw'
+import habitat from '../shaders/terrain/habitat.glsl?raw'
+import surfaces from '../shaders/terrain/surfaces.glsl?raw'
 import terrainFrag from '../shaders/terrain/terrain.frag.glsl?raw'
 
 const INPUT_VARS = {
@@ -26,145 +33,107 @@ const INPUT_VARS = {
 	cameraDistance: 'cameraDist',
 }
 
-const BIOME_GATES = {
-	beach: ' * beachBiomeMask',
-	sand: ' * aridBiomeMask',
-	dryMeadow: ' * (1.0 - aridBiomeMask)',
-	snow: ' * snowBiomeMask',
+const REGIONS = {
+	talus: 'talus',
+	sandstone: 'sandstone',
+	jointed: 'jointed',
+	beds: 'bedsMask',
+	lichen: 'lichen',
+	scree: 'scree',
+	shingle: 'shingle',
+	beach: 'sandBeach',
+	sand: 'dunes',
+	dryMeadow: 'dryMeadow',
+	grass: 'turf',
+	grassDirt: 'underGrass',
+	heath: 'heath',
+	forestFloor: 'duff',
+	woodlandMoss: 'woodlandMoss',
+	leafLitter: 'leafLitter',
+	snow: 'snow',
+}
+const PALETTES = {
+	soil: 'soilTint',
+	grass: 'grassTint',
+	heath: 'heathTint',
+	rock: 'cliffTint',
+	sandstone: 'mesaTint',
+	scree: 'screeTint',
+	sand: 'sandTint',
+	snow: 'vec3(1.91, 1.97, 2.04)',
+	dryMeadow: 'vec3(0.79, 0.84, 0.78)',
+	forestFloor: 'forestTint',
 }
 
-const _textureLoader = new TextureLoader()
-const _textureCache = new Map()
-
-function getCachedTexture(path, isSRGB = false) {
-	if (!path) return null
-	const cacheKey = `${path}|${isSRGB ? 'srgb' : 'lin'}`
-	let tex = _textureCache.get(cacheKey)
-	if (!tex) {
-		tex = _textureLoader.load(path)
-		tex.wrapS = tex.wrapT = RepeatWrapping
-		tex.anisotropy = 8
-		if (isSRGB) tex.colorSpace = SRGBColorSpace
-		_textureCache.set(cacheKey, tex)
-	}
-	return tex
+const DEPOSITION = {
+	rock: { slope: 'rockExposure' },
+	snow: { slope: 'snowSlope', height: 'snowHeight' },
 }
 
 function getLayerStructureKey(layers) {
-	return layers
-		.map((l) => {
-			const flags = `${l.textures?.albedo ? 1 : 0}${l.textures?.normal ? 1 : 0}${l.tint !== undefined ? 1 : 0}${l.antiTile ? 1 : 0}`
-			const bKey = (l.blend || []).map((c) => `${c.input}:${c.range ? 1 : 0}:${c.noise !== undefined ? 1 : 0}`).join(',')
-			return `${l.name}|${flags}|${bKey}`
-		})
-		.join(';')
+	return layers.map(layer => [
+		layer.name, layer.surface, layer.tint !== undefined,
+		...(layer.blend ?? []).map(c => c.input + Boolean(c.range)),
+	].join('/')).join(';')
 }
 
+// Accumulate contributions from the top down. This eliminates all texture
+// work for layers buried under snow, beach deposits or dense vegetation.
+// The generated code only selects weights. Every layer shares one BRDF.
 function generateShader(layers) {
-	let uniformDecls = ''
-	let weightsBody = 'int topOpaque = 0;\n'
-	let sampleBody = 'vec3 fc = vec3(0.0);\nvec3 fn = terrainNormal;\nfloat fh = 0.0;\n'
-
-	const albedoSamplerMap = new Map()
-	const normalSamplerMap = new Map()
-	const internSampler = (map, path, prefix) => {
-		let name = map.get(path)
-		if (!name) {
-			name = `${prefix}${map.size}`
-			map.set(path, name)
-			uniformDecls += `uniform sampler2D ${name};\n`
-		}
-		return name
-	}
-
-	// Track prior anti-tile albedo sampler layer so layers sharing identical scan & UV scales (e.g. dryMeadow & grass) reuse 1 sample
-	const lastAntiTileBySampler = new Map()
-
+	const surfaces = Object.keys(surfaceIds)
+	const uniforms = [`uniform vec4 uPalette[${2 * layers.length}];`]
+	const choices = []
+	const tints = []
 	layers.forEach((layer, index) => {
-		const hasAlbedo = !!layer.textures?.albedo
-		const hasNormal = !!layer.textures?.normal
-		const hasTint = layer.tint !== undefined
-		if (!hasAlbedo && !hasTint) return
-
-		const prefix = `uL${index}`
-		const albedoSampler = hasAlbedo ? internSampler(albedoSamplerMap, layer.textures.albedo, 'uTexA') : null
-		const normalSampler = hasNormal ? internSampler(normalSamplerMap, layer.textures.normal, 'uTexN') : null
-		uniformDecls += `uniform float ${prefix}UVScale;\nuniform float ${prefix}CoarseUVScale;\nuniform float ${prefix}Opacity;\n`
-		if (hasTint) uniformDecls += `uniform vec3 ${prefix}Tint;\n`
-
-		const exprs = []
-		;(layer.blend || []).forEach((cond, cIdx) => {
-			const valueRef = INPUT_VARS[cond.input]
-			if (!valueRef) return
-			if (!cond.range) {
-				exprs.push(valueRef)
-			} else {
-				const uCond = `${prefix}C${cIdx}`
-				uniformDecls += `uniform vec3 ${uCond};\n`
-				const inputExpr = cond.noise !== undefined ? `${valueRef} + breakup * ${uCond}.z` : valueRef
-				exprs.push(`smoothstep(${uCond}.x, ${uCond}.y, ${inputExpr})`)
+		if (!layer.surface) return
+		const slot = surfaces.indexOf(layer.surface)
+		if (slot < 0) throw new Error('Missing surface ' + layer.surface)
+		const name = layer.name
+		const u = 'uL' + index
+		const terms = [`uPalette[${index * 2}].w`]
+		if (REGIONS[name]) terms.push(REGIONS[name])
+		for (const [i, c] of (layer.blend ?? []).entries()) {
+			const input = INPUT_VARS[c.input]
+			if (!input) throw new Error('Missing condition ' + c.input)
+			if (!c.range) {
+				terms.push(input)
+				continue
 			}
-		})
-
-		const blendExpr = exprs.length > 0 ? exprs.join(' * ') : '1.0'
-		const biomeGate = BIOME_GATES[layer.name] ?? ''
-
-		weightsBody += `float b${index} = (${blendExpr}) * ${prefix}Opacity${biomeGate};\n`
-		if (index > 0) {
-			weightsBody += `if (b${index} >= 0.999) topOpaque = ${index};\n`
+			const rule = u + 'C' + i
+			uniforms.push(`uniform vec3 ${rule};`)
+			const value = DEPOSITION[name]?.[c.input] ?? input
+			terms.push(`rangeMask(${rule}, ${value}, breakup)`)
 		}
-
-		const normalUvMult = layer.normalUvScale !== undefined ? layer.normalUvScale.toFixed(4) : '1.0'
-		const useAntiTile = !!layer.antiTile
-		const prevSharedIdx = hasAlbedo && useAntiTile ? lastAntiTileBySampler.get(albedoSampler) : undefined
-		if (hasAlbedo && useAntiTile && prevSharedIdx === undefined) {
-			sampleBody += `vec3 rawA${index} = vec3(0.0); float rawAlt${index} = 0.0; bool hasRawA${index} = false;\n`
-			lastAntiTileBySampler.set(albedoSampler, index)
-		}
-
-		const guard = index === 0 ? `if (topOpaque == 0)` : `if (${index} >= topOpaque && b${index} > 0.004)`
-		sampleBody += `${guard} {\n\tfloat altMix${index} = 0.0;\n`
-
-		if (hasAlbedo) {
-			const cliffScale = index === 0 ? 'cliffWeight * 0.5' : layer.name === 'rock' ? 'cliffWeight' : '0.0'
-			if (useAntiTile) {
-				const fetchExpr = `sampleAntiTileAlbedo(${albedoSampler}, vWorldPos.xz, ${prefix}UVScale, ${prefix}CoarseUVScale, farBlend, midBlend, altWeight, meadowBreakup, altMix${index})`
-				if (prevSharedIdx !== undefined) {
-					sampleBody += `\tvec3 raw${index};\n`
-					sampleBody += `\tif (hasRawA${prevSharedIdx} && abs(${prefix}UVScale - uL${prevSharedIdx}UVScale) < 1e-5 && abs(${prefix}CoarseUVScale - uL${prevSharedIdx}CoarseUVScale) < 1e-5) {\n`
-					sampleBody += `\t\traw${index} = rawA${prevSharedIdx}; altMix${index} = rawAlt${prevSharedIdx};\n`
-					sampleBody += `\t} else { raw${index} = ${fetchExpr}; }\n`
-					sampleBody += `\tvec3 c${index} = raw${index}${hasTint ? ` * ${prefix}Tint` : ''};\n`
-				} else {
-					sampleBody += `\trawA${index} = ${fetchExpr}; rawAlt${index} = altMix${index}; hasRawA${index} = true;\n`
-					sampleBody += `\tvec3 c${index} = rawA${index}${hasTint ? ` * ${prefix}Tint` : ''};\n`
-				}
-			} else {
-				sampleBody += `\tvec3 c${index} = sampleLayerAlbedo(${albedoSampler}, vWorldPos.xz, vWorldPos.y, ${prefix}UVScale, ${prefix}CoarseUVScale, macroWeight, ${cliffScale})${hasTint ? ` * ${prefix}Tint` : ''};\n`
-			}
-		} else {
-			sampleBody += `\tvec3 c${index} = ${prefix}Tint;\n`
-		}
-
-		if (hasNormal) {
-			sampleBody += useAntiTile
-				? `\tvec3 n${index} = sampleAntiTileNormal(${normalSampler}, vWorldPos.xz, ${prefix}UVScale * ${normalUvMult}, terrainNormal, farBlend, altMix${index});\n`
-				: `\tvec3 n${index} = sampleLayerNormal(${normalSampler}, vWorldPos.xz * (${prefix}UVScale * ${normalUvMult}), terrainNormal, detailNormalWeight);\n`
-		} else {
-			sampleBody += `\tvec3 n${index} = terrainNormal;\n`
-		}
-
-		if (index === 0) {
-			sampleBody += `\tfc = c0 * b0;\n\tfn = n0;\n\tfh = dot(c0, LUMA);\n}\n`
-		} else {
-			sampleBody += `\tfloat h${index} = dot(c${index}, LUMA);\n`
-			sampleBody += `\tif (${index} == topOpaque) {\n\t\tfc = c${index};\n\t\tfn = n${index};\n\t\tfh = h${index};\n\t} else {\n`
-			sampleBody += `\t\tfloat hb${index} = heightBlend(fh, h${index}, b${index}, 0.2);\n`
-			sampleBody += `\t\tfc = mix(fc, c${index}, hb${index});\n\t\tfn = mix(fn, n${index}, hb${index});\n\t\tfh = mix(fh, h${index}, hb${index});\n\t}\n}\n`
-		}
+		if (PALETTES[name]) tints.push({ index, palette: PALETTES[name] })
+		const weight = terms.join(' * ')
+		const mask = name === 'snow' ? 'snowMask' : weight
+		choices.unshift(`deposit(choices, ${index}.0, ${mask});`)
+		if (name === 'snow') choices.unshift(`snowMask = clamp(${weight}, 0.0, 1.0);`)
 	})
+	choices.push('Layers layers;')
+	for (const [lane, axis] of [['a', 'x'], ['b', 'y'], ['c', 'z']]) {
+		const id = 'choices.index.' + axis
+		choices.push(`layers.${lane} = lookupLayer(${id}, choices.weights.${axis});`)
+		for (const { index, palette } of tints) {
+			choices.push(`if (${id} == ${index}.0) layers.${lane}.tint *= ${palette};`)
+		}
+	}
+	const ids = surfaces.map((name, i) => `#define SCAN_${name.toUpperCase()} ${i}.0`)
+	return { uniformDecls: [...ids, ...uniforms].join('\n'), body: choices.join('\n\t') }
+}
 
-	return { uniformDecls, body: weightsBody + sampleBody, albedoSamplerMap, normalSamplerMap }
+// Two vec4s per material. Grouping the controls also keeps layer edits
+// to one WebGL upload regardless of how many palette entries change.
+function fillPalette(data, layers) {
+	const surfaces = Object.keys(surfaceIds)
+	layers.forEach((layer, index) => {
+		if (!layer.surface) return
+		const uv = layer.uvScale ?? 0.02
+		data.set([surfaces.indexOf(layer.surface), uv, layer.coarseUvScale ?? uv * 0.193, layer.opacity ?? 1], index * 8)
+		data.set(layer.tint !== undefined ? hexToFloat3(layer.tint) : [1, 1, 1], index * 8 + 4)
+	})
+	return data
 }
 
 const selectParams = (state) => ({
@@ -172,9 +141,8 @@ const selectParams = (state) => ({
 	terrainSize: state.terrainSize,
 	terrainHeightScale: state.terrainHeightScale,
 	waterHeight: state.waterHeight,
+	waterMaxVisibleDepth: state.waterMaxVisibleDepth,
 	worldSeed: state.worldSeed,
-	continentFrequency: state.continentFrequency,
-	moistureFrequency: state.moistureFrequency,
 	tileResolution: state.tileResolution,
 })
 
@@ -185,23 +153,25 @@ const useTerrainMaterial = (
 	macroShadowTexture,
 	macroShadowRect
 ) => {
-	const { gl } = useThree()
+	const [albedo, detail] = useSurfaceArrays()
 	const params = useTerrainStore(useShallow(selectParams))
 	const structureKey = useMemo(() => getLayerStructureKey(params.terrainLayers), [params.terrainLayers])
-	const canUseMacroShadow = Boolean(macroShadowTexture && (gl?.capabilities?.maxTextures ?? 16) >= 20)
+	const canUseMacroShadow = Boolean(macroShadowTexture)
 
 	const material = useMemo(() => {
 		if (!heightAtlasTexture || !normalAtlasTexture || !detailTexture) return null
 
 		const state = useTerrainStore.getState()
 		const layers = state.terrainLayers
-		const { uniformDecls, body, albedoSamplerMap, normalSamplerMap } = generateShader(layers)
-		const vertSrc = terrainVert.replace('%%CLIMATE%%', climateGlsl)
+		const { uniformDecls, body } = generateShader(layers)
+		const vertSrc = terrainVert.replace('%%ATLAS%%', atlasVert)
 		const fragPrefix = canUseMacroShadow ? '#define USE_MACRO_SHADOW\n' : ''
 		const fragSrc =
 			fragPrefix +
 			terrainFrag
+				.replace('%%ATLAS%%', atlasFrag)
 				.replace('%%LAYER_UNIFORMS%%', uniformDecls)
+				.replace('%%SURFACES%%', habitat + surfaces)
 				.replace('%%AERIAL_PERSPECTIVE%%', AERIAL_PERSPECTIVE_GLSL)
 				.replace('%%CLOUD_SHADOW%%', CLOUD_SHADOW_GLSL)
 				.replace('%%WET_SURFACE%%', WET_SURFACE_GLSL)
@@ -214,11 +184,15 @@ const useTerrainMaterial = (
 			uBounceColor: { value: initLighting.bounceColor.clone() },
 			uHazeDensity: hazeDensityUniform,
 			uWaterLevel: { value: state.waterHeight * state.terrainHeightScale },
+			uWaterClarity: { value: state.waterMaxVisibleDepth },
+			uStandSeed: { value: getGroveSeed(state.worldSeed) },
 			uHeightmapAtlas: { value: heightAtlasTexture },
 			uNormalAtlas: { value: normalAtlasTexture },
 			uDetailNoise: { value: detailTexture },
 			uMeadowNoise: { value: getMeadowNoiseTexture() },
-			uDesertSlopeAlbedo: { value: getCachedTexture('/assets/images/ground/terrain_sand.jpg', true) },
+			uAlbedo: { value: albedo },
+			uRelief: { value: detail },
+			uPalette: { value: fillPalette(new Float32Array(8 * layers.length), layers) },
 			uTerrainSize: { value: state.terrainSize },
 			uTerrainHeightScale: { value: state.terrainHeightScale },
 			uSegments: { value: state.tileResolution },
@@ -226,28 +200,13 @@ const useTerrainMaterial = (
 			...(canUseMacroShadow
 				? { uMacroShadow: { value: macroShadowTexture }, uMacroShadowRect: { value: macroShadowRect } }
 				: {}),
-			u_seed: { value: state.worldSeed },
-			u_continentFrequency: { value: state.continentFrequency },
-			u_moistureFrequency: { value: state.moistureFrequency },
 			...AP_UNIFORMS,
 			...weatherUniforms,
 		}
 
-		for (const [path, samplerName] of albedoSamplerMap.entries()) {
-			uniforms[samplerName] = { value: getCachedTexture(path, true) }
-		}
-		for (const [path, samplerName] of normalSamplerMap.entries()) {
-			uniforms[samplerName] = { value: getCachedTexture(path, false) }
-		}
-
 		layers.forEach((layer, index) => {
-			if (!layer.textures?.albedo && layer.tint === undefined) return
+			if (!layer.surface) return
 			const prefix = `uL${index}`
-			const uvScale = layer.uvScale ?? 0.02
-			uniforms[`${prefix}UVScale`] = { value: uvScale }
-			uniforms[`${prefix}CoarseUVScale`] = { value: layer.coarseUvScale ?? uvScale * 0.193 }
-			uniforms[`${prefix}Opacity`] = { value: layer.opacity ?? 1.0 }
-			if (layer.tint !== undefined) uniforms[`${prefix}Tint`] = { value: hexToFloat3(layer.tint) }
 
 			;(layer.blend || []).forEach((cond, cIdx) => {
 				if (cond.range) {
@@ -257,6 +216,7 @@ const useTerrainMaterial = (
 		})
 
 		const mat = new ShaderMaterial({
+			defines: { DETAIL_BLEND_START, DETAIL_BLEND_END },
 			uniforms: assignLightUniforms(uniforms),
 			vertexShader: vertSrc,
 			fragmentShader: fragSrc,
@@ -264,7 +224,7 @@ const useTerrainMaterial = (
 		})
 		Object.assign(mat.uniforms, AP_UNIFORMS, weatherUniforms, { uHazeDensity: hazeDensityUniform })
 		return mat
-	}, [structureKey, heightAtlasTexture, normalAtlasTexture, detailTexture, macroShadowTexture, macroShadowRect, canUseMacroShadow])
+	}, [structureKey, albedo, detail, heightAtlasTexture, normalAtlasTexture, detailTexture, macroShadowTexture, macroShadowRect, canUseMacroShadow])
 
 	useLayoutEffect(() => {
 		if (!material) return
@@ -276,18 +236,13 @@ const useTerrainMaterial = (
 		u.uTerrainSize.value = params.terrainSize
 		u.uTerrainHeightScale.value = params.terrainHeightScale
 		u.uWaterLevel.value = params.waterHeight * params.terrainHeightScale
+		u.uWaterClarity.value = params.waterMaxVisibleDepth
+		u.uStandSeed.value = getGroveSeed(params.worldSeed)
 		u.uSegments.value = params.tileResolution
-		u.u_seed.value = params.worldSeed
-		u.u_continentFrequency.value = params.continentFrequency
-		u.u_moistureFrequency.value = params.moistureFrequency
 
+		fillPalette(u.uPalette.value, params.terrainLayers)
 		params.terrainLayers.forEach((layer, index) => {
 			const prefix = `uL${index}`
-			const uvScale = layer.uvScale ?? 0.02
-			if (u[`${prefix}UVScale`]) u[`${prefix}UVScale`].value = uvScale
-			if (u[`${prefix}CoarseUVScale`]) u[`${prefix}CoarseUVScale`].value = layer.coarseUvScale ?? uvScale * 0.193
-			if (u[`${prefix}Opacity`]) u[`${prefix}Opacity`].value = layer.opacity ?? 1.0
-			if (u[`${prefix}Tint`] && layer.tint !== undefined) setColorHex(u[`${prefix}Tint`], layer.tint)
 
 			;(layer.blend || []).forEach((cond, cIdx) => {
 				const condUniform = u[`${prefix}C${cIdx}`]
